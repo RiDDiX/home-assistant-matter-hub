@@ -646,6 +646,18 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1014:**
+- **Apple Home Adaptive Temperature (iOS 26+)**, contributed by [@gongloo](https://github.com/gongloo) ([#561](https://github.com/RiDDiX/home-assistant-matter-hub/pull/561)): new opt-in bridge flag `appleAdaptiveTemperature`. It implies Server Mode, and the bridge identifies itself to controllers as an Aqara Thermostat Hub W200. Meant for a bridge paired with Apple Home only. Changing the option needs an app restart and a new pairing. It is unofficial and may stop working with an iOS update. See [Apple Adaptive Temperature](./devices/climate.md#apple-adaptive-temperature-ios-26-opt-in).
+- **matter.js 0.18.1**: includes the upstream mDNS fix for several unpaired bridges being discoverable ([#478](https://github.com/RiDDiX/home-assistant-matter-hub/issues/478)). A subscription follows a controller's newer session, and moving to it is no longer logged as all subscriptions lost.
+- **Long vacuum names**: Service Area room names over 128 bytes and map names over 64 bytes are cut instead of failing the endpoint.
+
+**v2.2.0-alpha.1013:**
+- **All-rooms clean** ([#562](https://github.com/RiDDiX/home-assistant-matter-hub/issues/562)): an all-rooms clean started from a controller lists every room as pending in Service Area progress. The current room only shows with a current room sensor, and it needs more than one room. See [Robot Vacuum](./devices/robot-vacuum.md).
+- **Suction change while cleaning** ([#563](https://github.com/RiDDiX/home-assistant-matter-hub/issues/563)): new per-vacuum Entity Mapping option `vacuumDirectModeChange` advertises the RvcCleanMode feature DirectModeChange. Off by default.
+
+**v2.2.0-alpha.1012:**
+- **Comma-separated lists in environment variables** ([#558](https://github.com/RiDDiX/home-assistant-matter-hub/issues/558)): `HAMH_HTTP_IP_WHITELIST` and `HAMH_HTTP_ALLOWED_HOSTS` take a comma-separated list. The log shows an error when no whitelist entry is valid. The config file route is documented, see [Login handled by the proxy](./guides/reverse-proxy.md#login-handled-by-the-proxy).
+
 **v2.2.0-alpha.1011:**
 - **Endpoint renumbering announced** ([#543](https://github.com/RiDDiX/home-assistant-matter-hub/issues/543)): an entity that disappears from Home Assistant for longer than the 5 minute grace comes back with a new endpoint number. The bridge now counts endpoint numbers in its topology check, so controllers always get a ConfigurationVersion bump for that, also when the entity returns within the 90 s settle window. Endpoint numbers of removed devices are still never given to another device.
 - **Topology check during a refresh** ([#543](https://github.com/RiDDiX/home-assistant-matter-hub/issues/543)): the ConfigurationVersion check waits until a running device refresh has finished, and an isolated device that stays unmounted is now announced too.
