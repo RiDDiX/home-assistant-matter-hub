@@ -50,7 +50,7 @@ import {
 } from "../storage/orphan-cleanup.js";
 import type { BridgeRegistry } from "./bridge-registry.js";
 import { EntityIsolationService } from "./entity-isolation-service.js";
-import { EntityMappingSync } from "./entity-mapping-sync.js";
+import { EntityMappingSync, fingerprintChange } from "./entity-mapping-sync.js";
 import { IdentityResolver } from "./identity-resolver.js";
 import { TopologyTracker } from "./topology-tracker.js";
 
@@ -1318,8 +1318,9 @@ export class BridgeEndpointManager extends Service {
           storedFp,
         );
         if (currentFp !== storedFp) {
+          const detail = fingerprintChange(storedFp, currentFp);
           this.log.info(
-            `Mapping changed for ${endpoint.entityId}, recreating endpoint`,
+            `Mapping changed for ${endpoint.entityId}, recreating endpoint${detail && ` (${detail})`}`,
           );
           // #404: if the recreate keeps the same endpoint id, close() (not
           // delete()) so matter.js keeps the persisted number and Alexa keeps

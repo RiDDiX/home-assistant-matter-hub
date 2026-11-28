@@ -99,6 +99,9 @@ export class BridgeRegistry {
   private _usedBatteryEntities: Set<string> = new Set();
   // Cache for battery entity lookups (deviceId -> entityId or null)
   private _batteryEntityCache: Map<string, string | null> = new Map();
+  // Last battery picked with a value per device, survives refreshes so two
+  // battery sensors on one device do not swap on every reload (#564).
+  private _priorBatteryEntity = new Map<string, string>();
   // Cache for problem entity lookups (deviceId -> entityId or null) (#408)
   private _problemEntityCache: Map<string, string | null> = new Map();
   private _temperatureCompanions = new Map<string, TemperatureCompanions>();
@@ -226,6 +229,12 @@ export class BridgeRegistry {
       return cached === null ? undefined : cached;
     }
 
+    const prior = this._priorBatteryEntity.get(deviceId);
+    if (prior && this.isBatteryOfDevice(prior, deviceId)) {
+      this._batteryEntityCache.set(deviceId, prior);
+      return prior;
+    }
+
     // Search the FULL HA registry, not the filtered bridge entities.
     // The battery sensor might not match the bridge filter (e.g., vacuum
     // server bridges only include vacuum.* entities, not sensor.*).
@@ -245,8 +254,7 @@ export class BridgeRegistry {
         attrs.device_class === SensorDeviceClass.battery &&
         resolveBatteryPercent(state.state) != null
       ) {
-        this._batteryEntityCache.set(deviceId, entity.entity_id);
-        return entity.entity_id;
+        return this.pickBattery(deviceId, entity.entity_id);
       }
     }
 
@@ -263,8 +271,7 @@ export class BridgeRegistry {
         attrs.device_class === "battery" &&
         resolveBatteryPercent(state.state) != null
       ) {
-        this._batteryEntityCache.set(deviceId, entity.entity_id);
-        return entity.entity_id;
+        return this.pickBattery(deviceId, entity.entity_id);
       }
     }
 
@@ -288,8 +295,7 @@ export class BridgeRegistry {
           (attrs.device_class == null && looksLikeBattery)) &&
         resolveBatteryPercent(state.state) != null
       ) {
-        this._batteryEntityCache.set(deviceId, entity.entity_id);
-        return entity.entity_id;
+        return this.pickBattery(deviceId, entity.entity_id);
       }
     }
 
@@ -317,6 +323,35 @@ export class BridgeRegistry {
     // Cache the negative result
     this._batteryEntityCache.set(deviceId, null);
     return undefined;
+  }
+
+  private pickBattery(deviceId: string, entityId: string): string {
+    this._batteryEntityCache.set(deviceId, entityId);
+    this._priorBatteryEntity.set(deviceId, entityId);
+    return entityId;
+  }
+
+  // One of the kinds the lookup takes, with or without a value right now.
+  private isBatteryOfDevice(entityId: string, deviceId: string): boolean {
+    const entity = this.registry.entities[entityId];
+    const state = this.registry.states[entityId];
+    if (entity?.device_id !== deviceId || entity.disabled_by != null || !state)
+      return false;
+    if (
+      state.state !== "unavailable" &&
+      state.state !== "unknown" &&
+      resolveBatteryPercent(state.state) == null
+    ) {
+      return false;
+    }
+    const deviceClass = (state.attributes as { device_class?: string })
+      .device_class;
+    if (deviceClass === SensorDeviceClass.battery) return true;
+    return (
+      entityId.startsWith("sensor.") &&
+      (deviceClass === "enum" ||
+        (deviceClass == null && entityId.toLowerCase().includes("batt")))
+    );
   }
 
   /**

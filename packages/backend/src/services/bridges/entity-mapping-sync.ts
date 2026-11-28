@@ -65,6 +65,19 @@ function parseTuple(fingerprint: string): unknown[] {
   }
 }
 
+// Log text for a rebuild. The mapping element can carry meter serials, so it
+// is never printed, only flagged. "" for a legacy fingerprint.
+export function fingerprintChange(
+  stored: string | undefined,
+  current: string | undefined,
+): string {
+  const before = parseTuple(stored ?? "");
+  const after = parseTuple(current ?? "");
+  if (before.length < 2 || after.length < 2) return "";
+  const edited = JSON.stringify(before[0]) !== JSON.stringify(after[0]);
+  return `stored ${JSON.stringify(before.slice(1))}, now ${JSON.stringify(after.slice(1))}${edited ? ", mapping edited" : ""}`;
+}
+
 // Mapping fingerprints and the battery auto-map catch-up (#450), shared by
 // the aggregator and the server mode endpoint manager. Both carried this
 // twice and every fix had to land in each copy.

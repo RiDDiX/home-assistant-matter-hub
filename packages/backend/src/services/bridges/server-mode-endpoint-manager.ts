@@ -38,7 +38,7 @@ import {
   removalDue,
 } from "./bridge-endpoint-manager.js";
 import type { BridgeRegistry } from "./bridge-registry.js";
-import { EntityMappingSync } from "./entity-mapping-sync.js";
+import { EntityMappingSync, fingerprintChange } from "./entity-mapping-sync.js";
 import { IdentityResolver } from "./identity-resolver.js";
 import {
   bumpConfigurationVersion,
@@ -574,21 +574,23 @@ export class ServerModeEndpointManager extends Service {
           continue;
         }
 
-        if (
+        const currentFp =
           existing &&
-          existing.fingerprint ===
-            this.mappingSync.compareFingerprint(
-              mapping,
-              entityId,
-              existing.fingerprint,
-            )
-        ) {
+          this.mappingSync.compareFingerprint(
+            mapping,
+            entityId,
+            existing.fingerprint,
+          );
+        if (existing && existing.fingerprint === currentFp) {
           this.log.debug(`Device endpoint already exists for ${entityId}`);
           continue;
         }
         const resolved = resolvedByEntity.get(entityId);
         if (existing) {
-          this.log.info(`Mapping changed for ${entityId}, recreating endpoint`);
+          const detail = fingerprintChange(existing.fingerprint, currentFp);
+          this.log.info(
+            `Mapping changed for ${entityId}, recreating endpoint${detail && ` (${detail})`}`,
+          );
           // Keep the number when the id is unchanged (protected entity, or a
           // customName edit that does not move the frozen id) (#404).
           if (resolved && existing.endpoint.id === resolved.endpointId) {

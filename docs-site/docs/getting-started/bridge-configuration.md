@@ -298,7 +298,7 @@ Feature flags control advanced behavior of the bridge. Configure them in the **B
 | Feature Flag | Description | Default |
 |--------------|-------------|---------|
 | `autoComposedDevices` | A temperature sensor with its humidity and pressure sensors becomes one device with a sub-device per reading, battery on the parent. With the flag off, the measurements use separate endpoints. Forces battery, humidity and pressure auto-mapping on, unlocks Composed Sub-Entities and air purifier grouping. **WARNING: Breaking change - see above.** | `false` |
-| `autoBatteryMapping` | Automatically combines battery sensors with their parent device | `false` |
+| `autoBatteryMapping` | Automatically combines battery sensors with their parent device. With several battery sensors on one device, the first one that has a value is mapped and kept, even while it is unavailable, until it is removed or disabled; set the battery entity in the entity mapping to choose another | `false` |
 | `autoHumidityMapping` | Automatically includes a humidity sensor from the same Home Assistant device as a selected temperature sensor | `true` |
 | `autoPressureMapping` | Automatically includes a pressure sensor from the same Home Assistant device as a selected temperature sensor | `true` |
 | `autoForceSync` | Periodically push all device states to controllers every 90 seconds. Enable if devices get out of sync. | `false` |

@@ -314,7 +314,9 @@ describe("composed air purifier shape (#505)", () => {
     expect(composed).not.toBe(flat);
     expect(composed.number).toBe(flat.number);
     expect(late.logs.filter((l) => l.startsWith("Mapping changed"))).toEqual([
-      `Mapping changed for ${FAN}, recreating endpoint`,
+      expect.stringMatching(
+        `^Mapping changed for ${FAN}, recreating endpoint \\(stored `,
+      ),
     ]);
     expect(shape(late.manager)).toEqual(shape(clean.manager));
   });
@@ -476,7 +478,9 @@ describe("stored companions (#505)", () => {
     change(ha);
     await manager.refreshDevices();
     expect(logs.filter((l) => l.startsWith("Mapping changed"))).toEqual([
-      `Mapping changed for ${FAN}, recreating endpoint`,
+      expect.stringMatching(
+        `^Mapping changed for ${FAN}, recreating endpoint \\(stored `,
+      ),
     ]);
     expect(shape(manager)).toEqual(shape(clean.manager));
   });
