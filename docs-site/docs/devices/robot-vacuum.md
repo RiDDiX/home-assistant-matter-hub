@@ -289,6 +289,12 @@ pairings require their own profile implementation.
 
 If your vacuum uses a separate `select.*` entity for suction control instead of the built-in fan speed, configure `suctionLevelEntity` in the Entity Mapping.
 
+### Changing Suction While Cleaning (vacuumDirectModeChange)
+
+By default HAMH does not advertise that the clean mode can change during a run. Apple Home was reported to grey out the suction selector while the vacuum cleans ([#563](https://github.com/RiDDiX/home-assistant-matter-hub/issues/563)). Turn on **Let controllers change the suction while the vacuum is cleaning** in the Entity Mapping (`vacuumDirectModeChange`) to advertise the Matter DirectModeChange feature, so a controller can offer it.
+
+Only enable it if your vacuum accepts a fan speed change mid-clean. The option only applies to vacuums with a fan speed list, mop intensity or cleaning mode options, otherwise it does nothing. A controller may need the vacuum removed and re-added to notice the change. Whether it then offers the selector during a clean is up to the controller.
+
 ---
 
 ## Mop Intensity (Apple Home Intensity Options)
@@ -348,6 +354,8 @@ When `CLEAN_AREA` mapping is detected, it takes priority over all vendor-specifi
 ### 2. Service Area Cluster (Apple Home)
 
 Apple Home uses the Matter 1.4 **Service Area** cluster for room selection. This is automatically enabled when your vacuum exposes room data (via Clean Area mapping, vendor attributes, or manual configuration). Requires **Server Mode**.
+
+An all-rooms clean started from a controller lists every room as pending ([#562](https://github.com/RiDDiX/home-assistant-matter-hub/issues/562)). The current room only shows when a current room sensor is mapped. The cleaned area sensor is not used to guess a room for such a job, because the robot may clean in its own order. This needs more than one room. Without a cleaning job sensor, a recharge in the middle of the job ends the room list for the rest of the run. Rooms left unvisited are cleared when the job ends. A clean started from Home Assistant or the vendor app shows no room progress.
 
 ### 3. RVC Run Mode (Google Home, Alexa, etc.)
 

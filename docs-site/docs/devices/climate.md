@@ -65,6 +65,19 @@ A climate entity with a fan mode is exposed as a Matter **Room Air Conditioner**
 
 The flag only takes effect after a **full HAMH restart** (restarting just the bridge is not enough), and Aqara caches the bridge's device list, so afterwards **remove the bridge from Aqara Home and pair it again**. Skipping either step leaves the old air conditioner endpoint in place and the device stays invisible ([#318](https://github.com/RiDDiX/home-assistant-matter-hub/issues/318), [#389](https://github.com/RiDDiX/home-assistant-matter-hub/issues/389)).
 
+## Apple Adaptive Temperature (iOS 26+, opt-in)
+
+Apple Home's Adaptive Temperature (At Home, Away, Night, and Extended Away automatic presets) requires a standalone Matter **Thermostat** (`0x0301`) advertising Matter `Presets`, Apple `0x1349` MEI preset extensions, and an Apple-allowlisted thermostat Vendor/Product ID.
+
+To enable it, create a bridge using the **Apple Adaptive Thermostat** template (or enable `appleAdaptiveTemperature` in **Bridge Settings → Feature Flags**) with one thermostat per bridge:
+
+- Enabling `appleAdaptiveTemperature` runs the bridge in server mode (your own `serverMode` setting is left as it is) and exposes the climate entity as a plain **Thermostat** (`0x0301`, without `FanControl` and `OnOff`). Bridges without the flag are not touched.
+- **Identity:** with this option the bridge identifies itself to controllers as an **Aqara Thermostat Hub W200** (vendor id `0x115F`, product id `0x4801`), because Apple Home was reported to offer Adaptive Temperature only for certain thermostat models. In the contributor's tests Apple Home showed it under that name during pairing; rename it during setup and the custom name sticks.
+- The option is meant for a bridge paired with Apple Home only. Other controllers may treat a bridge with these ids differently. It is unofficial and can stop working with any iOS update.
+- **Changing the flag on an existing bridge** takes effect after a restart of the app (add-on or container), restarting just the bridge is not enough. Then remove the bridge from Apple Home and pair it again, its device type and identity change. Turning the option off again changes the bridge type back after a restart, so remove and re-pair the bridge in that case too. A bridge saved while the option still wrote Server Mode itself keeps Server Mode until you turn it off by hand.
+- **Setpoint latching:** Apple Home edits both heating and cooling bounds for all four states regardless of the current HVAC mode. HAMH persists all preset setpoints on disk and applies the relevant bound on demand when a preset activates, when you edit the active preset, or when you switch HVAC modes (`heat` ↔ `cool` ↔ `heat_cool`).
+- **Disable internal schedules:** If the physical thermostat runs its own timed schedule or temporary hold timer (for example, Ecobee **Hold Duration** set to *Until next scheduled activity*), a hardware-initiated setpoint change (> ±0.6°C outside the 8 s echo window) is treated as a manual override and clears the active Apple preset. Set your thermostat's hold behavior to permanent (*Until you change it*) so Apple Home owns transitions cleanly.
+
 ## Temperature Display Unit
 
 The `ThermostatUserInterfaceConfiguration` cluster exposes your HA temperature unit preference (°C or °F) to Matter controllers. Controllers may use this to display temperatures in your preferred unit.
