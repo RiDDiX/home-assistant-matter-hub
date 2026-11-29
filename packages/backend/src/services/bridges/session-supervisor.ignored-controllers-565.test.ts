@@ -36,7 +36,9 @@ function fakeSession(id: number, peerNodeId: bigint, ip = "192.168.1.46") {
       session.isClosing = true;
       await logic?.();
     }),
-    initiateForceClose: vi.fn(async () => {}),
+    initiateForceClose: vi.fn(async () => {
+      session.isClosing = true;
+    }),
     closeSubscriptions: vi.fn(async () => 0),
   };
   return session;
@@ -94,8 +96,10 @@ function makeSupervisor(sessions: FakeSession[]) {
     watchIgnoreList(): void;
     wirePairingTrace(): void;
     ignoreListUnsubscribe?: () => void;
+    stopped: boolean;
   };
   // what start() wires, without the timers
+  internals.stopped = false;
   internals.wireSessionDiagnostics();
   internals.watchIgnoreList();
   internals.wirePairingTrace();
@@ -159,10 +163,10 @@ describe("ignored controllers (#565)", () => {
     await m.open(oldEcho);
     await m.open(newEcho);
 
-    expect(oldEcho.initiateClose).toHaveBeenCalledTimes(1);
-    // graceful: subscriptions flushed first, the peer is told
-    expect(oldEcho.closeSubscriptions).toHaveBeenCalledWith(true);
-    expect(newEcho.initiateClose).not.toHaveBeenCalled();
+    // silent, like a firewall: no CloseSession for the controller to react to
+    expect(oldEcho.initiateForceClose).toHaveBeenCalledTimes(1);
+    expect(oldEcho.initiateClose).not.toHaveBeenCalled();
+    expect(newEcho.initiateForceClose).not.toHaveBeenCalled();
     const opened = m.log.info.mock.calls.map((c) => String(c[0]));
     expect(opened.some((l) => l.startsWith("Session opened: id=1"))).toBe(
       false,
@@ -185,7 +189,7 @@ describe("ignored controllers (#565)", () => {
 
     expect(m.imOriginal).not.toHaveBeenCalled();
     expect(ex.close).toHaveBeenCalled();
-    expect(oldEcho.initiateClose).toHaveBeenCalledTimes(1);
+    expect(oldEcho.initiateForceClose).toHaveBeenCalledTimes(1);
 
     const newEcho = fakeSession(2, NEW_ECHO);
     await m.imRequest(m.exchange(newEcho), MessageType.InvokeRequest);
@@ -201,7 +205,7 @@ describe("ignored controllers (#565)", () => {
     await m.open(other);
     await m.imRequest(m.exchange(other));
 
-    expect(other.initiateClose).not.toHaveBeenCalled();
+    expect(other.initiateForceClose).not.toHaveBeenCalled();
     expect(m.imOriginal).toHaveBeenCalledTimes(1);
   });
 
@@ -246,12 +250,12 @@ describe("ignored controllers (#565)", () => {
     const newEcho = fakeSession(2, NEW_ECHO);
     const m = makeSupervisor([oldEcho, newEcho]);
     unsubscribe = m.internals.ignoreListUnsubscribe;
-    expect(oldEcho.initiateClose).not.toHaveBeenCalled();
+    expect(oldEcho.initiateForceClose).not.toHaveBeenCalled();
 
     ignoredControllers.set([IGNORE_OLD_ECHO]);
 
-    expect(oldEcho.initiateClose).toHaveBeenCalledTimes(1);
-    expect(newEcho.initiateClose).not.toHaveBeenCalled();
+    expect(oldEcho.initiateForceClose).toHaveBeenCalledTimes(1);
+    expect(newEcho.initiateForceClose).not.toHaveBeenCalled();
   });
 
   it("shows turned-away controllers and drops them once no longer ignored", async () => {
@@ -278,7 +282,8 @@ describe("ignored controllers (#565)", () => {
     expect(m.sup.getSessionInfo().ignoredPeers).toEqual([]);
   });
 
-  it("lets an ignored controller finish commissioning, then closes it", async () => {
+  it("lets an ignored controller finish pairing and its interview, then closes it", async () => {
+    vi.useFakeTimers();
     const m = makeSupervisor([]);
     unsubscribe = m.internals.ignoreListUnsubscribe;
     m.failsafe.armed = true;
@@ -287,12 +292,25 @@ describe("ignored controllers (#565)", () => {
     await m.open(oldEcho);
     await m.imRequest(m.exchange(oldEcho), MessageType.InvokeRequest);
     expect(m.imOriginal).toHaveBeenCalledTimes(1);
-    expect(oldEcho.initiateClose).not.toHaveBeenCalled();
 
+    // CommissioningComplete ends the failsafe, the commissioner still reads
+    // the structure, also on a new session
     m.failsafe.armed = false;
     m.failsafe.deleted?.();
-    await Promise.resolve();
-    expect(oldEcho.initiateClose).toHaveBeenCalledTimes(1);
+    const reconnect = fakeSession(2, OLD_ECHO);
+    await m.open(reconnect);
+    await m.imRequest(m.exchange(reconnect), MessageType.ReadRequest);
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    expect(m.imOriginal).toHaveBeenCalledTimes(2);
+    // the replaced first session may time out on its own, the ignore waits
+    expect(m.notices()).toEqual([]);
+    expect(reconnect.initiateForceClose).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(m.notices()).toHaveLength(1);
+    expect(reconnect.initiateForceClose).toHaveBeenCalledTimes(1);
+    await m.imRequest(m.exchange(fakeSession(3, OLD_ECHO)));
+    expect(m.imOriginal).toHaveBeenCalledTimes(2);
   });
 
   it("a stopped supervisor no longer follows the list", () => {
@@ -303,6 +321,6 @@ describe("ignored controllers (#565)", () => {
     m.sup.stop();
     ignoredControllers.set([IGNORE_OLD_ECHO]);
 
-    expect(oldEcho.initiateClose).not.toHaveBeenCalled();
+    expect(oldEcho.initiateForceClose).not.toHaveBeenCalled();
   });
 });
