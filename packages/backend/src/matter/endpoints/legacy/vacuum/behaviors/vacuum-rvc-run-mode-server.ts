@@ -15,6 +15,7 @@ import { HomeAssistantEntityBehavior } from "../../../../behaviors/home-assistan
 import {
   type CleaningSession,
   getSession,
+  newCleaningSession,
   ROOM_MODE_BASE,
   RvcRunModeServer,
   RvcSupportedRunMode,
@@ -394,17 +395,7 @@ export function dispatchRoomClean(
   // Custom service areas first (lawn mowers, generic zone robots).
   const customAreas = mapping?.customServiceAreas;
   if (customAreas && customAreas.length > 0) {
-    const ephemeral: CleaningSession = {
-      completedAreas: new Set(),
-      lastCurrentArea: null,
-      activeAreas: [],
-      loggedShortCircuits: new Set(),
-      observedCleaning: false,
-      pendingDispatches: [],
-      cleanedAreaBaseline: null,
-      parkedAreas: [],
-      haCleaning: false,
-    };
+    const ephemeral = newCleaningSession();
     const action = handleCustomServiceAreas(
       selectedAreas,
       customAreas,

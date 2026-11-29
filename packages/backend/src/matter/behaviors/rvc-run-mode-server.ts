@@ -127,23 +127,34 @@ const idleOperationalStates = new Set<number>([
   RvcOperationalState.OperationalState.Docked,
 ]);
 
+export function newCleaningSession(): CleaningSession {
+  return {
+    completedAreas: new Set(),
+    lastCurrentArea: null,
+    activeAreas: [],
+    loggedShortCircuits: new Set(),
+    observedCleaning: false,
+    pendingDispatches: [],
+    cleanedAreaBaseline: null,
+    parkedAreas: [],
+    haCleaning: false,
+  };
+}
+
 export function getSession(endpoint: object): CleaningSession {
   let session = cleaningSessions.get(endpoint);
   if (!session) {
-    session = {
-      completedAreas: new Set(),
-      lastCurrentArea: null,
-      activeAreas: [],
-      loggedShortCircuits: new Set(),
-      observedCleaning: false,
-      pendingDispatches: [],
-      cleanedAreaBaseline: null,
-      parkedAreas: [],
-      haCleaning: false,
-    };
+    session = newCleaningSession();
     cleaningSessions.set(endpoint, session);
   }
   return session;
+}
+
+/** progress sits behind a ServiceArea feature, the base state type lacks it. */
+function progressState(serviceArea: InstanceType<typeof ServiceAreaBehavior>) {
+  return serviceArea.state as typeof serviceArea.state & {
+    progress?: ServiceArea.Progress[];
+  };
 }
 
 // biome-ignore lint/correctness/noUnusedVariables: Biome thinks this is unused, but it's used by the function below
@@ -267,10 +278,7 @@ class RvcRunModeServerBase extends Base {
           } else if (s.wholeHome) {
             try {
               const serviceArea = this.agent.get(ServiceAreaBehavior);
-              const state = serviceArea.state as typeof serviceArea.state & {
-                progress?: ServiceArea.Progress[];
-              };
-              state.progress = [];
+              progressState(serviceArea).progress = [];
               serviceArea.state.currentArea = null;
             } catch {
               // ServiceArea not available
@@ -285,12 +293,9 @@ class RvcRunModeServerBase extends Base {
         // not-yet-completed area as a fallback; if a currentRoom sensor
         // is configured, updateCurrentRoomFromSensor() below will
         // override this with the actual room the vacuum is in. A
-        // whole-home job has no first room to guess.
-        if (
-          s.activeAreas.length > 0 &&
-          s.lastCurrentArea === null &&
-          !s.wholeHome
-        ) {
+        // whole-home job guesses too, Apple shows Preparing without an
+        // operating area (#562).
+        if (s.activeAreas.length > 0 && s.lastCurrentArea === null) {
           const firstPending = s.activeAreas.find(
             (id) => !s.completedAreas.has(id),
           );
@@ -670,9 +675,7 @@ class RvcRunModeServerBase extends Base {
     const s = getSession(this.endpoint);
     if (s.activeAreas.length === 0) return;
 
-    const state = serviceArea.state as typeof serviceArea.state & {
-      progress?: ServiceArea.Progress[];
-    };
+    const state = progressState(serviceArea);
 
     if (areaId === null) {
       // Cleaning finished, mark all active areas as Completed
@@ -708,11 +711,7 @@ class RvcRunModeServerBase extends Base {
     const s = getSession(this.endpoint);
     if (s.activeAreas.length === 0) return;
 
-    const state = serviceArea.state as typeof serviceArea.state & {
-      progress?: ServiceArea.Progress[];
-    };
-
-    state.progress = s.activeAreas.map((id) => ({
+    progressState(serviceArea).progress = s.activeAreas.map((id) => ({
       areaId: id,
       status: s.completedAreas.has(id)
         ? ServiceArea.OperationalStatus.Completed
@@ -733,10 +732,7 @@ class RvcRunModeServerBase extends Base {
       const serviceArea = this.agent.get(ServiceAreaBehavior);
       if (s.activeAreas.length > 0) {
         const last = serviceArea.state.currentArea;
-        const state = serviceArea.state as typeof serviceArea.state & {
-          progress?: ServiceArea.Progress[];
-        };
-        state.progress = s.activeAreas.map((id) => ({
+        progressState(serviceArea).progress = s.activeAreas.map((id) => ({
           areaId: id,
           status:
             s.completedAreas.has(id) || id === last || id === s.lastCurrentArea
@@ -759,9 +755,7 @@ class RvcRunModeServerBase extends Base {
     const s = getSession(this.endpoint);
     try {
       const serviceArea = this.agent.get(ServiceAreaBehavior);
-      const state = serviceArea.state as typeof serviceArea.state & {
-        progress?: ServiceArea.Progress[];
-      };
+      const state = progressState(serviceArea);
       if (state.selectedAreas.length > 0) {
         s.parkedAreas = [...state.selectedAreas];
         state.selectedAreas = [];
@@ -942,15 +936,15 @@ class RvcRunModeServerBase extends Base {
             s.cleanedAreaBaseline = this.readCleanedAreaSqm();
             this.trySetCurrentArea(s.activeAreas[0]);
           } else if (serviceArea.state.supportedAreas.length > 1) {
-            // An empty selection is every area, so progress lists them all
-            // as pending (#562). A vacuum without rooms only has the default
-            // "Home" area and keeps the old empty progress.
+            // An empty selection is every area (#562). Like a selection, the
+            // first one shows as operating until a room sensor knows better,
+            // Apple shows Preparing without one. A vacuum without rooms only
+            // has the default "Home" area and keeps the old empty progress.
             s.activeAreas = serviceArea.state.supportedAreas
               .map((a) => a.areaId)
               .sort((a, b) => a - b);
             s.wholeHome = true;
-            serviceArea.state.currentArea = null;
-            this.updateProgressFromTracking(serviceArea);
+            this.trySetCurrentArea(s.activeAreas[0]);
           }
         } catch {
           // ServiceArea not available

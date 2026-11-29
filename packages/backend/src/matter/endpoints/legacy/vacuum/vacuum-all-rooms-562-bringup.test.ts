@@ -26,7 +26,8 @@ import { AggregatorEndpoint } from "../../aggregator-endpoint.js";
 import { createLegacyEndpointType } from "../create-legacy-endpoint-type.js";
 
 // #562: an all-rooms start from Apple Home (selectAreas([]) then Cleaning)
-// left progress empty, so Apple showed Preparing for the whole job.
+// left progress empty, so Apple showed Preparing for the whole job. All
+// pending with no current area still read as Preparing.
 
 const KITCHEN = 1;
 const LIVING = 2;
@@ -124,6 +125,11 @@ const roomSensorMapping: EntityMappingConfig = {
   disableCustomAreaRoomModes: true,
   customServiceAreas: areas,
 };
+const noSensorMapping: EntityMappingConfig = {
+  entityId: "vacuum.robot",
+  disableCustomAreaRoomModes: true,
+  customServiceAreas: areas,
+};
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -183,7 +189,7 @@ const statuses = (endpoint: Endpoint) =>
   serviceArea(endpoint).progress.map((p) => p.status);
 
 describe("#562 all-rooms start from a controller", () => {
-  it("lists every area as pending without a selection or a room", async () => {
+  it("lists every area, the first one operating, without a selection", async () => {
     const endpoint = await mount(issueMapping);
 
     await controllerClean(endpoint, []);
@@ -191,9 +197,9 @@ describe("#562 all-rooms start from a controller", () => {
 
     expect(calls).toEqual([{ action: "vacuum.start" }]);
     expect(serviceArea(endpoint).selectedAreas).toEqual([]);
-    expect(serviceArea(endpoint).currentArea).toBeNull();
+    expect(serviceArea(endpoint).currentArea).toBe(KITCHEN);
     expect(serviceArea(endpoint).progress).toEqual([
-      { areaId: KITCHEN, status: Pending },
+      { areaId: KITCHEN, status: Operating },
       { areaId: LIVING, status: Pending },
     ]);
 
@@ -211,11 +217,12 @@ describe("#562 all-rooms start from a controller", () => {
     await controllerClean(endpoint, []);
     await haState(endpoint, "docked");
     expect(getSession(endpoint).wholeHome).toBe(true);
-    expect(statuses(endpoint)).toEqual([Pending, Pending]);
+    expect(statuses(endpoint)).toEqual([Operating, Pending]);
 
     await haState(endpoint, "cleaning");
     expect(getSession(endpoint).wholeHome).toBe(true);
-    expect(statuses(endpoint)).toEqual([Pending, Pending]);
+    expect(serviceArea(endpoint).currentArea).toBe(KITCHEN);
+    expect(statuses(endpoint)).toEqual([Operating, Pending]);
   });
 
   it("leaves a vacuum without rooms as before", async () => {
@@ -230,7 +237,7 @@ describe("#562 all-rooms start from a controller", () => {
     expect(serviceArea(endpoint).progress).toEqual([]);
   });
 
-  it("does not guess a room from the cleaned area sensor", async () => {
+  it("does not advance rooms from the cleaned area sensor", async () => {
     const endpoint = await mount(issueMapping);
 
     await controllerClean(endpoint, []);
@@ -239,8 +246,56 @@ describe("#562 all-rooms start from a controller", () => {
     sqm = 12;
     await haState(endpoint, "cleaning");
 
+    expect(serviceArea(endpoint).currentArea).toBe(KITCHEN);
+    expect(statuses(endpoint)).toEqual([Operating, Pending]);
+  });
+
+  it("shows one operating room without any room sensor", async () => {
+    const endpoint = await mount(noSensorMapping);
+
+    await controllerClean(endpoint, []);
+    await haState(endpoint, "cleaning");
+
+    expect(serviceArea(endpoint).currentArea).not.toBeNull();
+    expect(statuses(endpoint).filter((s) => s === Operating)).toHaveLength(1);
+
+    await haState(endpoint, "docked");
+    expect(serviceArea(endpoint).progress).toEqual([]);
     expect(serviceArea(endpoint).currentArea).toBeNull();
-    expect(statuses(endpoint)).toEqual([Pending, Pending]);
+    expect(getSession(endpoint).wholeHome).toBe(false);
+  });
+
+  it("ends on a controller GoHome", async () => {
+    const endpoint = await mount(noSensorMapping);
+
+    await controllerClean(endpoint, []);
+    await haState(endpoint, "cleaning");
+    await endpoint.act(async (agent) => {
+      // biome-ignore lint/suspicious/noExplicitAny: drive the controller command
+      await (agent as any).rvcOperationalState.goHome();
+    });
+
+    // the guessed room counts as reached, like a stop in a selected job
+    expect(statuses(endpoint)).toEqual([Completed, Skipped]);
+    expect(serviceArea(endpoint).currentArea).toBeNull();
+    expect(getSession(endpoint).activeAreas).toEqual([]);
+    expect(getSession(endpoint).wholeHome).toBe(false);
+  });
+
+  it("keeps the job and the operating room across an unavailable blip", async () => {
+    const endpoint = await mount(noSensorMapping);
+
+    await controllerClean(endpoint, []);
+    await haState(endpoint, "cleaning");
+    await haState(endpoint, "unavailable");
+    expect(getSession(endpoint).modeBeforeOffline).toBe(
+      RvcSupportedRunMode.Cleaning,
+    );
+    await haState(endpoint, "cleaning");
+
+    expect(getSession(endpoint).wholeHome).toBe(true);
+    expect(serviceArea(endpoint).currentArea).toBe(KITCHEN);
+    expect(statuses(endpoint)).toEqual([Operating, Pending]);
   });
 
   it("follows a current room sensor", async () => {
@@ -260,6 +315,30 @@ describe("#562 all-rooms start from a controller", () => {
     await haState(endpoint, "docked");
     expect(serviceArea(endpoint).currentArea).toBeNull();
     expect(statuses(endpoint)).toEqual([Completed, Completed]);
+  });
+
+  it("a room sensor replaces the guessed room", async () => {
+    const endpoint = await mount(roomSensorMapping);
+
+    room = "Living Room";
+    await controllerClean(endpoint, []);
+    await haState(endpoint, "cleaning");
+
+    // the guessed kitchen was never reached, so it is pending again
+    expect(serviceArea(endpoint).currentArea).toBe(LIVING);
+    expect(statuses(endpoint)).toEqual([Pending, Operating]);
+  });
+
+  it("ends the job on an HA error state", async () => {
+    const endpoint = await mount(noSensorMapping);
+
+    await controllerClean(endpoint, []);
+    await haState(endpoint, "cleaning");
+    await haState(endpoint, "error");
+
+    expect(serviceArea(endpoint).progress).toEqual([]);
+    expect(serviceArea(endpoint).currentArea).toBeNull();
+    expect(getSession(endpoint).wholeHome).toBe(false);
   });
 
   it("ends on dock before every room, a later HA clean stays external", async () => {
