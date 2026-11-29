@@ -70,6 +70,14 @@ Returns the auto-recovery settings: `autoRecoveryEnabled` (boolean) and `recover
 
 Updates the auto-recovery settings. Body accepts `autoRecoveryEnabled` and `recoveryIntervalMs` (10000-3600000 ms). Applied live and persisted across restarts.
 
+### GET /api/settings/ignored-controllers
+
+Returns the controllers every bridge turns away, a list of `{ fabricId, nodeId, label? }`. Both ids are decimal strings, a JSON number would round a 64-bit id.
+
+### PUT /api/settings/ignored-controllers
+
+Replaces the list. Ids can be decimal or `0x` hex, they come back as decimal. At most 64 entries, `label` up to 64 characters. Every bridge closes the sessions of a newly listed controller right away. Persisted across restarts ([#565](https://github.com/RiDDiX/home-assistant-matter-hub/issues/565)).
+
 ---
 
 ## Matter / Bridge API

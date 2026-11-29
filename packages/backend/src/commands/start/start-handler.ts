@@ -9,6 +9,7 @@ import { patchLevelControlTlv } from "../../matter/patches/patch-level-control-t
 import { BackupService } from "../../services/backup/backup-service.js";
 import { BridgeService } from "../../services/bridges/bridge-service.js";
 import { EntityIsolationService } from "../../services/bridges/entity-isolation-service.js";
+import { ignoredControllers } from "../../services/bridges/ignored-controllers.js";
 import { HomeAssistantClient } from "../../services/home-assistant/home-assistant-client.js";
 import { HomeAssistantRegistry } from "../../services/home-assistant/home-assistant-registry.js";
 import { AppSettingsStorage } from "../../services/storage/app-settings-storage.js";
@@ -103,6 +104,10 @@ export async function startHandler(
   // This overrides Matter.js's crash handlers that would otherwise call process.exit(1)
   registerFinalErrorHandlers();
 
+  const settingsStorage$ = appEnvironment.load(AppSettingsStorage);
+  // before any bridge goes online, so an ignored controller gets no session (#565)
+  ignoredControllers.set((await settingsStorage$).ignoredControllers);
+
   const bridgeService$ = appEnvironment.load(BridgeService);
   const webApi$ = appEnvironment.load(WebApi);
   const registry$ = appEnvironment.load(HomeAssistantRegistry);
@@ -123,7 +128,7 @@ export async function startHandler(
 
   const [haClient, settingsStorage] = await Promise.all([
     appEnvironment.load(HomeAssistantClient),
-    appEnvironment.load(AppSettingsStorage),
+    settingsStorage$,
   ]);
   // Use the persisted recovery settings instead of the built-in defaults.
   bridgeService.applyRecoverySettings(settingsStorage.recoverySettings);

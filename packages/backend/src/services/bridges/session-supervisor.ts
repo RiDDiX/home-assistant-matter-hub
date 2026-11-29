@@ -1,5 +1,10 @@
 import * as os from "node:os";
-import { alexaPairingPortProblem } from "@home-assistant-matter-hub/common";
+import {
+  alexaPairingPortProblem,
+  type IgnoredController,
+  ignoredControllerKey,
+  normalizeMatterId,
+} from "@home-assistant-matter-hub/common";
 import { type Environment, hex, type Logger, Time } from "@matter/general";
 import { Network } from "@matter/main";
 import { InteractionServer } from "@matter/main/node";
@@ -20,6 +25,7 @@ import {
 } from "../../matter/mdns-address-watch.js";
 import { diagnosticEventBus } from "../diagnostics/diagnostic-event-bus.js";
 import type { BridgeDataProvider } from "./bridge-data-provider.js";
+import { ignoredControllers } from "./ignored-controllers.js";
 import { acquirePairingTrace, releasePairingTrace } from "./pairing-trace.js";
 import {
   deadSessionTimeoutMs,
@@ -73,6 +79,49 @@ const MDNS_ADDRESS_CHECK_INTERVAL_MS = 60_000;
 
 // Sessions the bridge closed itself, their close is no warning
 const bridgeClosed = new WeakSet<object>();
+
+// Sessions of ignored controllers the bridge turned away (#565). The
+// controller keeps retrying, so their open and close are no news.
+const turnedAway = new WeakSet<object>();
+
+// A turned-away controller retries, its notice repeats at most this often.
+const IGNORED_NOTICE_INTERVAL_MS = 10 * 60_000;
+
+// Turned-away controllers the health view keeps per bridge, newest last.
+const IGNORED_PEERS_MAX = 32;
+
+interface IgnoredPeer {
+  peerNodeId: string;
+  fabricIndex: number | null;
+  fabricId: string;
+  peerAddress: string | null;
+  lastSeenAt: number;
+  lastNoticeAt?: number;
+  // sessions closed without a notice of their own
+  closedSinceNotice: number;
+}
+
+// Shape of a session the ignore check reads, both from the session lists and
+// from exchange.session.
+interface PeerSession {
+  id?: unknown;
+  peerNodeId?: unknown;
+  fabric?: { fabricIndex?: unknown; fabricId?: unknown };
+  isClosing?: boolean;
+  channel?: { networkAddress?: { ip?: unknown } };
+}
+
+// The IP the session's peer last sent from. The UI shows it to tell the
+// controllers apart, it is no key, DHCP can move it.
+function peerAddressOf(s: PeerSession): string | null {
+  try {
+    const ip = s.channel?.networkAddress?.ip;
+    return typeof ip === "string" ? ip : null;
+  } catch {
+    // a closed session has no channel left
+    return null;
+  }
+}
 
 // Close the subscriptions first, the way matter.js closes its own sessions
 // gracefully. A close deferred by open exchanges then leaves no window where
@@ -169,6 +218,11 @@ export class SessionSupervisor {
   private failsafeDeletedHandler?: () => void;
   private pairingTraceHeld = false;
 
+  // Ignored controllers this bridge turned away, by ignoredControllerKey
+  // (#565), and the listener that applies a changed ignore list.
+  private ignoredPeers = new Map<string, IgnoredPeer>();
+  private ignoreListUnsubscribe?: () => void;
+
   // the onNewExchange wrapper outlives stop(), so it must not arm timers then;
   // a supervisor that never started counts as stopped
   private stopped = true;
@@ -188,6 +242,7 @@ export class SessionSupervisor {
   start(): void {
     this.stopped = false;
     this.wireSessionDiagnostics();
+    this.watchIgnoreList();
     this.wireFabricWarnings();
     this.wirePairingTrace();
     this.startSessionRotation();
@@ -198,6 +253,9 @@ export class SessionSupervisor {
   // before server.cancel(); unwireSessionDiagnostics also stops the timers
   stop(): void {
     this.stopped = true;
+    this.ignoreListUnsubscribe?.();
+    this.ignoreListUnsubscribe = undefined;
+    this.ignoredPeers.clear();
     this.unwireSessionDiagnostics();
     this.unwireFabricWarnings();
     this.unwirePairingTrace();
@@ -218,6 +276,8 @@ export class SessionSupervisor {
       id: number;
       peerNodeId: string;
       fabricIndex: number | null;
+      fabricId: string | null;
+      peerAddress: string | null;
       subscriptionCount: number;
       subscriptions: SubscriptionSummary[];
       lastActiveMsAgo: number | null;
@@ -236,6 +296,13 @@ export class SessionSupervisor {
       fabricIndex: number;
       sessions: number;
       subscriptions: number;
+    }>;
+    ignoredPeers: Array<{
+      peerNodeId: string;
+      fabricIndex: number | null;
+      fabricId: string;
+      peerAddress: string | null;
+      lastSeenMsAgo: number;
     }>;
   } {
     try {
@@ -305,6 +372,8 @@ export class SessionSupervisor {
           id: s.id,
           peerNodeId: String(s.peerNodeId),
           fabricIndex: fi,
+          fabricId: normalizeMatterId(s.fabric?.fabricId) ?? null,
+          peerAddress: peerAddressOf(s),
           subscriptionCount: subCount,
           subscriptions,
           lastActiveMsAgo,
@@ -328,6 +397,7 @@ export class SessionSupervisor {
         totalSessions: sessions.length,
         totalSubscriptions,
         fabrics,
+        ignoredPeers: this.ignoredPeerInfo(),
       };
     } catch {
       return {
@@ -335,8 +405,22 @@ export class SessionSupervisor {
         totalSessions: 0,
         totalSubscriptions: 0,
         fabrics: [],
+        ignoredPeers: this.ignoredPeerInfo(),
       };
     }
+  }
+
+  // Ignored controllers this bridge turned away, so the health view can show
+  // them as ignored instead of simply gone (#565).
+  private ignoredPeerInfo() {
+    const now = Date.now();
+    return [...this.ignoredPeers.values()].map((p) => ({
+      peerNodeId: p.peerNodeId,
+      fabricIndex: p.fabricIndex,
+      fabricId: p.fabricId,
+      peerAddress: p.peerAddress,
+      lastSeenMsAgo: now - p.lastSeenAt,
+    }));
   }
 
   private wireSessionDiagnostics() {
@@ -466,11 +550,26 @@ export class SessionSupervisor {
       this.sessionAddedHandler = (newSession: {
         id: number;
         peerNodeId: unknown;
-        fabric?: { fabricIndex: unknown };
+        fabric?: { fabricIndex: unknown; fabricId?: unknown };
         subscriptions?: {
           deleted?: { on?: (fn: (sub: unknown) => void) => void };
         };
       }) => {
+        const ignored = ignoredControllers.find(
+          newSession.fabric?.fabricId,
+          newSession.peerNodeId,
+        );
+        if (ignored && !this.failsafeArmed()) {
+          // after the matter.js observers, the handshake is still finishing
+          queueMicrotask(() => {
+            try {
+              this.turnAway(newSession, ignored);
+            } catch (e) {
+              this.log.debug(`Ignored controller close failed: ${e}`);
+            }
+          });
+          return;
+        }
         this.sessionStartedAt.set(newSession.id, Date.now());
         hookGiveUpsWithPeers(newSession);
         this.log.info(
@@ -536,6 +635,12 @@ export class SessionSupervisor {
           clearTimeout(armed);
           this.staleSessionTimers.delete(session.id);
         }
+        if (turnedAway.has(session)) {
+          this.log.debug(
+            `Session closed: id=${session.id} peer=${session.peerNodeId} (ignored controller)`,
+          );
+          return;
+        }
         const sessions = [...sessionManager.sessions];
         // only a subscribed peer losing its last session to something the
         // bridge did not start is worth a warning
@@ -580,6 +685,22 @@ export class SessionSupervisor {
       }
       const original = is.onNewExchange.bind(is);
       is.onNewExchange = (exchange, message) => {
+        // An ignored controller gets nothing served, also not on a session
+        // whose handshake still runs and so never passed the added hook (#565).
+        try {
+          const session = exchange.session as PeerSession | undefined;
+          const ignored =
+            session &&
+            ignoredControllers.find(
+              session.fabric?.fabricId,
+              session.peerNodeId,
+            );
+          if (session && ignored && this.turnAway(session, ignored)) {
+            return exchange.close();
+          }
+        } catch (e) {
+          this.log.debug(`Ignored controller check failed: ${e}`);
+        }
         // bookkeeping must never swallow the request
         try {
           const session = exchange.session;
@@ -603,6 +724,97 @@ export class SessionSupervisor {
     } catch {
       // InteractionServer not yet available
     }
+  }
+
+  // Apply the ignore list now and on every change (#565): close the sessions
+  // of every ignored controller, and forget turned-away controllers that are
+  // no longer ignored.
+  private watchIgnoreList() {
+    this.ignoreListUnsubscribe?.();
+    const apply = () => {
+      for (const [key, peer] of this.ignoredPeers) {
+        if (!ignoredControllers.find(peer.fabricId, peer.peerNodeId)) {
+          this.ignoredPeers.delete(key);
+        }
+      }
+      this.closeIgnoredSessions();
+    };
+    this.ignoreListUnsubscribe = ignoredControllers.subscribe(apply);
+    apply();
+  }
+
+  private closeIgnoredSessions() {
+    try {
+      const sessionManager = this.server.env.get(SessionManager);
+      for (const s of [...sessionManager.sessions]) {
+        const ignored = ignoredControllers.find(
+          s.fabric?.fabricId,
+          s.peerNodeId,
+        );
+        if (ignored) this.turnAway(s, ignored);
+      }
+    } catch {
+      // SessionManager not yet available or disposed
+    }
+  }
+
+  // Close a session of an ignored controller (#565). A graceful close, so the
+  // controller knows the session is gone. It retries, so the notice repeats
+  // at most every IGNORED_NOTICE_INTERVAL_MS per controller. Returns false
+  // while the commissioning failsafe is armed: the controller the ecosystem
+  // picked to commission this bridge must be able to finish, its sessions
+  // close once the failsafe ends.
+  private turnAway(session: PeerSession, entry: IgnoredController): boolean {
+    if (turnedAway.has(session)) return true;
+    if (this.failsafeArmed()) return false;
+    turnedAway.add(session);
+    const now = Date.now();
+    const key = ignoredControllerKey(entry.fabricId, entry.nodeId);
+    const fabricIndex =
+      typeof session.fabric?.fabricIndex === "number"
+        ? session.fabric.fabricIndex
+        : null;
+    const known = this.ignoredPeers.get(key);
+    const peer: IgnoredPeer = {
+      peerNodeId: entry.nodeId,
+      fabricId: entry.fabricId,
+      fabricIndex,
+      peerAddress: peerAddressOf(session) ?? known?.peerAddress ?? null,
+      lastSeenAt: now,
+      lastNoticeAt: known?.lastNoticeAt,
+      closedSinceNotice: known?.closedSinceNotice ?? 0,
+    };
+    // re-insert so the oldest controller is the first to drop out
+    this.ignoredPeers.delete(key);
+    this.ignoredPeers.set(key, peer);
+    if (this.ignoredPeers.size > IGNORED_PEERS_MAX) {
+      const oldest = this.ignoredPeers.keys().next().value;
+      if (oldest !== undefined) this.ignoredPeers.delete(oldest);
+    }
+    if (
+      peer.lastNoticeAt === undefined ||
+      now - peer.lastNoticeAt >= IGNORED_NOTICE_INTERVAL_MS
+    ) {
+      const name = entry.label ? `"${entry.label}" ` : "";
+      const address = peer.peerAddress ? ` at ${peer.peerAddress}` : "";
+      const since = peer.closedSinceNotice
+        ? `, ${peer.closedSinceNotice} more closed since the last notice`
+        : "";
+      this.log.info(
+        `Ignored controller ${name}(peer ${session.peerNodeId}, fabric ${session.fabric?.fabricIndex}${address}): closing session ${session.id}${since}`,
+      );
+      peer.lastNoticeAt = now;
+      peer.closedSinceNotice = 0;
+    } else {
+      peer.closedSinceNotice++;
+    }
+    const closable = session as Parameters<typeof closeGracefully>[0] &
+      PeerSession;
+    if (closable.isClosing || typeof closable.initiateClose !== "function") {
+      return true;
+    }
+    closeGracefully(closable, "ignored controller, forcing").catch(() => {});
+    return true;
   }
 
   // Keep only the newest WEDGE_RING_SIZE timestamps per session.
@@ -935,7 +1147,11 @@ export class SessionSupervisor {
     try {
       const events = this.server.env.eventsFor(FailsafeContext);
       this.failsafeAddedHandler = () => this.holdPairingTrace(true);
-      this.failsafeDeletedHandler = () => this.holdPairingTrace(false);
+      this.failsafeDeletedHandler = () => {
+        this.holdPairingTrace(false);
+        // an ignored controller was let through to finish commissioning (#565)
+        queueMicrotask(() => this.closeIgnoredSessions());
+      };
       events.added.on(this.failsafeAddedHandler);
       events.deleted.on(this.failsafeDeletedHandler);
     } catch {
