@@ -341,7 +341,16 @@
     "message": "Nachricht",
     "networkInterfaces": "Netzwerkschnittstellen",
     "interfaceName": "Schnittstelle",
-    "refresh": "Aktualisieren"
+    "refresh": "Aktualisieren",
+    "controllerNode": "Node {{nodeId}}",
+    "ignored": "Ignoriert",
+    "ignoreController": "Diesen Controller ignorieren",
+    "stopIgnoring": "Nicht mehr ignorieren",
+    "ignoreControllerTitle": "Diesen Controller ignorieren?",
+    "ignoreControllerMessage": "Jede Bridge schließt die Sessions von Controller {{nodeId}} ({{address}}) sofort, er kann also weder abonnieren noch Befehle senden. Die anderen Controller desselben Fabrics arbeiten weiter. Manche Geräte können als nicht erreichbar erscheinen, bis das Ökosystem seine Befehle über einen anderen Controller schickt.",
+    "ignoredControllers": "Ignorierte Controller",
+    "ignoreSaved": "Ignorierte Controller aktualisiert",
+    "ignoreSaveFailed": "Ignorierte Controller konnten nicht gespeichert werden"
   },
   "mapping": {
     "title": "Entity-Zuordnungen",
