@@ -165,6 +165,11 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
     ...featureFlags,
     serverMode: currentBridge.serverMode,
   });
+  // same bounds as the bridge config schema, an emptied field is NaN
+  const portValid =
+    Number.isInteger(currentBridge.port) &&
+    currentBridge.port >= 1 &&
+    currentBridge.port <= 65535;
   const [filterType, setFilterType] = useState<WizardFilterType>("pattern");
   const [labelValues, setLabelValues] = useState<string[]>([]);
   const [labels, setLabels] = useState<HomeAssistantLabel[]>([]);
@@ -218,7 +223,7 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
       setSelectedTemplate(undefined);
       setCurrentBridge((prev) => ({
         name: "",
-        port: prev.port,
+        port: Number.isNaN(prev.port) ? 5540 : prev.port,
         serverMode: false,
         filter: { include: [], exclude: [] },
       }));
@@ -299,6 +304,7 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
         return;
       }
       setError(null);
+      if (!portValid) return;
     }
     if (activeStep === 3) {
       let includeMatchers: HomeAssistantMatcher[];
@@ -526,15 +532,20 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
         fullWidth
         label={t("bridgeWizard.portLabel")}
         type="number"
-        value={currentBridge.port}
+        value={Number.isNaN(currentBridge.port) ? "" : currentBridge.port}
         onChange={(e) =>
           setCurrentBridge((prev) => ({
             ...prev,
-            port: parseInt(e.target.value, 10) || 5540,
+            port: parseInt(e.target.value, 10),
           }))
         }
         margin="normal"
-        helperText={t("bridgeWizard.portAutoAssign")}
+        error={!portValid}
+        helperText={
+          portValid
+            ? t("bridgeWizard.portAutoAssign")
+            : t("bridgeWizard.portInvalid")
+        }
       />
       <Tooltip title={t("bridgeWizard.serverModeTooltip")} placement="right">
         <FormControlLabel
@@ -817,7 +828,10 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
             )}
           </CardContent>
         </Card>
-        <PreflightPanel port={currentBridge.port} />
+        <PreflightPanel
+          port={currentBridge.port}
+          controller={selectedController?.id}
+        />
         {bridges.length > 0 && (
           <Box sx={{ mt: 2 }}>
             <Typography variant="subtitle2">

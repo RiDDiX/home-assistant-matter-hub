@@ -546,6 +546,7 @@
     "bridgeName": "Brygg namn",
     "portLabel": "Port",
     "portAutoAssign": "Tilldelas automatiskt till nästa tillgängliga port",
+    "portInvalid": "Ange en port mellan 1 och 65535.",
     "nameRequired": "Ange ett namn på en brygga",
     "createFailed": "Misslyckades att skapa brygga",
     "bridgeInfoDescription": "Ge din brygga ett namn och en port.",

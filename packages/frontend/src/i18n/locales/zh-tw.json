@@ -583,6 +583,7 @@
     "bridgeName": "橋接器名稱",
     "portLabel": "連接埠號碼",
     "portAutoAssign": "自動分配連接埠",
+    "portInvalid": "請輸入 1 到 65535 之間的連接埠。",
     "nameRequired": "必須輸入名稱",
     "createFailed": "建立橋接器失敗",
     "bridgeInfoDescription": "為您的橋接器設定名稱與通訊埠。",

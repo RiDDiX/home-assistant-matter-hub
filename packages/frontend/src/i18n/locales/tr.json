@@ -546,6 +546,7 @@
     "bridgeName": "Köprü adı",
     "portLabel": "Port",
     "portAutoAssign": "Portu otomatik ata",
+    "portInvalid": "1 ile 65535 arasında bir port girin.",
     "nameRequired": "Ad gerekli",
     "createFailed": "Köprü oluşturulamadı",
     "bridgeInfoDescription": "Köprü için temel bilgileri girin.",

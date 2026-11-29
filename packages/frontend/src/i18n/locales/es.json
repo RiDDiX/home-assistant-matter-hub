@@ -546,6 +546,7 @@
     "bridgeName": "Nombre del Bridge",
     "portLabel": "Puerto",
     "portAutoAssign": "Asignado automáticamente al siguiente puerto disponible",
+    "portInvalid": "Introduce un puerto entre 1 y 65535.",
     "nameRequired": "Por favor, introduce un nombre para el bridge",
     "createFailed": "Error al crear el bridge",
     "bridgeInfoDescription": "Dale a tu bridge un nombre y un puerto.",

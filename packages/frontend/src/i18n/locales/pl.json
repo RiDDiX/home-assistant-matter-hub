@@ -546,6 +546,7 @@
     "bridgeName": "Nazwa mostka",
     "portLabel": "Port",
     "portAutoAssign": "Automatycznie przypisany do kolejnego wolnego portu",
+    "portInvalid": "Wpisz port od 1 do 65535.",
     "nameRequired": "Wpisz nazwę mostka",
     "createFailed": "Nie udało się utworzyć mostka",
     "bridgeInfoDescription": "Nadaj mostkowi nazwę i port.",

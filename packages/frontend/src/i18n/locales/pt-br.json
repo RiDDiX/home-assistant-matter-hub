@@ -583,6 +583,7 @@
     "bridgeName": "Nome da Bridge",
     "portLabel": "Porta de Rede",
     "portAutoAssign": "Atribuir Porta Automaticamente",
+    "portInvalid": "Informe uma porta entre 1 e 65535.",
     "nameRequired": "O nome da Bridge é obrigatório",
     "createFailed": "Falha ao criar a Bridge",
     "bridgeInfoDescription": "Defina as informações básicas e identificadores da nova Bridge.",

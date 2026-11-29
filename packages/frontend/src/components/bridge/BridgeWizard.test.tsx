@@ -80,6 +80,39 @@ describe("BridgeWizard", { timeout: 20_000 }, () => {
     expect(flags?.coverUseHomeAssistantPercentage).toBeUndefined();
   });
 
+  it("lets the port field be cleared and blocks Next on a bad port", () => {
+    render();
+    click("Skip Template");
+    click("Skip");
+    enterName();
+    const port = screen.getByRole("spinbutton", { name: "Port" });
+
+    fireEvent.change(port, { target: { value: "" } });
+    expect(port).toHaveValue(null);
+    expect(
+      screen.getByText("Enter a port between 1 and 65535."),
+    ).toBeInTheDocument();
+    click("Next");
+    expect(
+      screen.getByRole("spinbutton", { name: "Port" }),
+    ).toBeInTheDocument();
+
+    fireEvent.change(port, { target: { value: "70000" } });
+    expect(
+      screen.getByText("Enter a port between 1 and 65535."),
+    ).toBeInTheDocument();
+    click("Next");
+    expect(
+      screen.getByRole("spinbutton", { name: "Port" }),
+    ).toBeInTheDocument();
+
+    fireEvent.change(port, { target: { value: "5541" } });
+    click("Next");
+    expect(
+      screen.queryByRole("spinbutton", { name: "Port" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("resets a domain filter when the template is deselected", async () => {
     const template = bridgeTemplates.find((t) => !t.featureFlags?.serverMode);
     if (!template) throw new Error("no bridged template");

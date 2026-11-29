@@ -914,6 +914,7 @@
     "bridgeName": "Bridge Name",
     "portLabel": "Port",
     "portAutoAssign": "Automatically assigned to next available port",
+    "portInvalid": "Enter a port between 1 and 65535.",
     "nameRequired": "Please enter a bridge name",
     "createFailed": "Failed to create bridge",
     "bridgeInfoDescription": "Give your bridge a name and port.",

@@ -596,6 +596,7 @@
     "bridgeName": "Tên bridge",
     "portLabel": "Cổng",
     "portAutoAssign": "Tự động gán cổng khả dụng tiếp theo",
+    "portInvalid": "Vui lòng nhập cổng từ 1 đến 65535.",
     "nameRequired": "Vui lòng nhập tên bridge",
     "createFailed": "Không thể tạo bridge",
     "bridgeInfoDescription": "Đặt tên và chỉ định cổng cho bridge của bạn.",

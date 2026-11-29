@@ -596,6 +596,7 @@
     "bridgeName": "Bridgenaam",
     "portLabel": "Poort",
     "portAutoAssign": "Wordt automatisch toegewezen aan de eerstvolgende vrije poort",
+    "portInvalid": "Voer een poort tussen 1 en 65535 in.",
     "nameRequired": "Voer een bridgenaam in",
     "createFailed": "Bridge kon niet worden aangemaakt",
     "bridgeInfoDescription": "Geef je bridge een naam en poort.",

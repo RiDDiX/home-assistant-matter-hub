@@ -546,6 +546,7 @@
     "bridgeName": "ブリッジ名",
     "portLabel": "ポート",
     "portAutoAssign": "自動的に次に利用可能なポートが割り当てられます",
+    "portInvalid": "1から65535までのポートを入力してください。",
     "nameRequired": "ブリッジ名を入力してください",
     "createFailed": "ブリッジの作成に失敗しました",
     "bridgeInfoDescription": "ブリッジの名前とポートを指定してください。",

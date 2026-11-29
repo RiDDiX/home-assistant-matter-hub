@@ -565,6 +565,7 @@
     "bridgeName": "Bridge neve",
     "portLabel": "Port",
     "portAutoAssign": "Automatikusan a következő szabad portra rendelve",
+    "portInvalid": "Adjon meg egy portot 1 és 65535 között.",
     "nameRequired": "Adjon meg egy Bridge nevet",
     "createFailed": "Nem sikerült létrehozni a Bridge-et",
     "bridgeInfoDescription": "Adjon nevet és portot a Bridge-nek.",

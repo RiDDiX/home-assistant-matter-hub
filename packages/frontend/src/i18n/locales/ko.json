@@ -596,6 +596,7 @@
     "bridgeName": "브리지 이름",
     "portLabel": "포트",
     "portAutoAssign": "사용 가능한 다음 포트가 자동으로 배정됩니다",
+    "portInvalid": "1에서 65535 사이의 포트를 입력하세요.",
     "nameRequired": "브리지 이름을 입력하세요",
     "createFailed": "브리지를 생성하지 못했습니다",
     "bridgeInfoDescription": "브리지의 이름과 포트를 지정하세요.",
