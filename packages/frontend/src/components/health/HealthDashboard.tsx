@@ -1,4 +1,7 @@
-import type { BridgeFabric } from "@home-assistant-matter-hub/common";
+import type {
+  BridgeFabric,
+  IgnoredController,
+} from "@home-assistant-matter-hub/common";
 import ArrowDownwardIcon from "@mui/icons-material/ArrowDownward";
 import ArrowUpwardIcon from "@mui/icons-material/ArrowUpward";
 import AutorenewIcon from "@mui/icons-material/Autorenew";
@@ -29,12 +32,18 @@ import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import {
+  fetchIgnoredControllers,
+  updateIgnoredControllers,
+} from "../../api/settings.ts";
 import { timeAgo } from "../../time.ts";
 import { bridgeStatusMessage } from "../bridge/bridge-status-message.ts";
 import { FabricIcon } from "../fabric/FabricIcon.tsx";
 import { getVendorName } from "../fabric/vendor-names.ts";
+import { ConfirmDialog } from "../misc/ConfirmDialog.tsx";
 import { useNotifications } from "../notifications/use-notifications.ts";
 import { FabricHealthCard } from "./FabricHealthCard.tsx";
+import type { FabricController, IgnoredPeerInput } from "./fabric-health.ts";
 
 type SortField = "name" | "priority";
 type SortDirection = "asc" | "desc";
@@ -83,6 +92,8 @@ interface BridgeHealthInfo {
       id: number;
       peerNodeId: string;
       fabricIndex: number | null;
+      fabricId?: string | null;
+      peerAddress?: string | null;
       subscriptionCount: number;
       subscriptions?: Array<{
         scope: "wildcard" | "endpoint-specific" | "unknown";
@@ -96,6 +107,7 @@ interface BridgeHealthInfo {
       sessions: number;
       subscriptions: number;
     }>;
+    ignoredPeers?: IgnoredPeerInput[];
   };
 }
 
@@ -181,6 +193,56 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
     const interval = setInterval(fetchHealth, 10000);
     return () => clearInterval(interval);
   }, [fetchHealth]);
+
+  // Controllers the bridges turn away (#565). Undefined until loaded, the
+  // per-controller rows stay hidden until then.
+  const [ignoreList, setIgnoreList] = useState<IgnoredController[]>();
+  const [pendingIgnore, setPendingIgnore] = useState<FabricController | null>(
+    null,
+  );
+
+  useEffect(() => {
+    fetchIgnoredControllers()
+      .then(setIgnoreList)
+      .catch(() => {
+        // without the list the health view just shows no controller rows
+      });
+  }, []);
+
+  const saveIgnoreList = async (next: IgnoredController[]) => {
+    try {
+      setIgnoreList(await updateIgnoredControllers(next));
+      notifications.show({
+        message: t("health.ignoreSaved"),
+        severity: "success",
+      });
+    } catch {
+      notifications.show({
+        message: t("health.ignoreSaveFailed"),
+        severity: "error",
+      });
+    }
+    fetchHealth();
+  };
+
+  const confirmIgnore = () => {
+    const c = pendingIgnore;
+    setPendingIgnore(null);
+    if (!c?.fabricId || !ignoreList) return;
+    // the address it had when ignored, to recognise the entry later
+    const label = c.peerAddress ?? undefined;
+    void saveIgnoreList([
+      ...ignoreList,
+      { fabricId: c.fabricId, nodeId: c.nodeId, ...(label ? { label } : {}) },
+    ]);
+  };
+
+  const unignore = (fabricId: string, nodeId: string) => {
+    if (!ignoreList) return;
+    void saveIgnoreList(
+      ignoreList.filter((e) => e.fabricId !== fabricId || e.nodeId !== nodeId),
+    );
+  };
 
   const handleDiagnosticExport = useCallback(async () => {
     try {
@@ -404,6 +466,35 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
           </Tooltip>
         </Box>
       </Box>
+
+      {ignoreList && ignoreList.length > 0 && (
+        <Alert severity="info" sx={{ mb: 2 }}>
+          <Typography variant="body2" sx={{ fontWeight: 600 }}>
+            {t("health.ignoredControllers")} ({ignoreList.length})
+          </Typography>
+          {ignoreList.map((c) => (
+            <Box
+              key={`${c.fabricId}:${c.nodeId}`}
+              display="flex"
+              alignItems="center"
+              flexWrap="wrap"
+              gap={1}
+            >
+              <Typography variant="caption" color="text.secondary">
+                {c.label ? `${c.label} | ` : ""}
+                {t("health.controllerNode", { nodeId: c.nodeId })} |{" "}
+                {t("health.fabricId")}: {c.fabricId}
+              </Typography>
+              <Button
+                size="small"
+                onClick={() => unignore(c.fabricId, c.nodeId)}
+              >
+                {t("health.stopIgnoring")}
+              </Button>
+            </Box>
+          ))}
+        </Alert>
+      )}
 
       <Grid container spacing={2} alignItems="stretch">
         {[...health.bridgeDetails]
@@ -629,6 +720,12 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
                       <FabricHealthCard
                         fabrics={bridge.fabrics}
                         sessions={bridge.connectivity.sessions}
+                        ignoredPeers={bridge.connectivity.ignoredPeers}
+                        ignoreList={ignoreList}
+                        onIgnore={setPendingIgnore}
+                        onUnignore={(c) => {
+                          if (c.fabricId) unignore(c.fabricId, c.nodeId);
+                        }}
                       />
                     </Box>
                   )}
@@ -732,6 +829,19 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
           )}
         </>
       )}
+
+      <ConfirmDialog
+        open={pendingIgnore !== null}
+        title={t("health.ignoreControllerTitle")}
+        message={t("health.ignoreControllerMessage", {
+          nodeId: pendingIgnore?.nodeId ?? "",
+          address: pendingIgnore?.peerAddress ?? "?",
+        })}
+        confirmLabel={t("health.ignoreController")}
+        confirmColor="warning"
+        onConfirm={confirmIgnore}
+        onCancel={() => setPendingIgnore(null)}
+      />
     </Box>
   );
 }

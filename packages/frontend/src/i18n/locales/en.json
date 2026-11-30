@@ -472,7 +472,16 @@
     "controllerWarningEntry": "{{entityId}} on {{controller}}",
     "lastAttempt": "Last attempt",
     "recoverySucceeded": "Succeeded",
-    "failedDevicesTitle": "Devices that failed to start:"
+    "failedDevicesTitle": "Devices that failed to start:",
+    "controllerNode": "Node {{nodeId}}",
+    "ignored": "Ignored",
+    "ignoreController": "Ignore this controller",
+    "stopIgnoring": "Stop ignoring",
+    "ignoreControllerTitle": "Ignore this controller?",
+    "ignoreControllerMessage": "Every bridge closes the sessions of controller {{nodeId}} ({{address}}) right away, so it can neither subscribe nor send commands. The other controllers of the same fabric keep working. Some devices may show as unresponsive until the ecosystem sends its commands through another controller.",
+    "ignoredControllers": "Ignored controllers",
+    "ignoreSaved": "Ignored controllers updated",
+    "ignoreSaveFailed": "Failed to update the ignored controllers"
   },
   "mapping": {
     "title": "Entity Mappings",

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   describeSubscriptionScope,
+  summarizeFabricControllers,
   summarizeFabricHealth,
 } from "./fabric-health.ts";
 
@@ -106,5 +107,99 @@ describe("describeSubscriptionScope", () => {
         { scope: "endpoint-specific", endpointIds: [] },
       ]),
     ).toBeNull();
+  });
+});
+
+describe("summarizeFabricControllers (#565)", () => {
+  const FABRIC = "1234605616436508552";
+
+  it("lists each controller of the fabric once, with its address", () => {
+    const rows = summarizeFabricControllers(
+      1,
+      [
+        {
+          fabricIndex: 1,
+          peerNodeId: "16",
+          fabricId: FABRIC,
+          peerAddress: "192.168.1.50",
+          subscriptionCount: 2,
+          lastActiveMsAgo: 5_000,
+        },
+        {
+          fabricIndex: 1,
+          peerNodeId: "16",
+          fabricId: FABRIC,
+          peerAddress: "192.168.1.50",
+          subscriptionCount: 0,
+          lastActiveMsAgo: 1_000,
+        },
+        {
+          fabricIndex: 2,
+          peerNodeId: "99",
+          fabricId: "7",
+          subscriptionCount: 1,
+        },
+      ],
+      [],
+      [],
+    );
+    expect(rows).toEqual([
+      {
+        nodeId: "16",
+        fabricId: FABRIC,
+        peerAddress: "192.168.1.50",
+        label: undefined,
+        ignored: false,
+        sessions: 2,
+        subscriptions: 2,
+        lastSeenMsAgo: 1_000,
+      },
+    ]);
+  });
+
+  it("shows a turned-away controller as ignored, after the connected ones", () => {
+    const rows = summarizeFabricControllers(
+      1,
+      [
+        {
+          fabricIndex: 1,
+          peerNodeId: "17",
+          fabricId: FABRIC,
+          subscriptionCount: 1,
+        },
+      ],
+      [
+        {
+          peerNodeId: "16",
+          fabricIndex: 1,
+          fabricId: FABRIC,
+          peerAddress: "192.168.1.46",
+          lastSeenMsAgo: 30_000,
+        },
+      ],
+      [{ fabricId: FABRIC, nodeId: "16", label: "Old Echo" }],
+    );
+    expect(rows.map((r) => [r.nodeId, r.ignored, r.label])).toEqual([
+      ["17", false, undefined],
+      ["16", true, "Old Echo"],
+    ]);
+    expect(rows[1].peerAddress).toBe("192.168.1.46");
+  });
+
+  it("marks a listed controller whose session is still closing as ignored", () => {
+    const [row] = summarizeFabricControllers(
+      1,
+      [
+        {
+          fabricIndex: 1,
+          peerNodeId: "16",
+          fabricId: FABRIC,
+          subscriptionCount: 0,
+        },
+      ],
+      [],
+      [{ fabricId: FABRIC, nodeId: "16" }],
+    );
+    expect(row.ignored).toBe(true);
   });
 });

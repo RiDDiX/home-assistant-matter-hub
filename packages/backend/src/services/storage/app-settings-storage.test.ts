@@ -41,3 +41,35 @@ describe("AppSettingsStorage auth", () => {
     expect(await pending).toBe(false);
   });
 });
+
+describe("AppSettingsStorage ignored controllers (#565)", () => {
+  it("persists the list across instances", async () => {
+    const { storage, appStorage } = await createStorage();
+    expect(storage.ignoredControllers).toEqual([]);
+    await storage.setIgnoredControllers([
+      { fabricId: "1234605616436508552", nodeId: "16", label: "Old Echo" },
+    ]);
+
+    const fresh = new AppSettingsStorage(appStorage);
+    await fresh.construction;
+    expect(fresh.ignoredControllers).toEqual([
+      { fabricId: "1234605616436508552", nodeId: "16", label: "Old Echo" },
+    ]);
+  });
+
+  it("loads a stored list that no longer parses as empty", async () => {
+    const data = new Map<string, unknown>([
+      ["data", { ignoredControllers: [{ fabricId: "x", nodeId: "16" }] }],
+    ]);
+    const appStorage = {
+      createContext: () => ({
+        get: async (key: string, fallback: unknown) =>
+          data.get(key) ?? fallback,
+        set: async () => {},
+      }),
+    } as unknown as AppStorage;
+    const storage = new AppSettingsStorage(appStorage);
+    await storage.construction;
+    expect(storage.ignoredControllers).toEqual([]);
+  });
+});

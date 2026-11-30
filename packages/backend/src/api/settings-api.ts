@@ -1,5 +1,10 @@
+import {
+  type IgnoredController,
+  parseIgnoredControllers,
+} from "@home-assistant-matter-hub/common";
 import { type Request, type Response, Router } from "express";
 import type { BridgeService } from "../services/bridges/bridge-service.js";
+import { ignoredControllers } from "../services/bridges/ignored-controllers.js";
 import {
   type AppSettingsStorage,
   MAX_RECOVERY_INTERVAL_MS,
@@ -144,6 +149,32 @@ export function settingsApi(
       await settingsStorage.setRecoverySettings(next);
       bridgeService.applyRecoverySettings(next);
       res.json(next);
+    },
+  );
+
+  // Controllers every bridge turns away (#565). PUT replaces the whole list,
+  // and the bridges close the sessions of a newly ignored controller at once.
+  router.get(
+    "/ignored-controllers",
+    (_req: Request, res: Response<IgnoredController[]>) => {
+      res.json(settingsStorage.ignoredControllers);
+    },
+  );
+
+  router.put(
+    "/ignored-controllers",
+    async (
+      req: Request<unknown, unknown, unknown>,
+      res: Response<IgnoredController[] | { error: string }>,
+    ) => {
+      const parsed = parseIgnoredControllers(req.body);
+      if ("error" in parsed) {
+        res.status(400).json({ error: parsed.error });
+        return;
+      }
+      await settingsStorage.setIgnoredControllers(parsed.value);
+      ignoredControllers.set(parsed.value);
+      res.json(parsed.value);
     },
   );
 

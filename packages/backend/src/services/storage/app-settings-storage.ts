@@ -1,5 +1,9 @@
 import { randomBytes, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
+import {
+  type IgnoredController,
+  parseIgnoredControllers,
+} from "@home-assistant-matter-hub/common";
 import type { StorageContext, SupportedStorageTypes } from "@matter/main";
 import { Service } from "../../core/ioc/service.js";
 import type { AppStorage } from "./app-storage.js";
@@ -68,6 +72,7 @@ interface StoredSettings {
   auth?: StoredAuth;
   backup?: Partial<BackupSettings>;
   recovery?: Partial<RecoverySettings>;
+  ignoredControllers?: IgnoredController[];
 }
 
 function hashPassword(plain: string): {
@@ -254,6 +259,20 @@ export class AppSettingsStorage extends Service {
     settings: Partial<RecoverySettings>,
   ): Promise<void> {
     this.settings.recovery = { ...this.settings.recovery, ...settings };
+    await this.persist();
+  }
+
+  // Controllers the bridges turn away (#565). A stored list that no longer
+  // parses loads as empty rather than blocking the start.
+  get ignoredControllers(): IgnoredController[] {
+    const parsed = parseIgnoredControllers(
+      this.settings.ignoredControllers ?? [],
+    );
+    return "value" in parsed ? parsed.value : [];
+  }
+
+  async setIgnoredControllers(list: IgnoredController[]): Promise<void> {
+    this.settings.ignoredControllers = list.map((c) => ({ ...c }));
     await this.persist();
   }
 
