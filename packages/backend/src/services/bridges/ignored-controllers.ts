@@ -4,8 +4,11 @@ import {
   normalizeCompressedFabricId,
   normalizeMatterId,
 } from "@home-assistant-matter-hub/common";
+import { Logger } from "@matter/general";
 
 type Listener = () => void;
+
+const logger = Logger.get("IgnoredControllers");
 
 // The controllers every bridge turns away (#565). One list for the whole app,
 // one fabric usually spans all bridges. The start handler loads it from the
@@ -29,10 +32,11 @@ class IgnoredControllerList {
       ]),
     );
     for (const listener of this.listeners) {
+      // one bridge must not keep the others from applying the list
       try {
         listener();
-      } catch {
-        // one bridge must not keep the others from applying the list
+      } catch (e) {
+        logger.warn("Applying the ignored controllers failed:", e);
       }
     }
   }
@@ -89,6 +93,11 @@ class PairingGraces {
     const fabrics = this.prune(bridgeId);
     if (fabrics === undefined) return 0;
     return Math.min(...fabrics.values()) - Date.now();
+  }
+
+  // a deleted bridge, a restart keeps its graces
+  forget(bridgeId: string): void {
+    this.graces.delete(bridgeId);
   }
 
   clear(): void {

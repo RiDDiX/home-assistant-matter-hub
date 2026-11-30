@@ -482,7 +482,10 @@
     "ignoreControllerMessage": "Every bridge closes the sessions of controller {{nodeId}} ({{address}}), so it can neither subscribe nor send commands. The other controllers of the same fabric keep working. If it is pairing a bridge right now, it gets 10 minutes after pairing to read the devices first. Some devices may show as unresponsive until the ecosystem sends its commands through another controller.",
     "ignoredControllers": "Ignored controllers",
     "ignoreSaved": "Ignored controllers updated",
-    "ignoreSaveFailed": "Failed to update the ignored controllers"
+    "ignoreSaveFailed": "Failed to update the ignored controllers",
+    "ignoreName": "Name (optional)",
+    "ignoreLastController": "No other controller of this fabric that is not ignored is connected to a bridge. Once this one is ignored, the fabric may have no working controller left and its devices may show as offline in that app.",
+    "ignoreListFailed": "Could not load the ignored controllers. Ignoring and un-ignoring controllers is unavailable until the list can be loaded."
   },
   "mapping": {
     "title": "Entity Mappings",

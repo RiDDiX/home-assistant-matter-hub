@@ -111,9 +111,7 @@ export function FabricHealthCard({
                         gap={1}
                       >
                         <Typography variant="caption" color="text.secondary">
-                          {c.label && c.label !== c.peerAddress
-                            ? `${c.label} | `
-                            : ""}
+                          {c.label ? `${c.label} | ` : ""}
                           {t("health.controllerNode", { nodeId: c.nodeId })}
                           {c.peerAddress ? ` | ${c.peerAddress}` : ""}
                           {c.ignored

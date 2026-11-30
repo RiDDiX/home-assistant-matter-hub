@@ -6,7 +6,11 @@ import type { LoggerService } from "../core/app/logger.js";
 import type { BridgeService } from "../services/bridges/bridge-service.js";
 import type { HomeAssistantClient } from "../services/home-assistant/home-assistant-client.js";
 import type { HomeAssistantRegistry } from "../services/home-assistant/home-assistant-registry.js";
-import type { FabricSessionSummary, SessionInfo } from "./health-api.js";
+import type {
+  FabricSessionSummary,
+  IgnoredPeerInfo,
+  SessionInfo,
+} from "./health-api.js";
 import { type LogEntry, logBuffer } from "./logs-api.js";
 import {
   type NetworkDiagnosticResult,
@@ -65,6 +69,7 @@ interface DiagnosticReport {
       totalSessions: number;
       totalSubscriptions: number;
       fabrics: FabricSessionSummary[];
+      ignoredPeers: IgnoredPeerInfo[];
     };
   }>;
   network: NetworkDiagnosticResult;
@@ -147,6 +152,30 @@ function addressLabel(ip: string): string {
   if (v6.startsWith("fd") || v6.startsWith("fc")) return "[IPv6 ULA]";
   if (v6.startsWith("2") || v6.startsWith("3")) return "[IPv6 GUA]";
   return "[IPv6]";
+}
+
+// Hashed like entity ids, so sessions of one fabric still group (#565).
+function anonymizeId(id: string): string {
+  return `***${simpleHash(id).toString(16).substring(0, 6)}`;
+}
+
+function anonymizeSessions(
+  info: DiagnosticReport["bridges"][number]["sessions"],
+): DiagnosticReport["bridges"][number]["sessions"] {
+  return {
+    ...info,
+    sessions: info.sessions.map((s) => ({
+      ...s,
+      compressedFabricId:
+        s.compressedFabricId && anonymizeId(s.compressedFabricId),
+      peerAddress: s.peerAddress && addressLabel(s.peerAddress),
+    })),
+    ignoredPeers: info.ignoredPeers.map((p) => ({
+      ...p,
+      compressedFabricId: anonymizeId(p.compressedFabricId),
+      peerAddress: p.peerAddress && addressLabel(p.peerAddress),
+    })),
+  };
 }
 
 function anonymizeNetwork(
@@ -248,7 +277,9 @@ export function diagnosticApi(
             return undefined;
           }
         })(),
-        sessions: b.getSessionInfo(),
+        sessions: anonymize
+          ? anonymizeSessions(b.getSessionInfo())
+          : b.getSessionInfo(),
       };
     });
 

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { BridgeStorage } from "../storage/bridge-storage.js";
 import type { BridgeFactory } from "./bridge-factory.js";
 import { BridgeService, type BridgeServiceProps } from "./bridge-service.js";
+import { pairingGraces } from "./ignored-controllers.js";
 
 function storedBridge(id: string, port: number): BridgeData {
   return {
@@ -93,6 +94,48 @@ describe("BridgeService delete", () => {
 
     expect(remove).toHaveBeenCalledWith("a");
     expect(svc.getNextAvailablePort()).toBe(5540);
+  });
+
+  it("drops the pairing graces of a stored bridge that failed to load (#565)", async () => {
+    const factory = {
+      create: vi.fn(async (data: BridgeData) => {
+        if (data.id === "a") throw new Error("broken");
+        return fakeBridge(data);
+      }),
+    } as unknown as BridgeFactory;
+    const svc = await makeService(
+      [storedBridge("a", 5540), storedBridge("b", 5541)],
+      factory,
+    );
+    pairingGraces.start("a", "a5304e53616f4273", Date.now() + 60_000);
+    try {
+      await svc.delete("a");
+
+      expect(pairingGraces.covers("a", "a5304e53616f4273")).toBe(false);
+    } finally {
+      pairingGraces.clear();
+    }
+  });
+
+  it("drops the pairing graces of a deleted bridge only (#565)", async () => {
+    const factory = {
+      create: vi.fn(async (data: BridgeData) => fakeBridge(data)),
+    } as unknown as BridgeFactory;
+    const svc = await makeService(
+      [storedBridge("a", 5540), storedBridge("b", 5541)],
+      factory,
+    );
+    const until = Date.now() + 60_000;
+    pairingGraces.start("a", "a5304e53616f4273", until);
+    pairingGraces.start("b", "a5304e53616f4273", until);
+    try {
+      await svc.delete("a");
+
+      expect(pairingGraces.covers("a", "a5304e53616f4273")).toBe(false);
+      expect(pairingGraces.covers("b", "a5304e53616f4273")).toBe(true);
+    } finally {
+      pairingGraces.clear();
+    }
   });
 });
 

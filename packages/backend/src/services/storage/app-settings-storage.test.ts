@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { Logger } from "@matter/general";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppSettingsStorage } from "./app-settings-storage.js";
 import type { AppStorage } from "./app-storage.js";
 
@@ -42,7 +43,28 @@ describe("AppSettingsStorage auth", () => {
   });
 });
 
+const OLD_ECHO = {
+  compressedFabricId: "a5304e53616f4273",
+  nodeId: "16",
+  label: "Old Echo",
+};
+
+// a stored settings file whose writes fail
+function storageWith(stored: unknown) {
+  const data = new Map<string, unknown>([["data", stored]]);
+  return {
+    createContext: () => ({
+      get: async (key: string, fallback: unknown) => data.get(key) ?? fallback,
+      set: async () => {
+        throw new Error("disk full");
+      },
+    }),
+  } as unknown as AppStorage;
+}
+
 describe("AppSettingsStorage ignored controllers (#565)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it("persists the list across instances", async () => {
     const { storage, appStorage } = await createStorage();
     expect(storage.ignoredControllers).toEqual([]);
@@ -65,19 +87,35 @@ describe("AppSettingsStorage ignored controllers (#565)", () => {
     ]);
   });
 
-  it("loads a stored list that no longer parses as empty", async () => {
-    const data = new Map<string, unknown>([
-      ["data", { ignoredControllers: [{ fabricId: "1", nodeId: "16" }] }],
-    ]);
-    const appStorage = {
-      createContext: () => ({
-        get: async (key: string, fallback: unknown) =>
-          data.get(key) ?? fallback,
-        set: async () => {},
+  it("drops a stored entry that no longer parses, keeps the valid ones", async () => {
+    const warn = vi.spyOn(Logger.prototype, "warn");
+    const storage = new AppSettingsStorage(
+      storageWith({
+        ignoredControllers: [
+          { fabricId: "1", nodeId: "16" },
+          OLD_ECHO,
+          { ...OLD_ECHO, label: "again" },
+        ],
       }),
-    } as unknown as AppStorage;
-    const storage = new AppSettingsStorage(appStorage);
+    );
     await storage.construction;
-    expect(storage.ignoredControllers).toEqual([]);
+
+    expect(storage.ignoredControllers).toEqual([OLD_ECHO]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain(
+      "Dropped a stored ignored controller",
+    );
+  });
+
+  it("keeps the old list when the write fails", async () => {
+    const storage = new AppSettingsStorage(
+      storageWith({ ignoredControllers: [OLD_ECHO] }),
+    );
+    await storage.construction;
+
+    await expect(storage.setIgnoredControllers([])).rejects.toThrow(
+      "disk full",
+    );
+    expect(storage.ignoredControllers).toEqual([OLD_ECHO]);
   });
 });

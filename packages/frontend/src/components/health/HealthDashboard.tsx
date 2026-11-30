@@ -1,6 +1,7 @@
-import type {
-  BridgeFabric,
-  IgnoredController,
+import {
+  type BridgeFabric,
+  IGNORED_CONTROLLER_LABEL_MAX_LENGTH,
+  type IgnoredController,
 } from "@home-assistant-matter-hub/common";
 import ArrowDownwardIcon from "@mui/icons-material/ArrowDownward";
 import ArrowUpwardIcon from "@mui/icons-material/ArrowUpward";
@@ -28,6 +29,7 @@ import InputLabel from "@mui/material/InputLabel";
 import MenuItem from "@mui/material/MenuItem";
 import Paper from "@mui/material/Paper";
 import Select from "@mui/material/Select";
+import TextField from "@mui/material/TextField";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { useCallback, useEffect, useState } from "react";
@@ -44,7 +46,12 @@ import { getVendorName } from "../fabric/vendor-names.ts";
 import { ConfirmDialog } from "../misc/ConfirmDialog.tsx";
 import { useNotifications } from "../notifications/use-notifications.ts";
 import { FabricHealthCard } from "./FabricHealthCard.tsx";
-import type { FabricController, IgnoredPeerInput } from "./fabric-health.ts";
+import {
+  type FabricController,
+  type IgnoredPeerInput,
+  isLastWorkingController,
+  summarizeFabricControllers,
+} from "./fabric-health.ts";
 
 type SortField = "name" | "priority";
 type SortDirection = "asc" | "desc";
@@ -200,16 +207,19 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
   // poll, so a change from another tab shows up.
   const [ignoreList, setIgnoreList] = useState<IgnoredController[]>();
   const [ignoreSaving, setIgnoreSaving] = useState(false);
+  const [ignoreListFailed, setIgnoreListFailed] = useState(false);
   const [pendingIgnore, setPendingIgnore] = useState<FabricController | null>(
     null,
   );
+  const [ignoreName, setIgnoreName] = useState("");
 
   const loadIgnoreList = useCallback(() => {
     fetchIgnoredControllers()
-      .then(setIgnoreList)
-      .catch(() => {
-        // without the list the health view just shows no controller rows
-      });
+      .then((list) => {
+        setIgnoreList(list);
+        setIgnoreListFailed(false);
+      })
+      .catch(() => setIgnoreListFailed(true));
   }, []);
 
   useEffect(() => {
@@ -240,12 +250,17 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
     fetchHealth();
   };
 
+  const askIgnore = (c: FabricController) => {
+    setIgnoreName("");
+    setPendingIgnore(c);
+  };
+
   const confirmIgnore = () => {
     const c = pendingIgnore;
     setPendingIgnore(null);
     if (!c?.compressedFabricId) return;
-    // the address it had when ignored, to recognise the entry later
-    const label = c.peerAddress ?? undefined;
+    // no name falls back to the node id, an IP is no stable name
+    const label = ignoreName.trim();
     const compressedFabricId = c.compressedFabricId;
     void changeIgnoreList(() =>
       addIgnoredController({
@@ -319,6 +334,26 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
     return <Alert severity="error">{error ?? t("health.unableToLoad")}</Alert>;
   }
 
+  // every controller the bridges see, to tell whether the one about to be
+  // ignored is the last working one of its fabric
+  const lastOfFabric =
+    pendingIgnore !== null &&
+    isLastWorkingController(
+      pendingIgnore,
+      health.bridgeDetails.flatMap((b) =>
+        b.connectivity
+          ? b.fabrics.flatMap((f) =>
+              summarizeFabricControllers(
+                f.fabricIndex,
+                b.connectivity?.sessions ?? [],
+                b.connectivity?.ignoredPeers ?? [],
+                ignoreList ?? [],
+              ),
+            )
+          : [],
+      ),
+    );
+
   const statusIcon =
     health.status === "healthy" ? (
       <CheckCircleIcon color="success" />
@@ -385,6 +420,12 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
       {error && (
         <Alert severity="warning" sx={{ mb: 2 }}>
           {error}
+        </Alert>
+      )}
+
+      {ignoreListFailed && (
+        <Alert severity="warning" sx={{ mb: 2 }}>
+          {t("health.ignoreListFailed")}
         </Alert>
       )}
 
@@ -505,7 +546,7 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
               </Typography>
               <Button
                 size="small"
-                disabled={ignoreSaving}
+                disabled={ignoreSaving || ignoreListFailed}
                 onClick={() => unignore(c.compressedFabricId, c.nodeId)}
               >
                 {t("health.stopIgnoring")}
@@ -741,8 +782,8 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
                         sessions={bridge.connectivity.sessions}
                         ignoredPeers={bridge.connectivity.ignoredPeers}
                         ignoreList={ignoreList}
-                        onIgnore={setPendingIgnore}
-                        busy={ignoreSaving}
+                        onIgnore={askIgnore}
+                        busy={ignoreSaving || ignoreListFailed}
                         onUnignore={(c) => {
                           if (c.compressedFabricId) {
                             unignore(c.compressedFabricId, c.nodeId);
@@ -863,7 +904,27 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
         confirmColor="warning"
         onConfirm={confirmIgnore}
         onCancel={() => setPendingIgnore(null)}
-      />
+      >
+        {lastOfFabric && (
+          <Alert severity="warning" sx={{ mt: 2 }}>
+            {t("health.ignoreLastController")}
+          </Alert>
+        )}
+        <TextField
+          label={t("health.ignoreName")}
+          placeholder={t("health.controllerNode", {
+            nodeId: pendingIgnore?.nodeId ?? "",
+          })}
+          value={ignoreName}
+          onChange={(e) => setIgnoreName(e.target.value)}
+          slotProps={{
+            htmlInput: { maxLength: IGNORED_CONTROLLER_LABEL_MAX_LENGTH },
+          }}
+          size="small"
+          fullWidth
+          sx={{ mt: 2 }}
+        />
+      </ConfirmDialog>
     </Box>
   );
 }

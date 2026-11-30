@@ -203,3 +203,19 @@ export function summarizeFabricControllers(
         a.nodeId.localeCompare(b.nodeId),
     );
 }
+
+// Whether ignoring this controller leaves its fabric without a working one
+// (#565): no other controller of the fabric, on any bridge, that is not
+// ignored.
+export function isLastWorkingController(
+  target: FabricController,
+  controllers: FabricController[],
+): boolean {
+  if (!target.compressedFabricId) return false;
+  return !controllers.some(
+    (c) =>
+      c.compressedFabricId === target.compressedFabricId &&
+      c.nodeId !== target.nodeId &&
+      !c.ignored,
+  );
+}

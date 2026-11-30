@@ -860,15 +860,17 @@ export class SessionSupervisor {
   // A grace starts only once the fabric is committed.
   private watchCommissioning(failsafe?: FailsafeContext) {
     try {
-      failsafe?.commissioned.on(() => {
-        if (failsafe.fabricIndex === undefined || failsafe.forUpdateNoc) {
-          return;
-        }
-        const fabric = normalizeCompressedFabricId(
-          failsafe.associatedFabric?.globalId,
-        );
-        if (fabric !== undefined) this.startPairingGrace(fabric);
-      });
+      failsafe?.commissioned.on(
+        this.guarded("Commissioning grace", () => {
+          if (failsafe.fabricIndex === undefined || failsafe.forUpdateNoc) {
+            return;
+          }
+          const fabric = normalizeCompressedFabricId(
+            failsafe.associatedFabric?.globalId,
+          );
+          if (fabric !== undefined) this.startPairingGrace(fabric);
+        }),
+      );
     } catch (e) {
       this.log.debug(`Commissioning watch failed: ${e}`);
     }
@@ -927,13 +929,12 @@ export class SessionSupervisor {
       peer.lastNoticeAt === undefined ||
       now - peer.lastNoticeAt >= IGNORED_NOTICE_INTERVAL_MS
     ) {
-      const name = entry.label ? `"${entry.label}" ` : "";
       const address = peer.peerAddress ? ` at ${peer.peerAddress}` : "";
       const since = peer.closedSinceNotice
         ? `, ${peer.closedSinceNotice} more closed since the last notice`
         : "";
       this.log.info(
-        `Ignored controller ${name}(peer ${session.peerNodeId}, fabric ${session.fabric?.fabricIndex}${address}): closing session ${session.id}${since}`,
+        `Ignored controller (peer ${session.peerNodeId}, fabric ${session.fabric?.fabricIndex}${address}): closing session ${session.id}${since}`,
       );
       peer.lastNoticeAt = now;
       peer.closedSinceNotice = 0;
@@ -1298,15 +1299,21 @@ export class SessionSupervisor {
     this.unwirePairingTrace();
     try {
       const events = this.server.env.eventsFor(FailsafeContext);
-      this.failsafeAddedHandler = (failsafe) => {
-        this.holdPairingTrace(true);
-        this.watchCommissioning(failsafe);
-      };
-      this.failsafeDeletedHandler = () => {
-        this.holdPairingTrace(false);
-        // what the failsafe let through closes now, unless the grace keeps it
-        queueMicrotask(() => this.closeIgnoredSessions());
-      };
+      this.failsafeAddedHandler = this.guarded(
+        "Failsafe start handling",
+        (failsafe?: FailsafeContext) => {
+          this.holdPairingTrace(true);
+          this.watchCommissioning(failsafe);
+        },
+      );
+      this.failsafeDeletedHandler = this.guarded(
+        "Failsafe end handling",
+        () => {
+          this.holdPairingTrace(false);
+          // what the failsafe let through closes now, unless the grace keeps it
+          queueMicrotask(() => this.closeIgnoredSessions());
+        },
+      );
       events.added.on(this.failsafeAddedHandler);
       events.deleted.on(this.failsafeDeletedHandler);
     } catch {

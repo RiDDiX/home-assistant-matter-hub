@@ -76,7 +76,10 @@ type FakeFailsafe = ReturnType<typeof fakeFailsafe>;
 // trace leaks into the next test
 const made: SessionSupervisor[] = [];
 
-function makeSupervisor(sessions: FakeSession[]) {
+function makeSupervisor(
+  sessions: FakeSession[],
+  { imServerAtStart = true } = {},
+) {
   const handlers: { added?: Handler; deleted?: Handler } = {};
   const event = (name: keyof typeof handlers) => ({
     on: (fn: Handler) => {
@@ -85,7 +88,15 @@ function makeSupervisor(sessions: FakeSession[]) {
     off: () => {},
   });
   const imOriginal = vi.fn(async (_e: unknown, _m: unknown) => {});
-  const interactionServer = { onNewExchange: imOriginal };
+  let interactionServer = imServerAtStart
+    ? { onNewExchange: imOriginal }
+    : undefined;
+  let imServerAdded: ((is: unknown) => void) | undefined;
+  // the node installs its InteractionServer during server.start()
+  const installImServer = () => {
+    interactionServer = { onNewExchange: imOriginal };
+    imServerAdded?.(interactionServer);
+  };
   const list = Object.assign(sessions, {
     added: event("added"),
     deleted: event("deleted"),
@@ -106,26 +117,39 @@ function makeSupervisor(sessions: FakeSession[]) {
       isFailsafe(type) && failsafe.context !== undefined,
     maybeGet: (type: { name?: string }) =>
       isFailsafe(type) ? failsafe.context : undefined,
-    eventsFor: () => ({
-      added: {
-        on: (fn: (context: FakeFailsafe) => void) => {
-          failsafe.added = fn;
-        },
-        off: () => {},
-      },
-      deleted: {
-        on: (fn: () => void) => {
-          failsafe.deleted = fn;
-        },
-        off: () => {},
-      },
-    }),
-    get: (type: { name?: string }) =>
+    eventsFor: (type: { name?: string }) =>
       type?.name === "InteractionServer"
-        ? interactionServer
-        : type?.name === "FabricManager"
-          ? { events: { added: { on: () => {}, off: () => {} } } }
-          : sessionManager,
+        ? {
+            added: {
+              on: (fn: (is: unknown) => void) => {
+                imServerAdded = fn;
+              },
+              off: () => {},
+            },
+          }
+        : {
+            added: {
+              on: (fn: (context: FakeFailsafe) => void) => {
+                failsafe.added = fn;
+              },
+              off: () => {},
+            },
+            deleted: {
+              on: (fn: () => void) => {
+                failsafe.deleted = fn;
+              },
+              off: () => {},
+            },
+          },
+    get: (type: { name?: string }) => {
+      if (type?.name === "InteractionServer") {
+        if (!interactionServer) throw new Error("not installed");
+        return interactionServer;
+      }
+      return type?.name === "FabricManager"
+        ? { events: { added: { on: () => {}, off: () => {} } } }
+        : sessionManager;
+    },
   };
   const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const sup = new SessionSupervisor(
@@ -161,7 +185,7 @@ function makeSupervisor(sessions: FakeSession[]) {
     ex: ReturnType<typeof exchange>,
     messageType = MessageType.SubscribeRequest,
   ) =>
-    interactionServer.onNewExchange(
+    interactionServer?.onNewExchange(
       ex as never,
       { payloadHeader: { messageType } } as never,
     );
@@ -202,6 +226,7 @@ function makeSupervisor(sessions: FakeSession[]) {
     imOriginal,
     exchange,
     imRequest,
+    installImServer,
     open,
     armFailsafe,
     commission,
@@ -226,6 +251,55 @@ afterEach(() => {
 });
 
 describe("ignored controllers (#565)", () => {
+  // matter.js observers rethrow, a throwing handler breaks pairing
+  it("a failing pairing handler never throws into the failsafe emitters", async () => {
+    const m = makeSupervisor([]);
+    unsubscribe = m.internals.ignoreListUnsubscribe;
+    const internals = m.sup as unknown as {
+      startPairingGrace(fabric: string): void;
+      holdPairingTrace(hold: boolean): void;
+    };
+    const boom = () => {
+      throw new Error("boom");
+    };
+    vi.spyOn(internals, "startPairingGrace").mockImplementation(boom);
+    const hold = vi
+      .spyOn(internals, "holdPairingTrace")
+      .mockImplementation((on) => {
+        if (!on) boom();
+      });
+
+    m.armFailsafe(fakeFailsafe(ALEXA));
+    await expect(m.commission()).resolves.toBeUndefined();
+    hold.mockImplementation(boom);
+    expect(() => m.armFailsafe(fakeFailsafe(ALEXA))).not.toThrow();
+
+    const warned = m.log.warn.mock.calls.map((c) => String(c[0]));
+    expect(warned).toEqual([
+      "Commissioning grace failed:",
+      "Failsafe end handling failed:",
+      "Failsafe start handling failed:",
+    ]);
+    // stop() releases the pairing trace too
+    hold.mockRestore();
+  });
+
+  it("closes an ignored controller's exchange on an InteractionServer installed after start", async () => {
+    const m = makeSupervisor([], { imServerAtStart: false });
+    unsubscribe = m.internals.ignoreListUnsubscribe;
+    m.installImServer();
+    const oldEcho = fakeSession(1, OLD_ECHO);
+    const ex = m.exchange(oldEcho);
+
+    await m.imRequest(ex, MessageType.SubscribeRequest);
+
+    expect(ex.close).toHaveBeenCalled();
+    expect(m.imOriginal).not.toHaveBeenCalled();
+    expect(oldEcho.initiateForceClose).toHaveBeenCalledTimes(1);
+    await m.imRequest(m.exchange(fakeSession(2, NEW_ECHO)));
+    expect(m.imOriginal).toHaveBeenCalledTimes(1);
+  });
+
   it("closes a new session of an ignored controller, keeps the others", async () => {
     const m = makeSupervisor([]);
     unsubscribe = m.internals.ignoreListUnsubscribe;
@@ -245,7 +319,7 @@ describe("ignored controllers (#565)", () => {
     );
     expect(opened.some((l) => l.startsWith("Session opened: id=2"))).toBe(true);
     expect(m.notices()).toEqual([
-      `Ignored controller "Old Echo" (peer ${OLD_ECHO}, fabric 1 at 192.168.1.46): closing session 1`,
+      `Ignored controller (peer ${OLD_ECHO}, fabric 1 at 192.168.1.46): closing session 1`,
     ]);
   });
 

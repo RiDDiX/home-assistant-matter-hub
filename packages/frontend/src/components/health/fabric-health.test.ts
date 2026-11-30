@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   describeSubscriptionScope,
+  type FabricController,
+  isLastWorkingController,
   summarizeFabricControllers,
   summarizeFabricHealth,
 } from "./fabric-health.ts";
@@ -219,5 +221,54 @@ describe("summarizeFabricControllers (#565)", () => {
       [{ compressedFabricId: FABRIC, nodeId: "16" }],
     );
     expect(row.ignored).toBe(true);
+  });
+});
+
+describe("isLastWorkingController (#565)", () => {
+  const controller = (
+    nodeId: string,
+    compressedFabricId: string,
+    ignored = false,
+  ): FabricController => ({
+    nodeId,
+    compressedFabricId,
+    peerAddress: null,
+    ignored,
+    sessions: 1,
+    subscriptions: 1,
+    lastSeenMsAgo: 0,
+  });
+
+  it("warns when no other controller of the fabric is left", () => {
+    const old = controller("16", "a5304e53616f4273");
+    expect(
+      isLastWorkingController(old, [
+        old,
+        controller("17", "a5304e53616f4273", true),
+        controller("18", "0b0b0b0b0b0b0b0b"),
+      ]),
+    ).toBe(true);
+  });
+
+  it("does not warn for a controller without a fabric id", () => {
+    const unknown = { ...controller("16", ""), compressedFabricId: null };
+    expect(
+      isLastWorkingController(unknown, [
+        unknown,
+        { ...controller("17", ""), compressedFabricId: null, ignored: true },
+      ]),
+    ).toBe(false);
+  });
+
+  it("does not warn while another controller of the fabric works", () => {
+    const old = controller("16", "a5304e53616f4273");
+    // the same controller seen on a second bridge counts once
+    expect(
+      isLastWorkingController(old, [
+        old,
+        { ...old },
+        controller("17", "a5304e53616f4273"),
+      ]),
+    ).toBe(false);
   });
 });

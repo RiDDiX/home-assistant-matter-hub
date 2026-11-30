@@ -16,6 +16,7 @@ import type { BridgeStorage } from "../storage/bridge-storage.js";
 import type { Bridge } from "./bridge.js";
 import { HA_READY_WAIT_COMMISSIONED_MS } from "./bridge-base.js";
 import type { BridgeFactory } from "./bridge-factory.js";
+import { pairingGraces } from "./ignored-controllers.js";
 
 export interface BridgeServiceProps {
   basicInformation: BridgeBasicInformation;
@@ -520,6 +521,7 @@ export class BridgeService extends Service {
       if (stored) {
         await this.bridgeStorage.remove(bridgeId);
         this.pendingPorts.delete(stored.port);
+        pairingGraces.forget(bridgeId);
         this.onBridgeChanged?.(bridgeId);
       }
       return;
@@ -543,6 +545,7 @@ export class BridgeService extends Service {
     const index = this.bridges.indexOf(bridge);
     if (index >= 0) this.bridges.splice(index, 1);
     await this.bridgeStorage.remove(bridgeId);
+    pairingGraces.forget(bridgeId);
     this.onBridgeChanged?.(bridgeId);
   }
 

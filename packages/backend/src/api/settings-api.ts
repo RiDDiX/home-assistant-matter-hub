@@ -157,8 +157,8 @@ export function settingsApi(
   // Controllers every bridge turns away (#565). The bridges close the
   // sessions of a newly ignored controller at once, unless it is pairing a
   // bridge right now. POST adds one and DELETE removes one against the
-  // stored list, so two tabs can't overwrite each other; PUT replaces the
-  // whole list. Changes run one after the other.
+  // stored list, so two tabs can't overwrite each other. Changes run one
+  // after the other.
   let ignoreListWrite: Promise<unknown> = Promise.resolve();
   const changeIgnoreList = (
     res: Response<IgnoredController[] | { error: string }>,
@@ -184,16 +184,6 @@ export function settingsApi(
     "/ignored-controllers",
     (_req: Request, res: Response<IgnoredController[]>) => {
       res.json(settingsStorage.ignoredControllers);
-    },
-  );
-
-  router.put(
-    "/ignored-controllers",
-    async (
-      req: Request<unknown, unknown, unknown>,
-      res: Response<IgnoredController[] | { error: string }>,
-    ) => {
-      await changeIgnoreList(res, () => req.body);
     },
   );
 

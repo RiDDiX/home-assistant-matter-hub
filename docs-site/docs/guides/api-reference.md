@@ -76,15 +76,13 @@ Returns the controllers every bridge turns away ([#565](https://github.com/RiDDi
 
 ### POST /api/settings/ignored-controllers
 
-Adds one controller, body `{ compressedFabricId, nodeId, label? }`, and returns the new list. `compressedFabricId` is hex with or without `0x`, `nodeId` is decimal or `0x` hex. Adding a listed controller again only updates its label. Every bridge closes the controller's sessions at once; if it is pairing a bridge right now, it keeps them for 10 minutes after pairing so it can read the devices.
+Adds one controller, body `{ compressedFabricId, nodeId, label? }`, and returns the new list. `compressedFabricId` is hex with or without `0x`, `nodeId` is decimal or `0x` hex. Adding a listed controller again only updates its label. At most 64 entries, `label` up to 64 characters. Every bridge closes the controller's sessions at once, except on a bridge that is being paired into the controller's fabric: there the fabric's ignored controllers are let through during pairing and for 10 minutes after, so the commissioner can read the devices. This is a bridge-side workaround, the controller keeps retrying and may show devices as offline.
 
 ### DELETE /api/settings/ignored-controllers/:compressedFabricId/:nodeId
 
 Removes one controller and returns the new list.
 
-### PUT /api/settings/ignored-controllers
-
-Replaces the whole list. At most 64 entries, `label` up to 64 characters. Persisted across restarts. Changes from these three calls run one after the other, POST and DELETE work on the stored list, so two clients don't overwrite each other.
+POST and DELETE work on the stored list and run one after the other, so two clients don't overwrite each other. The list is persisted across restarts.
 
 ---
 
