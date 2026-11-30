@@ -47,19 +47,27 @@ describe("AppSettingsStorage ignored controllers (#565)", () => {
     const { storage, appStorage } = await createStorage();
     expect(storage.ignoredControllers).toEqual([]);
     await storage.setIgnoredControllers([
-      { fabricId: "1234605616436508552", nodeId: "16", label: "Old Echo" },
+      {
+        compressedFabricId: "a5304e53616f4273",
+        nodeId: "16",
+        label: "Old Echo",
+      },
     ]);
 
     const fresh = new AppSettingsStorage(appStorage);
     await fresh.construction;
     expect(fresh.ignoredControllers).toEqual([
-      { fabricId: "1234605616436508552", nodeId: "16", label: "Old Echo" },
+      {
+        compressedFabricId: "a5304e53616f4273",
+        nodeId: "16",
+        label: "Old Echo",
+      },
     ]);
   });
 
   it("loads a stored list that no longer parses as empty", async () => {
     const data = new Map<string, unknown>([
-      ["data", { ignoredControllers: [{ fabricId: "x", nodeId: "16" }] }],
+      ["data", { ignoredControllers: [{ fabricId: "1", nodeId: "16" }] }],
     ]);
     const appStorage = {
       createContext: () => ({

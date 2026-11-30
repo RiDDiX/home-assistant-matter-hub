@@ -3,7 +3,7 @@ import {
   alexaPairingPortProblem,
   type IgnoredController,
   ignoredControllerKey,
-  normalizeMatterId,
+  normalizeCompressedFabricId,
 } from "@home-assistant-matter-hub/common";
 import { type Environment, hex, type Logger, Time } from "@matter/general";
 import { Network } from "@matter/main";
@@ -25,7 +25,7 @@ import {
 } from "../../matter/mdns-address-watch.js";
 import { diagnosticEventBus } from "../diagnostics/diagnostic-event-bus.js";
 import type { BridgeDataProvider } from "./bridge-data-provider.js";
-import { ignoredControllers } from "./ignored-controllers.js";
+import { ignoredControllers, pairingGraces } from "./ignored-controllers.js";
 import { acquirePairingTrace, releasePairingTrace } from "./pairing-trace.js";
 import {
   deadSessionTimeoutMs,
@@ -91,14 +91,15 @@ const IGNORED_NOTICE_INTERVAL_MS = 10 * 60_000;
 const IGNORED_PEERS_MAX = 32;
 
 // After CommissioningComplete the commissioner still reads the bridge
-// structure, an older Echo took about 6 minutes for that (#543). An ignored
-// controller that paired this bridge keeps its sessions until then.
+// structure, an older Echo took about 6 minutes for that (#543). Ignored
+// controllers of the fabric that was just committed keep their sessions
+// until then.
 const IGNORED_COMMISSIONING_GRACE_MS = 10 * 60_000;
 
 interface IgnoredPeer {
   peerNodeId: string;
   fabricIndex: number | null;
-  fabricId: string;
+  compressedFabricId: string;
   peerAddress: string | null;
   lastSeenAt: number;
   lastNoticeAt?: number;
@@ -111,7 +112,7 @@ interface IgnoredPeer {
 interface PeerSession {
   id?: unknown;
   peerNodeId?: unknown;
-  fabric?: { fabricIndex?: unknown; fabricId?: unknown };
+  fabric?: { fabricIndex?: unknown; globalId?: unknown };
   isClosing?: boolean;
   channel?: { networkAddress?: { ip?: unknown } };
 }
@@ -220,7 +221,7 @@ export class SessionSupervisor {
   // biome-ignore lint/suspicious/noExplicitAny: matter.js internal types
   private fabricAddedHandler?: (fabric: any) => void;
 
-  private failsafeAddedHandler?: () => void;
+  private failsafeAddedHandler?: (failsafe?: FailsafeContext) => void;
   private failsafeDeletedHandler?: () => void;
   private pairingTraceHeld = false;
 
@@ -228,7 +229,6 @@ export class SessionSupervisor {
   // (#565), and the listener that applies a changed ignore list.
   private ignoredPeers = new Map<string, IgnoredPeer>();
   private ignoreListUnsubscribe?: () => void;
-  private ignoreGraceUntil = 0;
   private ignoreGraceTimer: ReturnType<typeof setTimeout> | null = null;
 
   // the onNewExchange wrapper outlives stop(), so it must not arm timers then;
@@ -252,6 +252,8 @@ export class SessionSupervisor {
     this.stopped = false;
     this.wireSessionDiagnostics();
     this.watchIgnoreList();
+    // a grace that ran into a restart of this bridge still ends on time
+    this.armPairingGraceTimer();
     this.wireFabricWarnings();
     this.wirePairingTrace();
     this.startSessionRotation();
@@ -265,7 +267,7 @@ export class SessionSupervisor {
     this.ignoreListUnsubscribe?.();
     this.ignoreListUnsubscribe = undefined;
     this.ignoredPeers.clear();
-    this.ignoreGraceUntil = 0;
+    // the grace itself outlives a restart, see pairingGraces
     if (this.ignoreGraceTimer) {
       clearTimeout(this.ignoreGraceTimer);
       this.ignoreGraceTimer = null;
@@ -311,7 +313,7 @@ export class SessionSupervisor {
       id: number;
       peerNodeId: string;
       fabricIndex: number | null;
-      fabricId: string | null;
+      compressedFabricId: string | null;
       peerAddress: string | null;
       subscriptionCount: number;
       subscriptions: SubscriptionSummary[];
@@ -335,7 +337,7 @@ export class SessionSupervisor {
     ignoredPeers: Array<{
       peerNodeId: string;
       fabricIndex: number | null;
-      fabricId: string;
+      compressedFabricId: string;
       peerAddress: string | null;
       lastSeenMsAgo: number;
     }>;
@@ -407,7 +409,8 @@ export class SessionSupervisor {
           id: s.id,
           peerNodeId: String(s.peerNodeId),
           fabricIndex: fi,
-          fabricId: normalizeMatterId(s.fabric?.fabricId) ?? null,
+          compressedFabricId:
+            normalizeCompressedFabricId(s.fabric?.globalId) ?? null,
           peerAddress: peerAddressOf(s),
           subscriptionCount: subCount,
           subscriptions,
@@ -452,7 +455,7 @@ export class SessionSupervisor {
     return [...this.ignoredPeers.values()].map((p) => ({
       peerNodeId: p.peerNodeId,
       fabricIndex: p.fabricIndex,
-      fabricId: p.fabricId,
+      compressedFabricId: p.compressedFabricId,
       peerAddress: p.peerAddress,
       lastSeenMsAgo: now - p.lastSeenAt,
     }));
@@ -585,16 +588,16 @@ export class SessionSupervisor {
       const onAdded = (newSession: {
         id: number;
         peerNodeId: unknown;
-        fabric?: { fabricIndex: unknown; fabricId?: unknown };
+        fabric?: { fabricIndex: unknown; globalId?: unknown };
         subscriptions?: {
           deleted?: { on?: (fn: (sub: unknown) => void) => void };
         };
       }) => {
         const ignored = ignoredControllers.find(
-          newSession.fabric?.fabricId,
+          newSession.fabric?.globalId,
           newSession.peerNodeId,
         );
-        if (ignored && !this.commissioningUnderway()) {
+        if (ignored && !this.pairingExempt(newSession)) {
           // after the matter.js observers, the handshake is still finishing
           queueMicrotask(() => {
             try {
@@ -747,7 +750,7 @@ export class SessionSupervisor {
         const session = exchange.session as PeerSession | undefined;
         const ignored =
           session &&
-          ignoredControllers.find(session.fabric?.fabricId, session.peerNodeId);
+          ignoredControllers.find(session.fabric?.globalId, session.peerNodeId);
         if (session && ignored && this.turnAway(session, ignored)) {
           return exchange.close(new Error("ignored controller"));
         }
@@ -783,7 +786,9 @@ export class SessionSupervisor {
     this.ignoreListUnsubscribe?.();
     const apply = () => {
       for (const [key, peer] of this.ignoredPeers) {
-        if (!ignoredControllers.find(peer.fabricId, peer.peerNodeId)) {
+        if (
+          !ignoredControllers.find(peer.compressedFabricId, peer.peerNodeId)
+        ) {
           this.ignoredPeers.delete(key);
         }
       }
@@ -793,16 +798,80 @@ export class SessionSupervisor {
     apply();
   }
 
-  // An ignored controller was let through while the failsafe was armed, its
-  // sessions close once the grace after pairing ends (#565).
-  private startIgnoreGrace() {
-    if (this.stopped) return;
-    this.ignoreGraceUntil = Date.now() + IGNORED_COMMISSIONING_GRACE_MS;
-    if (this.ignoreGraceTimer) clearTimeout(this.ignoreGraceTimer);
+  // The failsafe added a fabric and CommissioningComplete committed it: its
+  // ignored controllers keep their sessions for the grace (#565). Expiry and
+  // rollback never get here.
+  private startPairingGrace(compressedFabricId: string) {
+    pairingGraces.start(
+      this.dataProvider.id,
+      compressedFabricId,
+      Date.now() + IGNORED_COMMISSIONING_GRACE_MS,
+    );
+    this.armPairingGraceTimer();
+  }
+
+  // close what a grace let through once it ends, then wait for the next one
+  private armPairingGraceTimer() {
+    if (this.ignoreGraceTimer) {
+      clearTimeout(this.ignoreGraceTimer);
+      this.ignoreGraceTimer = null;
+    }
+    const remaining = pairingGraces.nextEndMs(this.dataProvider.id);
+    if (this.stopped || remaining <= 0) return;
     this.ignoreGraceTimer = setTimeout(() => {
       this.ignoreGraceTimer = null;
       this.closeIgnoredSessions();
-    }, IGNORED_COMMISSIONING_GRACE_MS);
+      this.armPairingGraceTimer();
+    }, remaining);
+  }
+
+  // An ignored controller is let through only when its fabric is the one
+  // this bridge is being paired into: while the failsafe that added the
+  // fabric is armed, and for the grace after CommissioningComplete. Ignored
+  // controllers of other fabrics are turned away at once, also during a
+  // failsafe.
+  private pairingExempt(session: PeerSession): boolean {
+    const fabric = normalizeCompressedFabricId(session.fabric?.globalId);
+    if (fabric === undefined) return false;
+    return (
+      fabric === this.fabricBeingPaired() ||
+      pairingGraces.covers(this.dataProvider.id, fabric)
+    );
+  }
+
+  // The fabric the armed failsafe added through AddNOC, not one it only
+  // updates.
+  private fabricBeingPaired(): string | undefined {
+    try {
+      const failsafe = this.server.env.maybeGet(FailsafeContext);
+      if (
+        failsafe === undefined ||
+        failsafe.fabricIndex === undefined ||
+        failsafe.forUpdateNoc
+      ) {
+        return undefined;
+      }
+      return normalizeCompressedFabricId(failsafe.associatedFabric?.globalId);
+    } catch {
+      return undefined;
+    }
+  }
+
+  // A grace starts only once the fabric is committed.
+  private watchCommissioning(failsafe?: FailsafeContext) {
+    try {
+      failsafe?.commissioned.on(() => {
+        if (failsafe.fabricIndex === undefined || failsafe.forUpdateNoc) {
+          return;
+        }
+        const fabric = normalizeCompressedFabricId(
+          failsafe.associatedFabric?.globalId,
+        );
+        if (fabric !== undefined) this.startPairingGrace(fabric);
+      });
+    } catch (e) {
+      this.log.debug(`Commissioning watch failed: ${e}`);
+    }
   }
 
   private closeIgnoredSessions() {
@@ -810,7 +879,7 @@ export class SessionSupervisor {
       const sessionManager = this.server.env.get(SessionManager);
       for (const s of [...sessionManager.sessions]) {
         const ignored = ignoredControllers.find(
-          s.fabric?.fabricId,
+          s.fabric?.globalId,
           s.peerNodeId,
         );
         if (ignored) this.turnAway(s, ignored);
@@ -825,14 +894,14 @@ export class SessionSupervisor {
   // the session about 300 times a second, without one it first runs into its
   // own timeouts. It still retries, so the notice repeats at most every
   // IGNORED_NOTICE_INTERVAL_MS per controller. Returns false while
-  // commissioningUnderway(): the controller the ecosystem picked to pair this
-  // bridge must be able to finish, its sessions close once the grace ends.
+  // pairingExempt(): the controller the ecosystem picked to pair this bridge
+  // must be able to finish, its sessions close once the grace ends.
   private turnAway(session: PeerSession, entry: IgnoredController): boolean {
     if (turnedAway.has(session)) return true;
-    if (this.commissioningUnderway()) return false;
+    if (this.pairingExempt(session)) return false;
     turnedAway.add(session);
     const now = Date.now();
-    const key = ignoredControllerKey(entry.fabricId, entry.nodeId);
+    const key = ignoredControllerKey(entry.compressedFabricId, entry.nodeId);
     const fabricIndex =
       typeof session.fabric?.fabricIndex === "number"
         ? session.fabric.fabricIndex
@@ -840,7 +909,7 @@ export class SessionSupervisor {
     const known = this.ignoredPeers.get(key);
     const peer: IgnoredPeer = {
       peerNodeId: entry.nodeId,
-      fabricId: entry.fabricId,
+      compressedFabricId: entry.compressedFabricId,
       fabricIndex,
       peerAddress: peerAddressOf(session) ?? known?.peerAddress ?? null,
       lastSeenAt: now,
@@ -880,7 +949,6 @@ export class SessionSupervisor {
     ) {
       return true;
     }
-    bridgeClosed.add(closable);
     closable
       .initiateForceClose({ cause: new Error("ignored controller") })
       .catch(() => {});
@@ -990,13 +1058,6 @@ export class SessionSupervisor {
         this.closeStaleSession(sessionId, PRIMING_GRACE_MS);
       }, replacedSessionTimeoutMs(this.dataProvider.featureFlags)),
     );
-  }
-
-  // Ignored controllers are let through while this bridge is being paired
-  // and for IGNORED_COMMISSIONING_GRACE_MS after, so the controller the
-  // ecosystem picked can finish (#565).
-  private commissioningUnderway(): boolean {
-    return this.failsafeArmed() || Date.now() < this.ignoreGraceUntil;
   }
 
   // A commissioner holds no subscription while the failsafe is armed, and
@@ -1237,10 +1298,14 @@ export class SessionSupervisor {
     this.unwirePairingTrace();
     try {
       const events = this.server.env.eventsFor(FailsafeContext);
-      this.failsafeAddedHandler = () => this.holdPairingTrace(true);
+      this.failsafeAddedHandler = (failsafe) => {
+        this.holdPairingTrace(true);
+        this.watchCommissioning(failsafe);
+      };
       this.failsafeDeletedHandler = () => {
         this.holdPairingTrace(false);
-        this.startIgnoreGrace();
+        // what the failsafe let through closes now, unless the grace keeps it
+        queueMicrotask(() => this.closeIgnoredSessions());
       };
       events.added.on(this.failsafeAddedHandler);
       events.deleted.on(this.failsafeDeletedHandler);

@@ -1,5 +1,7 @@
 import {
   type IgnoredController,
+  ignoredControllerKey,
+  parseIgnoredController,
   parseIgnoredControllers,
 } from "@home-assistant-matter-hub/common";
 import { type Request, type Response, Router } from "express";
@@ -152,8 +154,32 @@ export function settingsApi(
     },
   );
 
-  // Controllers every bridge turns away (#565). PUT replaces the whole list,
-  // and the bridges close the sessions of a newly ignored controller at once.
+  // Controllers every bridge turns away (#565). The bridges close the
+  // sessions of a newly ignored controller at once, unless it is pairing a
+  // bridge right now. POST adds one and DELETE removes one against the
+  // stored list, so two tabs can't overwrite each other; PUT replaces the
+  // whole list. Changes run one after the other.
+  let ignoreListWrite: Promise<unknown> = Promise.resolve();
+  const changeIgnoreList = (
+    res: Response<IgnoredController[] | { error: string }>,
+    change: (current: IgnoredController[]) => unknown,
+  ) => {
+    const run = ignoreListWrite.then(async () => {
+      const next = parseIgnoredControllers(
+        change(settingsStorage.ignoredControllers),
+      );
+      if ("error" in next) {
+        res.status(400).json({ error: next.error });
+        return;
+      }
+      await settingsStorage.setIgnoredControllers(next.value);
+      ignoredControllers.set(next.value);
+      res.json(next.value);
+    });
+    ignoreListWrite = run.catch(() => {});
+    return run;
+  };
+
   router.get(
     "/ignored-controllers",
     (_req: Request, res: Response<IgnoredController[]>) => {
@@ -167,14 +193,54 @@ export function settingsApi(
       req: Request<unknown, unknown, unknown>,
       res: Response<IgnoredController[] | { error: string }>,
     ) => {
-      const parsed = parseIgnoredControllers(req.body);
-      if ("error" in parsed) {
-        res.status(400).json({ error: parsed.error });
+      await changeIgnoreList(res, () => req.body);
+    },
+  );
+
+  router.post(
+    "/ignored-controllers",
+    async (
+      req: Request<unknown, unknown, unknown>,
+      res: Response<IgnoredController[] | { error: string }>,
+    ) => {
+      const added = parseIgnoredController(req.body);
+      if ("error" in added) {
+        res.status(400).json({ error: added.error });
         return;
       }
-      await settingsStorage.setIgnoredControllers(parsed.value);
-      ignoredControllers.set(parsed.value);
-      res.json(parsed.value);
+      const key = ignoredControllerKey(
+        added.value.compressedFabricId,
+        added.value.nodeId,
+      );
+      await changeIgnoreList(res, (current) => [
+        ...current.filter(
+          (c) => ignoredControllerKey(c.compressedFabricId, c.nodeId) !== key,
+        ),
+        added.value,
+      ]);
+    },
+  );
+
+  router.delete(
+    "/ignored-controllers/:compressedFabricId/:nodeId",
+    async (
+      req: Request<{ compressedFabricId: string; nodeId: string }>,
+      res: Response<IgnoredController[] | { error: string }>,
+    ) => {
+      const removed = parseIgnoredController(req.params);
+      if ("error" in removed) {
+        res.status(400).json({ error: removed.error });
+        return;
+      }
+      const key = ignoredControllerKey(
+        removed.value.compressedFabricId,
+        removed.value.nodeId,
+      );
+      await changeIgnoreList(res, (current) =>
+        current.filter(
+          (c) => ignoredControllerKey(c.compressedFabricId, c.nodeId) !== key,
+        ),
+      );
     },
   );
 

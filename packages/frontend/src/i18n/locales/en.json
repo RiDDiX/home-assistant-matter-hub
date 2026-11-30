@@ -474,11 +474,12 @@
     "recoverySucceeded": "Succeeded",
     "failedDevicesTitle": "Devices that failed to start:",
     "controllerNode": "Node {{nodeId}}",
+    "compressedFabricId": "Compressed fabric ID",
     "ignored": "Ignored",
     "ignoreController": "Ignore this controller",
     "stopIgnoring": "Stop ignoring",
     "ignoreControllerTitle": "Ignore this controller?",
-    "ignoreControllerMessage": "Every bridge closes the sessions of controller {{nodeId}} ({{address}}) right away, so it can neither subscribe nor send commands. The other controllers of the same fabric keep working. Some devices may show as unresponsive until the ecosystem sends its commands through another controller.",
+    "ignoreControllerMessage": "Every bridge closes the sessions of controller {{nodeId}} ({{address}}), so it can neither subscribe nor send commands. The other controllers of the same fabric keep working. If it is pairing a bridge right now, it gets 10 minutes after pairing to read the devices first. Some devices may show as unresponsive until the ecosystem sends its commands through another controller.",
     "ignoredControllers": "Ignored controllers",
     "ignoreSaved": "Ignored controllers updated",
     "ignoreSaveFailed": "Failed to update the ignored controllers"

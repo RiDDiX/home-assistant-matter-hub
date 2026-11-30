@@ -111,7 +111,7 @@ export function summarizeFabricHealth(
 // Mirror of the backend SessionInfo fields the controller list needs.
 export interface ControllerSessionInput extends SessionInput {
   peerNodeId: string;
-  fabricId?: string | null;
+  compressedFabricId?: string | null;
   peerAddress?: string | null;
 }
 
@@ -120,7 +120,7 @@ export interface ControllerSessionInput extends SessionInput {
 export interface IgnoredPeerInput {
   peerNodeId: string;
   fabricIndex: number | null;
-  fabricId: string;
+  compressedFabricId: string;
   peerAddress: string | null;
   lastSeenMsAgo: number;
 }
@@ -128,7 +128,7 @@ export interface IgnoredPeerInput {
 export interface FabricController {
   nodeId: string;
   // null when the backend sent none, such a controller cannot be ignored
-  fabricId: string | null;
+  compressedFabricId: string | null;
   peerAddress: string | null;
   label?: string;
   ignored: boolean;
@@ -152,7 +152,7 @@ export function summarizeFabricControllers(
     if (known) return known;
     const created: FabricController = {
       nodeId,
-      fabricId: null,
+      compressedFabricId: null,
       peerAddress: null,
       ignored: false,
       sessions: 0,
@@ -168,28 +168,32 @@ export function summarizeFabricControllers(
     }
   };
   for (const s of sessions) {
-    if (s.fabricIndex !== fabricIndex) continue;
+    // node 0 is a PASE session of a pairing, no controller to ignore
+    if (s.fabricIndex !== fabricIndex || s.peerNodeId === "0") continue;
     const r = row(s.peerNodeId);
     r.sessions++;
     r.subscriptions += s.subscriptionCount;
-    r.fabricId = r.fabricId ?? s.fabricId ?? null;
+    r.compressedFabricId = r.compressedFabricId ?? s.compressedFabricId ?? null;
     r.peerAddress = s.peerAddress ?? r.peerAddress;
     seen(r, s.lastActiveMsAgo);
   }
   for (const p of ignoredPeers) {
     if (p.fabricIndex !== fabricIndex) continue;
     const r = row(p.peerNodeId);
-    r.fabricId = r.fabricId ?? p.fabricId;
+    r.compressedFabricId = r.compressedFabricId ?? p.compressedFabricId;
     r.peerAddress = r.peerAddress ?? p.peerAddress;
     seen(r, p.lastSeenMsAgo);
   }
   const listed = new Map(
-    ignoreList.map((c) => [ignoredControllerKey(c.fabricId, c.nodeId), c]),
+    ignoreList.map((c) => [
+      ignoredControllerKey(c.compressedFabricId, c.nodeId),
+      c,
+    ]),
   );
   return [...rows.values()]
     .map((r) => {
-      const entry = r.fabricId
-        ? listed.get(ignoredControllerKey(r.fabricId, r.nodeId))
+      const entry = r.compressedFabricId
+        ? listed.get(ignoredControllerKey(r.compressedFabricId, r.nodeId))
         : undefined;
       return { ...r, ignored: entry !== undefined, label: entry?.label };
     })

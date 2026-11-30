@@ -15,10 +15,10 @@ export interface SessionInfo {
   id: number;
   peerNodeId: string;
   fabricIndex: number | null;
-  // Decimal fabric id, the key an ignore list entry uses together with
-  // peerNodeId (#565), and the IP the peer last sent from, to tell controllers
-  // apart in the UI.
-  fabricId: string | null;
+  // Compressed fabric id as matter.js logs it, the key an ignore list entry
+  // uses together with peerNodeId (#565), and the IP the peer last sent from,
+  // to tell controllers apart in the UI.
+  compressedFabricId: string | null;
   peerAddress: string | null;
   subscriptionCount: number;
   // Scope of each active subscription on the session (whole-node wildcard vs
@@ -55,7 +55,7 @@ export interface FabricSessionSummary {
 export interface IgnoredPeerInfo {
   peerNodeId: string;
   fabricIndex: number | null;
-  fabricId: string;
+  compressedFabricId: string;
   peerAddress: string | null;
   lastSeenMsAgo: number;
 }

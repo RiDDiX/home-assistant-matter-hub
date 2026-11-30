@@ -33,8 +33,9 @@ import Typography from "@mui/material/Typography";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  addIgnoredController,
   fetchIgnoredControllers,
-  updateIgnoredControllers,
+  removeIgnoredController,
 } from "../../api/settings.ts";
 import { timeAgo } from "../../time.ts";
 import { bridgeStatusMessage } from "../bridge/bridge-status-message.ts";
@@ -92,7 +93,7 @@ interface BridgeHealthInfo {
       id: number;
       peerNodeId: string;
       fabricIndex: number | null;
-      fabricId?: string | null;
+      compressedFabricId?: string | null;
       peerAddress?: string | null;
       subscriptionCount: number;
       subscriptions?: Array<{
@@ -195,13 +196,15 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
   }, [fetchHealth]);
 
   // Controllers the bridges turn away (#565). Undefined until loaded, the
-  // per-controller rows stay hidden until then.
+  // per-controller rows stay hidden until then. Reloaded with every health
+  // poll, so a change from another tab shows up.
   const [ignoreList, setIgnoreList] = useState<IgnoredController[]>();
+  const [ignoreSaving, setIgnoreSaving] = useState(false);
   const [pendingIgnore, setPendingIgnore] = useState<FabricController | null>(
     null,
   );
 
-  useEffect(() => {
+  const loadIgnoreList = useCallback(() => {
     fetchIgnoredControllers()
       .then(setIgnoreList)
       .catch(() => {
@@ -209,9 +212,18 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
       });
   }, []);
 
-  const saveIgnoreList = async (next: IgnoredController[]) => {
+  useEffect(() => {
+    loadIgnoreList();
+    const interval = setInterval(loadIgnoreList, 10000);
+    return () => clearInterval(interval);
+  }, [loadIgnoreList]);
+
+  const changeIgnoreList = async (
+    change: () => Promise<IgnoredController[]>,
+  ) => {
+    setIgnoreSaving(true);
     try {
-      setIgnoreList(await updateIgnoredControllers(next));
+      setIgnoreList(await change());
       notifications.show({
         message: t("health.ignoreSaved"),
         severity: "success",
@@ -221,6 +233,9 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
         message: t("health.ignoreSaveFailed"),
         severity: "error",
       });
+      loadIgnoreList();
+    } finally {
+      setIgnoreSaving(false);
     }
     fetchHealth();
   };
@@ -228,19 +243,22 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
   const confirmIgnore = () => {
     const c = pendingIgnore;
     setPendingIgnore(null);
-    if (!c?.fabricId || !ignoreList) return;
+    if (!c?.compressedFabricId) return;
     // the address it had when ignored, to recognise the entry later
     const label = c.peerAddress ?? undefined;
-    void saveIgnoreList([
-      ...ignoreList,
-      { fabricId: c.fabricId, nodeId: c.nodeId, ...(label ? { label } : {}) },
-    ]);
+    const compressedFabricId = c.compressedFabricId;
+    void changeIgnoreList(() =>
+      addIgnoredController({
+        compressedFabricId,
+        nodeId: c.nodeId,
+        ...(label ? { label } : {}),
+      }),
+    );
   };
 
-  const unignore = (fabricId: string, nodeId: string) => {
-    if (!ignoreList) return;
-    void saveIgnoreList(
-      ignoreList.filter((e) => e.fabricId !== fabricId || e.nodeId !== nodeId),
+  const unignore = (compressedFabricId: string, nodeId: string) => {
+    void changeIgnoreList(() =>
+      removeIgnoredController(compressedFabricId, nodeId),
     );
   };
 
@@ -474,7 +492,7 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
           </Typography>
           {ignoreList.map((c) => (
             <Box
-              key={`${c.fabricId}:${c.nodeId}`}
+              key={`${c.compressedFabricId}:${c.nodeId}`}
               display="flex"
               alignItems="center"
               flexWrap="wrap"
@@ -483,11 +501,12 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
               <Typography variant="caption" color="text.secondary">
                 {c.label ? `${c.label} | ` : ""}
                 {t("health.controllerNode", { nodeId: c.nodeId })} |{" "}
-                {t("health.fabricId")}: {c.fabricId}
+                {t("health.compressedFabricId")}: {c.compressedFabricId}
               </Typography>
               <Button
                 size="small"
-                onClick={() => unignore(c.fabricId, c.nodeId)}
+                disabled={ignoreSaving}
+                onClick={() => unignore(c.compressedFabricId, c.nodeId)}
               >
                 {t("health.stopIgnoring")}
               </Button>
@@ -723,8 +742,11 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
                         ignoredPeers={bridge.connectivity.ignoredPeers}
                         ignoreList={ignoreList}
                         onIgnore={setPendingIgnore}
+                        busy={ignoreSaving}
                         onUnignore={(c) => {
-                          if (c.fabricId) unignore(c.fabricId, c.nodeId);
+                          if (c.compressedFabricId) {
+                            unignore(c.compressedFabricId, c.nodeId);
+                          }
                         }}
                       />
                     </Box>
