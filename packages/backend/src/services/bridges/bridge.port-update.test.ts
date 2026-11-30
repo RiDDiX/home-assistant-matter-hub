@@ -219,6 +219,11 @@ describe.each(Object.entries(modes))("port edit, %s", (_, mode) => {
     const [port] = await freePorts();
     const { bridge, node, sessions, activeTimers } = await make(port);
     const sessionStart = vi.spyOn(sessions, "start");
+    const sessionStop = vi.spyOn(sessions, "stop");
+    // the supervisor starts before the node, the stop has to undo it
+    const supervising = () =>
+      (sessionStart.mock.invocationCallOrder.at(-1) ?? 0) >
+      (sessionStop.mock.invocationCallOrder.at(-1) ?? 0);
     const statuses: BridgeStatus[] = [];
     bridge.onStatusChange = () => statuses.push(bridge.data.status);
     let markEntered!: () => void;
@@ -269,7 +274,7 @@ describe.each(Object.entries(modes))("port edit, %s", (_, mode) => {
     if (!restarting) {
       expect(bridge.data.status).toBe(BridgeStatus.Stopped);
       expect(bridge.data.statusReason).toBe("Requested stop");
-      expect(sessionStart).not.toHaveBeenCalled();
+      expect(supervising()).toBe(false);
       expect(activeTimers()).toEqual([]);
       expect(await inUse(port)).toBe(false);
     } else {
@@ -283,7 +288,8 @@ describe.each(Object.entries(modes))("port edit, %s", (_, mode) => {
       BridgeStatus.Starting,
       BridgeStatus.Running,
     ]);
-    expect(sessionStart).toHaveBeenCalledOnce();
+    expect(sessionStart).toHaveBeenCalledTimes(2);
+    expect(supervising()).toBe(true);
     expect(await inUse(port)).toBe(true);
   });
 

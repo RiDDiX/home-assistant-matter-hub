@@ -7,6 +7,7 @@ import { Endpoint } from "@matter/main";
 import { OnOffPlugInUnitDevice } from "@matter/main/devices";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createBridgeServerConfig } from "../../utils/json/create-bridge-server-config.js";
+import { matterSubscriptionOptions } from "../subscription-options.js";
 import { ServerModeServerNode } from "./server-mode-server-node.js";
 
 const bridgeData = {
@@ -96,5 +97,20 @@ describe("ServerModeServerNode identity", () => {
     });
     expect(config.basicInformation?.vendorId).toBe(0xfff1);
     expect(config.basicInformation?.productId).toBe(0x8000);
+  });
+});
+
+// #386: same zero-jitter window as the aggregator bridge, see
+// create-bridge-server-config.test.ts
+describe("ServerModeServerNode subscription options (#386)", () => {
+  it("uses the shared subscription window", async () => {
+    const env = new Environment("sm-node", Environment.default);
+    env.get(VariableService).set("storage.path", dir);
+    node = new ServerModeServerNode(env, bridgeData);
+    await node.construction.ready;
+    // biome-ignore lint/suspicious/noExplicitAny: read network config state
+    expect((node.state as any).network.subscriptionOptions).toEqual(
+      matterSubscriptionOptions(),
+    );
   });
 });

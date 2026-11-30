@@ -296,6 +296,8 @@ export abstract class BridgeBase<
       }
       await this.onServerStarting();
       if (this.stopRequested) return;
+      // the node takes sessions and Subscribes before start() resolves
+      this.sessions.start();
       await this.server.start();
       if (this.stopRequested) return;
       await this.onServerStarted();
@@ -311,7 +313,6 @@ export abstract class BridgeBase<
         });
       }
 
-      this.sessions.start();
       this.commissioningCheckTimer = setInterval(
         () => this.reopenExpiredCommissioning(),
         COMMISSIONING_CHECK_MS,

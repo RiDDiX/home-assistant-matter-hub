@@ -199,6 +199,20 @@ export class EntityIdentityStorage extends Service {
     return this.identities.get(bridgeId) ?? new Map();
   }
 
+  // Whether a record other than key's holds endpointId. Tombstones do not,
+  // the resolver reserves only live records.
+  heldByOtherIdentity(
+    bridgeId: string,
+    endpointId: string,
+    key: string | null,
+  ): boolean {
+    for (const [k, r] of this.getBridgeIdentities(bridgeId)) {
+      if (r.endpointId === endpointId && k !== key && r.missingSince == null)
+        return true;
+    }
+    return false;
+  }
+
   setIdentity(bridgeId: string, key: string, record: IdentityRecord): void {
     let bridgeMap = this.identities.get(bridgeId);
     if (!bridgeMap) {

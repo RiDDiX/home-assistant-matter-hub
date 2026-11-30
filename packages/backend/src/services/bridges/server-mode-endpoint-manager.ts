@@ -39,7 +39,7 @@ import {
 } from "./bridge-endpoint-manager.js";
 import type { BridgeRegistry } from "./bridge-registry.js";
 import { EntityMappingSync, fingerprintChange } from "./entity-mapping-sync.js";
-import { IdentityResolver } from "./identity-resolver.js";
+import { IdentityResolver, identityKey } from "./identity-resolver.js";
 import {
   bumpConfigurationVersion,
   TopologyTracker,
@@ -131,7 +131,11 @@ export class ServerModeEndpointManager extends Service {
     );
     this.topology = new TopologyTracker(
       serverNode,
-      () => this.entitiesReconciled && !this.refreshing,
+      () =>
+        this.entitiesReconciled &&
+        !this.refreshing &&
+        // a partial set waits for its retries, not past them
+        (!this._refreshIncomplete || this.registry.refreshRetriesSpent),
       log,
     );
     this.topology.handler = bumpConfigurationVersion(serverNode, log);
@@ -217,7 +221,9 @@ export class ServerModeEndpointManager extends Service {
       try {
         await entry.endpoint.delete();
       } catch (e) {
+        // still attached, keep tracking it like closeEndpoint does
         this.log.warn(`Failed to delete endpoint ${entityId}:`, e);
+        continue;
       }
       this.serverNode.forgetDevice(entry.endpoint);
       this.endpoints.delete(entityId);
@@ -245,7 +251,7 @@ export class ServerModeEndpointManager extends Service {
 
   // Absence-driven removals wait out the grace window AND a fresh successful
   // HA reload, so restarts and stale snapshots never erase numbers (#438).
-  // Returns the ids whose absence is confirmed, ready for removeEndpoints.
+  // Returns the ids whose absence is confirmed, ready for removeAfterGrace.
   private removableAfterGrace(entityIds: string[]): string[] {
     const now = Date.now();
     const generation = this.registry.snapshotGeneration;
@@ -260,9 +266,26 @@ export class ServerModeEndpointManager extends Service {
         continue;
       }
       ready.push(entityId);
-      this.pendingRemovals.delete(entityId);
     }
     return ready;
+  }
+
+  // Stable Device Identity keeps the number for a return (#543). A failed
+  // removal keeps its pending entry, so the next refresh tries again.
+  private async removeAfterGrace(entityIds: string[]): Promise<void> {
+    const stableIdentity =
+      this.dataProvider.featureFlags?.stableIdentity === true;
+    for (const id of entityIds) {
+      const entry = this.endpoints.get(id);
+      if (entry) {
+        this.log.info(
+          `Removing endpoint ${id} (ep ${entry.endpoint.number}) after the grace window, ${stableIdentity ? "it keeps its number if it returns" : "controllers will see a new number if it returns"}`,
+        );
+        if (stableIdentity) await this.closeEndpoint(id);
+        else await this.removeEndpoints([id]);
+      }
+      if (!this.endpoints.has(id)) this.pendingRemovals.delete(id);
+    }
   }
 
   // refreshDevices only runs on registry-fingerprint changes, which may not
@@ -332,7 +355,13 @@ export class ServerModeEndpointManager extends Service {
       } finally {
         this.refreshing = false;
         // a start, an API refresh or a recheck needs the retry as much as a tick
-        if (!complete) this.registry.markRefreshIncomplete();
+        if (!complete) {
+          // a throw left a partial set too, the gate waits for its retry
+          this._refreshIncomplete = true;
+          this.registry.markRefreshIncomplete();
+          // the run that spends the last retry opens the gate, a deferred one too
+          this.topology.reconciled();
+        }
       }
       return complete;
     });
@@ -415,7 +444,7 @@ export class ServerModeEndpointManager extends Service {
       if (this.entityIds.length === 0) {
         this.log.warn("Server mode bridge has no entities configured");
         const absent = await this.closeFilteredOut([...this.endpoints.keys()]);
-        await this.removeEndpoints(this.removableAfterGrace(absent));
+        await this.removeAfterGrace(this.removableAfterGrace(absent));
         // surface the empty node in the UI instead of running silently
         this._failedEntities.push({
           entityId:
@@ -501,14 +530,7 @@ export class ServerModeEndpointManager extends Service {
         removed.length > genuinelyRemoved.length ||
         genuinelyRemoved.length > absent.length ||
         confirmedRemoved.length > 0;
-      for (const id of confirmedRemoved) {
-        const entry = this.endpoints.get(id);
-        if (!entry) continue;
-        this.log.info(
-          `Removing endpoint ${id} (ep ${entry.endpoint.number}) after the grace window, controllers will see a new number if it returns`,
-        );
-      }
-      await this.removeEndpoints(confirmedRemoved);
+      await this.removeAfterGrace(confirmedRemoved);
 
       // Reserve every disabled entity's id up front: an active entity that
       // sorts earlier would otherwise mount on it first and inherit its
@@ -551,7 +573,7 @@ export class ServerModeEndpointManager extends Service {
           continue;
         }
 
-        const existing = this.endpoints.get(entityId);
+        let existing = this.endpoints.get(entityId);
 
         // already exposed through another endpoint's mapped entities
         // (e.g. the vacuum auto-claims its battery and mode selects)
@@ -574,6 +596,43 @@ export class ServerModeEndpointManager extends Service {
           continue;
         }
 
+        const resolved = resolvedByEntity.get(entityId);
+        // Like bridge mode: a new entity on the old entity_id of one outside
+        // the node gets its own endpoint, close() keeps the number for the owner.
+        if (
+          existing &&
+          stableIdentity &&
+          resolved &&
+          resolved.endpointId !== existing.endpoint.id &&
+          this.identityStorage.heldByOtherIdentity(
+            this.dataProvider.id,
+            existing.endpoint.id,
+            identityKey({
+              entity_id: entityId,
+              registry: this.registry.entity(entityId),
+            }),
+          )
+        ) {
+          this.log.info(
+            `Endpoint ${existing.endpoint.id} belongs to another identity, moving ${entityId} to ${resolved.endpointId}`,
+          );
+          await this.closeEndpoint(entityId);
+          if (this.endpoints.has(entityId)) {
+            // still mounted at the old id, the next pass tries again
+            const reason = `Endpoint ${existing.endpoint.id} did not close`;
+            this.logCreateFailure(
+              entityId,
+              reason,
+              `Failed to move ${entityId} to ${resolved.endpointId}:`,
+              reason,
+            );
+            this._failedEntities.push({ entityId, reason });
+            continue;
+          }
+          existing = undefined;
+          structureChanged = true;
+        }
+
         const currentFp =
           existing &&
           this.mappingSync.compareFingerprint(
@@ -585,7 +644,6 @@ export class ServerModeEndpointManager extends Service {
           this.log.debug(`Device endpoint already exists for ${entityId}`);
           continue;
         }
-        const resolved = resolvedByEntity.get(entityId);
         if (existing) {
           const detail = fingerprintChange(existing.fingerprint, currentFp);
           this.log.info(

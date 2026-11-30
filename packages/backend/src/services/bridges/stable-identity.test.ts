@@ -20,13 +20,16 @@ import {
   HomeAssistantActions,
 } from "../home-assistant/home-assistant-actions.js";
 import { HomeAssistantConfig } from "../home-assistant/home-assistant-config.js";
-import type {
+import {
   EntityIdentityStorage,
-  IdentityRecord,
+  type IdentityRecord,
 } from "../storage/entity-identity-storage.js";
 import type { EntityMappingStorage } from "../storage/entity-mapping-storage.js";
 import { BridgeDataProvider } from "./bridge-data-provider.js";
-import { BridgeEndpointManager } from "./bridge-endpoint-manager.js";
+import {
+  BridgeEndpointManager,
+  hasAllocatedEndpoint,
+} from "./bridge-endpoint-manager.js";
 import { BridgeRegistry } from "./bridge-registry.js";
 import { EntityStateProvider } from "./entity-state-provider.js";
 import { IdentityResolver, identityKey } from "./identity-resolver.js";
@@ -50,6 +53,7 @@ class FakeIdentityStorage {
   getBridgeIdentities(b: string) {
     return this.m.get(b) ?? new Map<string, IdentityRecord>();
   }
+  heldByOtherIdentity = EntityIdentityStorage.prototype.heldByOtherIdentity;
   setIdentity(b: string, k: string, r: IdentityRecord) {
     let bm = this.m.get(b);
     if (!bm) {
@@ -1154,6 +1158,182 @@ describe("stable identity through BridgeEndpointManager (#404)", () => {
     expect(
       identity.getIdentity("bridge-filtered", excludedKey)?.missingSince,
     ).toBeUndefined();
+  });
+
+  it("a new entity does not take the id of a renamed entity the filter excludes", async () => {
+    const ha = makeHa();
+    setEntity(ha, "switch.x_a", { unique_id: "UA", platform: "hue" });
+    const mapping = new FakeMappingStorage();
+    mapping.put("bridge-excluded-owner", {
+      entityId: "switch.x_a",
+      customName: "Lamp",
+    });
+    const manager = await buildManager(
+      ha,
+      makeProvider(
+        "bridge-excluded-owner",
+        { stableIdentity: true },
+        { includePattern: "switch.x*" },
+      ),
+      mapping,
+      new FakeIdentityStorage(),
+    );
+    await manager.refreshDevices();
+    const before = await read(manager, "switch.x_a");
+    expect(before?.id).toBe("Lamp");
+
+    // A is renamed out of the filter, a new entity B gets the same name
+    removeEntity(ha, "switch.x_a");
+    setEntity(ha, "switch.a", { unique_id: "UA", platform: "hue" });
+    setEntity(ha, "switch.x_b", { unique_id: "UB", platform: "hue" });
+    mapping.put("bridge-excluded-owner", {
+      entityId: "switch.x_b",
+      customName: "Lamp",
+    });
+    await manager.refreshDevices();
+    const b = await read(manager, "switch.x_b");
+    expect(b?.id).toBe("Lamp_2");
+    expect(b?.number).not.toBe(before?.number);
+
+    // A comes back into the filter and gets its own id and number back
+    removeEntity(ha, "switch.a");
+    setEntity(ha, "switch.x_c", { unique_id: "UA", platform: "hue" });
+    await manager.refreshDevices();
+    expect(await read(manager, "switch.x_c")).toMatchObject({
+      id: "Lamp",
+      number: before?.number,
+    });
+    expect(await read(manager, "switch.x_b")).toMatchObject({
+      id: "Lamp_2",
+      number: b?.number,
+    });
+  });
+
+  for (const later of [false, true]) {
+    it(`an entity renamed out of the filter keeps its device when a new one takes its old entity_id (${later ? "later refresh" : "same refresh"})`, async () => {
+      const ha = makeHa();
+      setEntity(ha, "switch.x_a", { unique_id: "UA", platform: "hue" });
+      const manager = await buildManager(
+        ha,
+        makeProvider(
+          `bridge-excluded-reuse-${later}`,
+          { stableIdentity: true },
+          { includePattern: "switch.x*" },
+        ),
+        new FakeMappingStorage(),
+        new FakeIdentityStorage(),
+      );
+      await manager.refreshDevices();
+      const a = await read(manager, "switch.x_a");
+
+      removeEntity(ha, "switch.x_a");
+      setEntity(ha, "switch.a", { unique_id: "UA", platform: "hue" });
+      if (later) await manager.refreshDevices();
+      setEntity(ha, "switch.x_a", { unique_id: "UB", platform: "hue" });
+      await manager.refreshDevices();
+      const b = await read(manager, "switch.x_a");
+      expect(b?.id).toBe("switch_x_a_2");
+      expect(b?.number).not.toBe(a?.number);
+      expect(b?.uniqueId).not.toBe(a?.uniqueId);
+
+      removeEntity(ha, "switch.a");
+      setEntity(ha, "switch.x_c", { unique_id: "UA", platform: "hue" });
+      await manager.refreshDevices();
+      expect(await read(manager, "switch.x_c")).toMatchObject({
+        id: "switch_x_a",
+        number: a?.number,
+        uniqueId: a?.uniqueId,
+      });
+      expect(await read(manager, "switch.x_a")).toMatchObject({
+        id: "switch_x_a_2",
+        number: b?.number,
+        uniqueId: b?.uniqueId,
+      });
+    });
+  }
+
+  it("an endpoint that fails to move off another identity's id stays the only one and moves on the next pass", async () => {
+    const ha = makeHa();
+    setEntity(ha, "switch.x_a", { unique_id: "UA", platform: "hue" });
+    const manager = await buildManager(
+      ha,
+      makeProvider(
+        "bridge-excluded-close-fails",
+        { stableIdentity: true },
+        { includePattern: "switch.x*" },
+      ),
+      new FakeMappingStorage(),
+      new FakeIdentityStorage(),
+    );
+    await manager.refreshDevices();
+    const ids = () =>
+      [...manager.root.parts]
+        .filter((p) => (p as { entityId?: string }).entityId === "switch.x_a")
+        .map((p) => p.id);
+
+    removeEntity(ha, "switch.x_a");
+    setEntity(ha, "switch.a", { unique_id: "UA", platform: "hue" });
+    setEntity(ha, "switch.x_a", { unique_id: "UB", platform: "hue" });
+    const old = [...manager.root.parts].find((p) => p.id === "switch_x_a")!;
+    vi.spyOn(old, "close").mockRejectedValueOnce(new Error("busy"));
+    await manager.refreshDevices();
+    expect(ids()).toEqual(["switch_x_a"]);
+
+    await manager.refreshDevices();
+    expect(ids()).toEqual(["switch_x_a_2"]);
+    expect(hasAllocatedEndpoint(manager.root, "switch_x_a")).toBe(true);
+  });
+
+  it("a customName edit of a keyless entity frees its old number with the flag on", async () => {
+    const ha = makeHa();
+    setEntity(ha, "switch.plain");
+    const mapping = new FakeMappingStorage();
+    const manager = await buildManager(
+      ha,
+      makeProvider("bridge-keyless-name", { stableIdentity: true }),
+      mapping,
+      new FakeIdentityStorage(),
+    );
+    await manager.refreshDevices();
+    expect(hasAllocatedEndpoint(manager.root, "switch_plain")).toBe(true);
+
+    mapping.put("bridge-keyless-name", {
+      entityId: "switch.plain",
+      customName: "Living",
+    });
+    await manager.refreshDevices();
+    expect((await read(manager, "switch.plain"))?.id).toBe("Living");
+    expect(hasAllocatedEndpoint(manager.root, "switch_plain")).toBe(false);
+  });
+
+  it("a re-paired device on the same entity_id keeps the old id and number", async () => {
+    const ha = makeHa();
+    setEntity(ha, "switch.a", { unique_id: "U1", platform: "hue" });
+    const identity = new FakeIdentityStorage();
+    const manager = await buildManager(
+      ha,
+      makeProvider("bridge-repair", { stableIdentity: true }),
+      new FakeMappingStorage(),
+      identity,
+    );
+    await manager.refreshDevices();
+    const before = await read(manager, "switch.a");
+
+    // the old device is gone from HA, the new one got its entity_id
+    setEntity(ha, "switch.a", { unique_id: "U2", platform: "hue" });
+    await manager.refreshDevices();
+    expect(await read(manager, "switch.a")).toMatchObject({
+      id: "switch_a",
+      number: before?.number,
+      uniqueId: before?.uniqueId,
+    });
+    const key = identityKey({
+      entity_id: "switch.a",
+      registry: reg("U2", "hue"),
+    })!;
+    expect(identity.getIdentity("bridge-repair", key)?.endpointId).toBe(
+      "switch_a",
+    );
   });
 
   // X was switch.a and is renamed to switch.b, a new entity Y takes switch.a.

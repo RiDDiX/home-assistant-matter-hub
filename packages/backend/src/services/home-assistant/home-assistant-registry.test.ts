@@ -922,6 +922,26 @@ describe("HomeAssistantRegistry", () => {
       registry.disableAutoRefresh();
     });
 
+    it("reports the budget spent from the last retry until a grant", async () => {
+      vi.spyOn(Logger.prototype, "warn").mockImplementation(() => {});
+      let spent = () => false;
+      const seen: boolean[] = [];
+      const onRefresh = vi.fn(async () => {
+        seen.push(spent());
+        return false;
+      });
+      const { registry } = await setup(onRefresh);
+      spent = () => registry.refreshRetriesSpent;
+      for (let i = 0; i < 6; i++) await tick();
+      // the change run and two retries get another, the third does not
+      expect(seen).toEqual([false, false, false, true]);
+      expect(registry.refreshRetriesSpent).toBe(true);
+
+      registry.grantRefreshRetries();
+      expect(registry.refreshRetriesSpent).toBe(false);
+      registry.disableAutoRefresh();
+    });
+
     it("retries a refresh marked incomplete after its tick", async () => {
       const onRefresh = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
       const { registry } = await setup(onRefresh);

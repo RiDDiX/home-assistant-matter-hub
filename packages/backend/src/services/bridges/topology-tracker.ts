@@ -73,8 +73,13 @@ export class TopologyTracker {
     }
   }
 
-  // After a trusted reconcile: only one that moved the set re-arms.
+  // After a trusted reconcile: only one that moved the set re-arms. One that
+  // could not arm leaves the set unseen, so the next reconcile arms.
   reconciled(): void {
+    if (!this.known()) {
+      this.reconciledSet = "";
+      return;
+    }
     const signature = this.signature();
     if (signature === this.reconciledSet) return;
     this.reconciledSet = signature;

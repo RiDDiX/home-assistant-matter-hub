@@ -38,6 +38,7 @@ import {
 import { ServerNode } from "@matter/main/node";
 import { Read, Subscribe } from "@matter/main/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { VacuumAreaSwitchEndpoint } from "../../matter/endpoints/legacy/vacuum/vacuum-area-switch.js";
 import { PluginManager } from "../../plugins/plugin-manager.js";
 import type { MatterHubPlugin, PluginContext } from "../../plugins/types.js";
 import {
@@ -45,7 +46,7 @@ import {
   HomeAssistantActions,
 } from "../home-assistant/home-assistant-actions.js";
 import { HomeAssistantConfig } from "../home-assistant/home-assistant-config.js";
-import type { EntityIdentityStorage } from "../storage/entity-identity-storage.js";
+import { EntityIdentityStorage } from "../storage/entity-identity-storage.js";
 import type { EntityMappingStorage } from "../storage/entity-mapping-storage.js";
 import { BridgeDataProvider } from "./bridge-data-provider.js";
 import { BridgeEndpointManager } from "./bridge-endpoint-manager.js";
@@ -68,6 +69,7 @@ class FakeIdentityStorage {
   getBridgeIdentities(b: string) {
     return this.m.get(b) ?? new Map();
   }
+  heldByOtherIdentity = EntityIdentityStorage.prototype.heldByOtherIdentity;
   // biome-ignore lint/suspicious/noExplicitAny: minimal record store
   setIdentity(b: string, k: string, r: any) {
     let bm = this.m.get(b);
@@ -125,6 +127,7 @@ interface FakeHa {
   snapshotGeneration: number;
   markRefreshIncomplete: () => void;
   grantRefreshRetries: () => void;
+  refreshRetriesSpent: boolean;
 }
 
 function addEntity(ha: FakeHa, id: string) {
@@ -149,6 +152,7 @@ function makeHa(ids: string[]): FakeHa {
     snapshotGeneration: 1,
     markRefreshIncomplete: () => {},
     grantRefreshRetries: () => {},
+    refreshRetriesSpent: false,
   };
   for (const id of ids) addEntity(ha, id);
   return ha;
@@ -826,6 +830,406 @@ describe("root ConfigurationVersion follows the bridged endpoint set", () => {
     await bem.refreshDevices();
     expect(part()).toBeUndefined();
     expect(pending.has("vacuum.b")).toBe(false);
+  });
+
+  // keyed like a real HA registry entry, so the identity record applies
+  function addKeyed(ha: FakeHa, id: string) {
+    addEntity(ha, id);
+    Object.assign(ha.entities[id], { unique_id: id, platform: "test" });
+  }
+
+  // vacuum.b leaves HA and its grace has passed for the next refresh
+  async function removeAfterGrace(ha: FakeHa, bem: BridgeEndpointManager) {
+    const pending = (
+      bem as unknown as { pendingRemovals: Map<string, { since: number }> }
+    ).pendingRemovals;
+    delete ha.entities["vacuum.b"];
+    delete ha.states["vacuum.b"];
+    await bem.refreshDevices();
+    pending.get("vacuum.b")!.since = 0;
+    ha.snapshotGeneration++;
+    return pending;
+  }
+
+  it("keeps the number of an entity that returns after the grace with Stable Device Identity (#543)", async () => {
+    const ha = makeHa([]);
+    addKeyed(ha, "vacuum.a");
+    addKeyed(ha, "vacuum.b");
+    const { bem } = await startBridge(ha, undefined, undefined, {
+      stableIdentity: true,
+    });
+    await settle(bem);
+    const part = () =>
+      [...bem.root.parts].find(
+        (p) => (p as { entityId?: string }).entityId === "vacuum.b",
+      );
+    const before = part()!;
+    const number = before.number;
+
+    const pending = await removeAfterGrace(ha, bem);
+    await bem.refreshDevices();
+    expect(part()).toBeUndefined();
+    expect(pending.has("vacuum.b")).toBe(false);
+    await settle(bem);
+    expect(version()).toBe(2);
+
+    addKeyed(ha, "vacuum.b");
+    await bem.refreshDevices();
+    expect(part()!.id).toBe(before.id);
+    expect(part()!.number).toBe(number);
+    await settle(bem);
+    expect(version()).toBe(3);
+    await bem.refreshDevices();
+    await settle(bem);
+    expect(version()).toBe(3);
+  });
+
+  it("keeps the pending removal when the grace close fails with Stable Device Identity", async () => {
+    const ha = makeHa([]);
+    addKeyed(ha, "vacuum.a");
+    addKeyed(ha, "vacuum.b");
+    const { bem } = await startBridge(ha, undefined, undefined, {
+      stableIdentity: true,
+    });
+    await settle(bem);
+    const part = () =>
+      [...bem.root.parts].find(
+        (p) => (p as { entityId?: string }).entityId === "vacuum.b",
+      );
+    const pending = await removeAfterGrace(ha, bem);
+    vi.spyOn(part()!, "close").mockRejectedValueOnce(new Error("busy"));
+    await bem.refreshDevices();
+    expect(part()).toBeDefined();
+    expect(pending.has("vacuum.b")).toBe(true);
+
+    await bem.refreshDevices();
+    expect(part()).toBeUndefined();
+    expect(pending.has("vacuum.b")).toBe(false);
+  });
+
+  // id to number of vacuum.b and its room switches
+  const roomSetOf = (bem: BridgeEndpointManager) =>
+    Object.fromEntries(
+      [...bem.root.parts]
+        .filter(
+          (p) =>
+            p.id === "vacuum_b" ||
+            (p instanceof VacuumAreaSwitchEndpoint &&
+              p.vacuumEndpointId === "vacuum_b"),
+        )
+        .map((p) => [p.id, p.number]),
+    );
+
+  async function startWithRooms() {
+    const ha = makeHa([]);
+    addKeyed(ha, "vacuum.a");
+    addKeyed(ha, "vacuum.b");
+    const rooms = { "16": "Kitchen", "17": "Bedroom" };
+    ha.states["vacuum.b"].attributes.rooms = rooms;
+    mappings.set(BRIDGE_ID, {
+      entityId: "vacuum.b",
+      vacuumRoomSwitches: true,
+    } as EntityMappingConfig);
+    const { bem } = await startBridge(ha, undefined, undefined, {
+      stableIdentity: true,
+    });
+    await settle(bem);
+    const before = roomSetOf(bem);
+    expect(Object.keys(before)).toHaveLength(3);
+    await removeAfterGrace(ha, bem);
+    await bem.refreshDevices();
+    expect(roomSetOf(bem)).toEqual({});
+    // a later refresh while it is away must not touch the closed switches
+    await bem.refreshDevices();
+    await settle(bem);
+    expect(version()).toBe(2);
+    return { ha, bem, before, rooms };
+  }
+
+  it("brings a vacuum and its room switches back on their numbers after the grace with Stable Device Identity (#543)", async () => {
+    const { ha, bem, before, rooms } = await startWithRooms();
+    addKeyed(ha, "vacuum.b");
+    ha.states["vacuum.b"].attributes.rooms = rooms;
+    await bem.refreshDevices();
+    expect(roomSetOf(bem)).toEqual(before);
+    await settle(bem);
+    expect(version()).toBe(3);
+    await bem.refreshDevices();
+    await settle(bem);
+    expect(version()).toBe(3);
+  });
+
+  it("does not bring back the switch of a room that left while the vacuum was away", async () => {
+    const { ha, bem, before } = await startWithRooms();
+    addKeyed(ha, "vacuum.b");
+    ha.states["vacuum.b"].attributes.rooms = { "16": "Kitchen" };
+    await bem.refreshDevices();
+    const { vacuum_b_roomsw_17: _gone, ...kept } = before;
+    expect(roomSetOf(bem)).toEqual(kept);
+  });
+
+  it("keeps the room switch numbers of a vacuum renamed out of the filter when a new one takes its entity_id", async () => {
+    const ha = makeHa([]);
+    const keyed = (id: string, key: string) => {
+      addEntity(ha, id);
+      Object.assign(ha.entities[id], { unique_id: key, platform: "test" });
+    };
+    const rooms = { "16": "Kitchen", "17": "Bedroom" };
+    keyed("vacuum.x_a", "UA");
+    ha.states["vacuum.x_a"].attributes.rooms = rooms;
+    // mapped up front, so A's return finds its room switches without a re-key
+    for (const entityId of ["vacuum.x_a", "vacuum.x_c"]) {
+      mappings.set(BRIDGE_ID, {
+        entityId,
+        vacuumRoomSwitches: true,
+      } as EntityMappingConfig);
+    }
+    const { bem } = await startBridge(ha, ["vacuum.x*"], undefined, {
+      stableIdentity: true,
+    });
+    const setOf = (vacuumId: string) =>
+      Object.fromEntries(
+        [...bem.root.parts]
+          .filter(
+            (p) =>
+              p.id === vacuumId ||
+              (p instanceof VacuumAreaSwitchEndpoint &&
+                p.vacuumEndpointId === vacuumId),
+          )
+          .map((p) => [p.id, p.number]),
+      );
+    const a = setOf("vacuum_x_a");
+    expect(Object.keys(a)).toHaveLength(3);
+
+    // A is renamed out of the filter, a new vacuum B without rooms takes its entity_id
+    delete ha.entities["vacuum.x_a"];
+    delete ha.states["vacuum.x_a"];
+    keyed("vacuum.a", "UA");
+    keyed("vacuum.x_a", "UB");
+    await bem.refreshDevices();
+    const b = setOf("vacuum_x_a_2");
+    expect(Object.keys(b)).toEqual(["vacuum_x_a_2"]);
+    expect(setOf("vacuum_x_a")).toEqual({});
+
+    // A comes back into the filter
+    delete ha.entities["vacuum.a"];
+    delete ha.states["vacuum.a"];
+    keyed("vacuum.x_c", "UA");
+    ha.states["vacuum.x_c"].attributes.rooms = rooms;
+    await bem.refreshDevices();
+    expect(setOf("vacuum_x_a")).toEqual(a);
+    expect(setOf("vacuum_x_a_2")).toEqual(b);
+  });
+
+  // Fails the add of vacuum_b, each time with its own reason when distinct.
+  function failAdd(times: number, distinct = false) {
+    const add = Endpoint.prototype.add;
+    let failed = 0;
+    vi.spyOn(Endpoint.prototype, "add").mockImplementation(function (
+      this: Endpoint,
+      ...args: Parameters<Endpoint["add"]>
+    ) {
+      if (
+        (args[0] as unknown as Endpoint).id === "vacuum_b" &&
+        failed < times
+      ) {
+        failed++;
+        return Promise.reject(
+          new Error(distinct ? `add failed ${failed}` : "add failed"),
+        );
+      }
+      return add.apply(this, args);
+    } as Endpoint["add"]);
+  }
+
+  it("waits for a partial start to retry before comparing the set", async () => {
+    const ha = makeHa(["vacuum.a", "vacuum.b"]);
+    const { bem } = await startBridge(ha);
+    await settle(bem);
+    await stopBridge();
+
+    failAdd(1);
+    const restarted = await startBridge(ha);
+    expect(restarted.bem.root.parts.size).toBe(1);
+    expect(settleArmed(restarted.bem)).toBe(false);
+    await settle(restarted.bem);
+    expect(version()).toBe(1);
+
+    await expect(restarted.bem.refreshDevices()).resolves.toBe(true);
+    expect(restarted.bem.root.parts.size).toBe(2);
+    await settle(restarted.bem);
+    expect(version()).toBe(1);
+  });
+
+  it("compares a set that stays partial once the retries are spent", async () => {
+    const ha = makeHa(["vacuum.a", "vacuum.b"]);
+    const { bem } = await startBridge(ha);
+    await settle(bem);
+    await stopBridge();
+
+    failAdd(Number.POSITIVE_INFINITY, true);
+    const restarted = await startBridge(ha);
+    for (let i = 0; i < 2; i++) {
+      await expect(restarted.bem.refreshDevices()).resolves.toBe(false);
+      expect(settleArmed(restarted.bem)).toBe(false);
+    }
+    // the registry's third retry, none follows it
+    ha.refreshRetriesSpent = true;
+    await expect(restarted.bem.refreshDevices()).resolves.toBe(false);
+    expect(settleArmed(restarted.bem)).toBe(true);
+    await settle(restarted.bem);
+    expect(restarted.bem.root.parts.size).toBe(1);
+    expect(version()).toBe(2);
+  });
+
+  it("waits again for the retries HA's return grants after deferred runs", async () => {
+    const ha = makeHa(["vacuum.a", "vacuum.b"]);
+    const { bem } = await startBridge(ha);
+    await settle(bem);
+    await stopBridge();
+
+    const entities = ha.entities;
+    ha.entities = {};
+    const restarted = await startBridge(ha);
+    for (let i = 0; i < 3; i++) await restarted.bem.refreshDevices();
+    expect(restarted.bem.refreshDeferred).toBe(true);
+    ha.refreshRetriesSpent = true;
+
+    // the registry coming back is a change, it grants new retries
+    ha.entities = entities;
+    ha.refreshRetriesSpent = false;
+    failAdd(1);
+    await expect(restarted.bem.refreshDevices()).resolves.toBe(false);
+    expect(restarted.bem.root.parts.size).toBe(1);
+    expect(settleArmed(restarted.bem)).toBe(false);
+    await settle(restarted.bem);
+    expect(version()).toBe(1);
+
+    await expect(restarted.bem.refreshDevices()).resolves.toBe(true);
+    await settle(restarted.bem);
+    expect(version()).toBe(1);
+  });
+
+  const clientOf = (bem: BridgeEndpointManager) =>
+    (bem as unknown as { client: { haRunning: boolean } }).client;
+
+  it("compares a partial set once runs deferred while HA was down spent the retries", async () => {
+    const ha = makeHa(["vacuum.a"]);
+    const { bem } = await startBridge(ha);
+    await settle(bem);
+
+    // a change while HA is down, its run and two retries are deferred
+    addEntity(ha, "vacuum.b");
+    addEntity(ha, "vacuum.c");
+    clientOf(bem).haRunning = false;
+    for (let i = 0; i < 3; i++) await bem.refreshDevices();
+    expect(bem.refreshDeferred).toBe(true);
+
+    // the third retry finds HA back, none follows it
+    ha.refreshRetriesSpent = true;
+    clientOf(bem).haRunning = true;
+    failAdd(Number.POSITIVE_INFINITY);
+    await expect(bem.refreshDevices()).resolves.toBe(false);
+    expect(bem.root.parts.size).toBe(2);
+    expect(settleArmed(bem)).toBe(true);
+    await settle(bem);
+    expect(version()).toBe(2);
+    await bem.refreshDevices();
+    await settle(bem);
+    expect(version()).toBe(2);
+  });
+
+  it("compares a partial set when a deferred run spends the last retry", async () => {
+    const ha = makeHa(["vacuum.a"]);
+    const { bem } = await startBridge(ha);
+    await settle(bem);
+
+    addEntity(ha, "vacuum.b");
+    addEntity(ha, "vacuum.c");
+    failAdd(Number.POSITIVE_INFINITY);
+    await expect(bem.refreshDevices()).resolves.toBe(false);
+    expect(settleArmed(bem)).toBe(false);
+    clientOf(bem).haRunning = false;
+    for (let i = 0; i < 2; i++) await bem.refreshDevices();
+    expect(settleArmed(bem)).toBe(false);
+
+    ha.refreshRetriesSpent = true;
+    await bem.refreshDevices();
+    expect(settleArmed(bem)).toBe(true);
+    await settle(bem);
+    expect(bem.root.parts.size).toBe(2);
+    expect(version()).toBe(2);
+  });
+
+  it("waits for the retry of a run that threw after a removal", async () => {
+    const ha = makeHa(["vacuum.a", "vacuum.b"]);
+    const { bem, provider } = await startBridge(ha);
+    await settle(bem);
+
+    addEntity(ha, "vacuum.c");
+    provider.update({
+      id: BRIDGE_ID,
+      filter: {
+        include: [
+          { type: HomeAssistantMatcherType.Pattern, value: "vacuum.a" },
+          { type: HomeAssistantMatcherType.Pattern, value: "vacuum.c" },
+        ],
+        exclude: [],
+        includeMode: "any",
+      },
+      // biome-ignore lint/suspicious/noExplicitAny: partial update is enough
+    } as any);
+    // throws after vacuum_b is gone and before vacuum_c is added
+    vi.spyOn(
+      bem as unknown as { scheduleRemovalRecheck(): void },
+      "scheduleRemovalRecheck",
+    ).mockImplementationOnce(() => {
+      throw new Error("boom");
+    });
+    await expect(bem.refreshDevices()).rejects.toThrow("boom");
+    expect(bem.root.parts.size).toBe(1);
+    expect(settleArmed(bem)).toBe(false);
+
+    await expect(bem.refreshDevices()).resolves.toBe(true);
+    expect(bem.root.parts.size).toBe(2);
+    await settle(bem);
+    expect(version()).toBe(2);
+  });
+
+  it("retries a failed move off another identity's id before comparing the set", async () => {
+    const ha = makeHa([]);
+    const keyed = (id: string, key: string) => {
+      addEntity(ha, id);
+      Object.assign(ha.entities[id], { unique_id: key, platform: "test" });
+    };
+    keyed("vacuum.x_a", "UA");
+    const { bem } = await startBridge(ha, ["vacuum.x*"], undefined, {
+      stableIdentity: true,
+    });
+    await settle(bem);
+    const ids = () =>
+      [...bem.root.parts]
+        .filter((p) => (p as { entityId?: string }).entityId === "vacuum.x_a")
+        .map((p) => p.id);
+
+    // A is renamed out of the filter, a new vacuum takes its entity_id, C joins
+    delete ha.entities["vacuum.x_a"];
+    delete ha.states["vacuum.x_a"];
+    keyed("vacuum.a", "UA");
+    keyed("vacuum.x_a", "UB");
+    keyed("vacuum.x_c", "UC");
+    const old = [...bem.root.parts].find((p) => p.id === "vacuum_x_a")!;
+    vi.spyOn(old, "close").mockRejectedValueOnce(new Error("busy"));
+    const marked = vi.spyOn(ha, "markRefreshIncomplete");
+    await expect(bem.refreshDevices()).resolves.toBe(false);
+    expect(marked).toHaveBeenCalled();
+    expect(ids()).toEqual(["vacuum_x_a"]);
+    expect(settleArmed(bem)).toBe(false);
+
+    await expect(bem.refreshDevices()).resolves.toBe(true);
+    expect(ids()).toEqual(["vacuum_x_a_2"]);
+    await settle(bem);
+    expect(version()).toBe(2);
   });
 
   it("announces an isolated endpoint that stays unmounted", async () => {

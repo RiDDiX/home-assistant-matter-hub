@@ -160,6 +160,7 @@ export class SessionSupervisor {
   private sessionAddedHandler?: (session: any) => void;
   // biome-ignore lint/suspicious/noExplicitAny: matter.js internal types
   private sessionDeletedHandler?: (session: any) => void;
+  private imServerAddedHandler?: (is: InteractionServer) => void;
 
   // Warns when Alexa pairs on a non-5540 port, the fabric rolls back later (#401).
   // biome-ignore lint/suspicious/noExplicitAny: matter.js internal types
@@ -184,7 +185,8 @@ export class SessionSupervisor {
     private readonly defaultMaxAgeHours: number,
   ) {}
 
-  // after server.start(); rewiring is idempotent
+  // before server.start(), so nothing the node takes in goes unseen;
+  // rewiring is idempotent
   start(): void {
     this.stopped = false;
     this.wireSessionDiagnostics();
@@ -203,6 +205,27 @@ export class SessionSupervisor {
     this.unwirePairingTrace();
     this.holdPairingTrace(false);
     this.wedgeLastRotatedAt.clear();
+  }
+
+  // matter.js rethrows an observer error into the emitter, so a supervisor
+  // handler must never throw into a session add or remove
+  private guarded<A extends unknown[]>(
+    what: string,
+    fn: (...args: A) => void,
+  ): (...args: A) => void {
+    return (...args) => {
+      try {
+        fn(...args);
+      } catch (e) {
+        this.log.warn(`${what} failed:`, e);
+      }
+    };
+  }
+
+  // one bridge data read per event, the getter builds the whole bridge state
+  private bridgeIds(): { bridgeId: string; bridgeName: string } {
+    const { id, name } = this.bridgeInfo();
+    return { bridgeId: id, bridgeName: name };
   }
 
   // bridge config changed while running
@@ -386,8 +409,7 @@ export class SessionSupervisor {
           "subscription_changed",
           `Session ${session.id}: ${session.subscriptions.size} subs (total ${totalSubs})`,
           {
-            bridgeId: this.bridgeInfo().id,
-            bridgeName: this.bridgeInfo().name,
+            ...this.bridgeIds(),
             details: {
               sessionId: session.id,
               sessionSubs: session.subscriptions.size,
@@ -430,7 +452,7 @@ export class SessionSupervisor {
           queueMicrotask(() => {
             // No matter.js observer around us here, a throw would be uncaught
             try {
-              if (this.sessionDiagHandler === handler) reportTotals(session);
+              if (this.sessionDiagHandler === wired) reportTotals(session);
             } catch (e) {
               this.log.warn("Deferred subscription report failed:", e);
             }
@@ -460,10 +482,11 @@ export class SessionSupervisor {
           this.staleSessionTimers.delete(session.id);
         }
       };
-      this.sessionDiagHandler = handler;
+      const wired = this.guarded("Subscription change handling", handler);
+      this.sessionDiagHandler = wired;
       sessionManager.subscriptionsChanged.on(this.sessionDiagHandler);
 
-      this.sessionAddedHandler = (newSession: {
+      const onAdded = (newSession: {
         id: number;
         peerNodeId: unknown;
         fabric?: { fabricIndex: unknown };
@@ -480,8 +503,7 @@ export class SessionSupervisor {
           "session_opened",
           `Session ${newSession.id} opened (peer ${newSession.peerNodeId})`,
           {
-            bridgeId: this.bridgeInfo().id,
-            bridgeName: this.bridgeInfo().name,
+            ...this.bridgeIds(),
             details: { sessionId: newSession.id },
           },
         );
@@ -523,7 +545,8 @@ export class SessionSupervisor {
         // moves those subscriptions to a newer session with the same CATs or
         // ends them itself, which hands the emptied session to the stale timer.
       };
-      this.sessionDeletedHandler = (session: {
+      this.sessionAddedHandler = this.guarded("Session open handling", onAdded);
+      const onDeleted = (session: {
         id: number;
         peerNodeId: unknown;
         fabric?: { fabricIndex?: unknown };
@@ -551,8 +574,7 @@ export class SessionSupervisor {
           "session_closed",
           `Session ${session.id} closed (peer ${session.peerNodeId})`,
           {
-            bridgeId: this.bridgeInfo().id,
-            bridgeName: this.bridgeInfo().name,
+            ...this.bridgeIds(),
             details: {
               sessionId: session.id,
               remainingSessions: sessions.length,
@@ -560,6 +582,10 @@ export class SessionSupervisor {
           },
         );
       };
+      this.sessionDeletedHandler = this.guarded(
+        "Session close handling",
+        onDeleted,
+      );
       sessionManager.sessions.added.on(this.sessionAddedHandler);
       sessionManager.sessions.deleted.on(this.sessionDeletedHandler);
       this.wireImRequestTracking();
@@ -573,36 +599,51 @@ export class SessionSupervisor {
   // tell a live-but-consuming controller from one that only keeps acking.
   private wireImRequestTracking() {
     try {
-      const is = this.server.env.get(InteractionServer);
-      const marked = is as unknown as Record<symbol, unknown>;
-      if (marked[imWrapMarker]) {
-        return;
-      }
-      const original = is.onNewExchange.bind(is);
-      is.onNewExchange = (exchange, message) => {
-        // bookkeeping must never swallow the request
-        try {
-          const session = exchange.session;
-          if (session) {
-            const now = Date.now();
-            this.lastImRequestAt.set(session, now);
-            const type = message?.payloadHeader?.messageType;
-            if (type === MessageType.SubscribeRequest) {
-              this.pushWedgeRing(this.subscribeTimesMs, session, now);
-              this.armSubscribeWatchdog(session);
-            } else if (type != null && commandMessageTypes.includes(type)) {
-              this.lastCommandImAt.set(session, now);
-            }
-          }
-        } catch (e) {
-          this.log.debug(`IM request tracking failed: ${e}`);
-        }
-        return original(exchange, message);
-      };
-      marked[imWrapMarker] = true;
+      this.wrapImRequests(this.server.env.get(InteractionServer));
     } catch {
       // InteractionServer not yet available
     }
+    // the node installs it during server.start(), wrap it before any exchange
+    try {
+      this.imServerAddedHandler = this.guarded(
+        "IM request tracking",
+        (is: InteractionServer) => this.wrapImRequests(is),
+      );
+      this.server.env
+        .eventsFor(InteractionServer)
+        .added.on(this.imServerAddedHandler);
+    } catch {
+      // environment not available
+    }
+  }
+
+  private wrapImRequests(is: InteractionServer) {
+    const marked = is as unknown as Record<symbol, unknown>;
+    if (marked[imWrapMarker]) {
+      return;
+    }
+    const original = is.onNewExchange.bind(is);
+    is.onNewExchange = (exchange, message) => {
+      // bookkeeping must never swallow the request
+      try {
+        const session = exchange.session;
+        if (session) {
+          const now = Date.now();
+          this.lastImRequestAt.set(session, now);
+          const type = message?.payloadHeader?.messageType;
+          if (type === MessageType.SubscribeRequest) {
+            this.pushWedgeRing(this.subscribeTimesMs, session, now);
+            this.armSubscribeWatchdog(session);
+          } else if (type != null && commandMessageTypes.includes(type)) {
+            this.lastCommandImAt.set(session, now);
+          }
+        }
+      } catch (e) {
+        this.log.debug(`IM request tracking failed: ${e}`);
+      }
+      return original(exchange, message);
+    };
+    marked[imWrapMarker] = true;
   }
 
   // Keep only the newest WEDGE_RING_SIZE timestamps per session.
@@ -645,10 +686,12 @@ export class SessionSupervisor {
       return;
     }
     this.wedgeHookedSessions.add(key);
-    session.subscriptions?.added?.on?.((sub) => {
-      if (sub) this.subscriptionStartedAt.set(sub as object, Date.now());
-    });
-    deleted.on((sub) => {
+    session.subscriptions?.added?.on?.(
+      this.guarded("Subscription start tracking", (sub) => {
+        if (sub) this.subscriptionStartedAt.set(sub as object, Date.now());
+      }),
+    );
+    const onDeleted = (sub: unknown) => {
       if ((sub as { isTerminated?: boolean })?.isTerminated !== true) {
         return;
       }
@@ -686,7 +729,8 @@ export class SessionSupervisor {
       this.log.info(
         `Subscription ${subscriptionId != null ? hex.fixed(subscriptionId, 8) : "?"} on session ${session.id} (peer ${session.peerNodeId}, fabric ${session.fabric?.fabricIndex}) ended after ${lived}`,
       );
-    });
+    };
+    deleted.on(this.guarded("Subscription end tracking", onDeleted));
   }
 
   // A subscription that dies before its first report never joins the session,
@@ -878,9 +922,19 @@ export class SessionSupervisor {
     } catch {
       // Already disposed
     }
+    try {
+      if (this.imServerAddedHandler) {
+        this.server.env
+          .eventsFor(InteractionServer)
+          .added.off(this.imServerAddedHandler);
+      }
+    } catch {
+      // Already disposed
+    }
     this.sessionDiagHandler = undefined;
     this.sessionAddedHandler = undefined;
     this.sessionDeletedHandler = undefined;
+    this.imServerAddedHandler = undefined;
     if (this.deadSessionTimer) {
       clearTimeout(this.deadSessionTimer);
       this.deadSessionTimer = null;
@@ -903,7 +957,7 @@ export class SessionSupervisor {
     this.unwireFabricWarnings();
     try {
       const fabrics = this.server.env.get(FabricManager);
-      this.fabricAddedHandler = (fabric: { rootVendorId: number }) => {
+      const onAdded = (fabric: { rootVendorId: number }) => {
         const port = this.dataProvider.port;
         if (alexaPairingPortProblem(fabric.rootVendorId, port)) {
           this.log.warn(
@@ -911,6 +965,7 @@ export class SessionSupervisor {
           );
         }
       };
+      this.fabricAddedHandler = this.guarded("Fabric added handling", onAdded);
       fabrics.events.added.on(this.fabricAddedHandler);
     } catch {
       // FabricManager not yet available

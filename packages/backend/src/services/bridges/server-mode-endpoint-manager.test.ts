@@ -20,7 +20,7 @@ import type { ServerModeServerNode } from "../../matter/endpoints/server-mode-se
 import { ServerModeVacuumEndpoint } from "../../matter/endpoints/server-mode-vacuum-endpoint.js";
 import { subscribeEntities } from "../home-assistant/api/subscribe-entities.js";
 import type { HomeAssistantClient } from "../home-assistant/home-assistant-client.js";
-import type { EntityIdentityStorage } from "../storage/entity-identity-storage.js";
+import { EntityIdentityStorage } from "../storage/entity-identity-storage.js";
 import type { EntityMappingStorage } from "../storage/entity-mapping-storage.js";
 import type { BridgeDataProvider } from "./bridge-data-provider.js";
 import type { BridgeRegistry } from "./bridge-registry.js";
@@ -82,7 +82,7 @@ interface Harness {
   mappingStorage: { getMapping: ReturnType<typeof vi.fn> };
   identityStorage: Pick<
     EntityIdentityStorage,
-    "setIdentity" | "getBridgeIdentities"
+    "setIdentity" | "getBridgeIdentities" | "heldByOtherIdentity"
   >;
   // biome-ignore lint/suspicious/noExplicitAny: harness data provider stub
   dataProvider: any;
@@ -156,6 +156,7 @@ function makeHarness(
   const identityStorage = {
     getIdentity: (b: string, k: string) => identityStore.get(b)?.get(k),
     getBridgeIdentities: (b: string) => identityStore.get(b) ?? new Map(),
+    heldByOtherIdentity: EntityIdentityStorage.prototype.heldByOtherIdentity,
     // biome-ignore lint/suspicious/noExplicitAny: identity record shape
     setIdentity: (b: string, k: string, r: any) => {
       let m = identityStore.get(b);

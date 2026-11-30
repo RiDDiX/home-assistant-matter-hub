@@ -241,6 +241,12 @@ export class HomeAssistantRegistry extends Service {
     this.refreshRetries = 0;
   }
 
+  // From the last retry on, an incomplete refresh gets no further retry until
+  // a registry change, a restart or grantRefreshRetries.
+  get refreshRetriesSpent(): boolean {
+    return this.refreshRetries >= INCOMPLETE_REFRESH_RETRIES;
+  }
+
   disableAutoRefresh() {
     if (this.autoRefresh != null) {
       clearInterval(this.autoRefresh);

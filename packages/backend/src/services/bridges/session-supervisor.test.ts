@@ -1,6 +1,24 @@
-import type { Environment, Logger } from "@matter/general";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  type BridgeData,
+  BridgeStatus,
+} from "@home-assistant-matter-hub/common";
+import {
+  Environment,
+  type Logger,
+  Observable,
+  VariableService,
+} from "@matter/general";
+import { InteractionServer } from "@matter/main/node";
+import { MessageType } from "@matter/main/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BridgeDataProvider } from "./bridge-data-provider.js";
+import { AggregatorEndpoint } from "../../matter/endpoints/aggregator-endpoint.js";
+import { BridgeServerNode } from "../../matter/endpoints/bridge-server-node.js";
+import { diagnosticEventBus } from "../diagnostics/diagnostic-event-bus.js";
+import { Bridge } from "./bridge.js";
+import { BridgeDataProvider } from "./bridge-data-provider.js";
 import { DEFAULT_SESSION_MAX_AGE_HOURS } from "./session-rotation.js";
 import { SessionSupervisor } from "./session-supervisor.js";
 
@@ -201,4 +219,170 @@ describe("SessionSupervisor force close fallback", () => {
       r.sessionStartedAt.set(s.id, Date.now() - 120_000);
       r.rotateAgedSessions();
     }));
+});
+
+describe("SessionSupervisor handlers", () => {
+  // matter.js observers rethrow, a throwing handler breaks the session add
+  it("a failing handler never throws into the emitter, later events still run", () => {
+    const sessions = Object.assign([] as object[], {
+      added: Observable<[never]>(),
+      deleted: Observable<[never]>(),
+    });
+    const sessionManager = {
+      sessions,
+      subscriptionsChanged: Observable<[never]>(),
+    };
+    const env = {
+      has: () => false,
+      get: (type: { name?: string }) =>
+        type?.name === "InteractionServer"
+          ? { onNewExchange() {} }
+          : sessionManager,
+    } as unknown as Environment;
+    let fail = true;
+    const bridgeInfo = vi.fn(() => {
+      if (fail) throw new Error("boom");
+      return { id: "b", name: "b" };
+    });
+    const warn = vi.fn();
+    const sup = new SessionSupervisor(
+      { debug() {}, info() {}, warn, error() {} } as unknown as Logger,
+      { env },
+      { id: "b", featureFlags: {} } as unknown as BridgeDataProvider,
+      bridgeInfo,
+      0,
+    );
+    (
+      sup as unknown as { wireSessionDiagnostics(): void }
+    ).wireSessionDiagnostics();
+    const session = (id: number) =>
+      ({
+        id,
+        peerNodeId: 1n,
+        fabric: { fabricIndex: 1 },
+        isClosing: false,
+        subscriptions: Object.assign(new Set([{ subscriptionId: 1 }]), {
+          added: Observable(),
+          deleted: Observable(),
+        }),
+      }) as never;
+    const opened = vi.spyOn(diagnosticEventBus, "emit");
+    try {
+      const s1 = session(1);
+      sessions.push(s1);
+      expect(() => sessions.added.emit(s1)).not.toThrow();
+      expect(() => sessionManager.subscriptionsChanged.emit(s1)).not.toThrow();
+      sessions.splice(0);
+      expect(() => sessions.deleted.emit(s1)).not.toThrow();
+      const failed = warn.mock.calls.filter(([m]) => /failed:$/.test(m));
+      expect(failed).toHaveLength(3);
+
+      fail = false;
+      bridgeInfo.mockClear();
+      const s2 = session(2);
+      sessions.push(s2);
+      sessions.added.emit(s2);
+      expect(bridgeInfo).toHaveBeenCalledTimes(1);
+      expect(opened).toHaveBeenCalledWith(
+        "session_opened",
+        expect.any(String),
+        expect.objectContaining({ bridgeId: "b" }),
+      );
+      sessionManager.subscriptionsChanged.emit(s2);
+      expect(bridgeInfo).toHaveBeenCalledTimes(2);
+    } finally {
+      opened.mockRestore();
+      sup.stop();
+    }
+  });
+});
+
+describe("SessionSupervisor across the bridge start", () => {
+  let dir: string | undefined;
+  let bridge: Bridge | undefined;
+  let node: BridgeServerNode | undefined;
+
+  afterEach(async () => {
+    await bridge?.stop().catch(() => {});
+    await node?.close().catch(() => {});
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    bridge = node = dir = undefined;
+  });
+
+  // the node takes traffic before server.start() resolves (#487)
+  it("watches a Subscribe that arrives while the node goes online", async () => {
+    dir = mkdtempSync(join(tmpdir(), "hamh-sup-start-"));
+    const env = new Environment("test", Environment.default);
+    env.get(VariableService).set("storage.path", dir);
+    const dataProvider = new BridgeDataProvider({
+      id: "sup-start",
+      name: "s",
+      port: 0,
+      filter: { include: [], exclude: [], includeMode: "any" },
+      basicInformation: {
+        vendorId: 0xfff1,
+        vendorName: "t",
+        productId: 0x8000,
+        productName: "t",
+        productLabel: "t",
+        hardwareVersion: 1,
+        softwareVersion: 1,
+      },
+    } as unknown as BridgeData);
+    const aggregator = new AggregatorEndpoint("aggregator");
+    // biome-ignore lint/suspicious/noExplicitAny: env valid at runtime
+    node = new BridgeServerNode(env as any, dataProvider, aggregator);
+    await node.construction.ready;
+    const log = { debug() {}, debugCtx() {}, info() {}, warn() {}, error() {} };
+    const sessions = new SessionSupervisor(
+      log as unknown as Logger,
+      node,
+      dataProvider,
+      () => ({ id: "sup-start", name: "s" }),
+      0,
+    );
+    const start = node.start.bind(node);
+    const server = node;
+    vi.spyOn(node, "start").mockImplementation(async () => {
+      await start();
+      // a fake exchange, the real handler behind the wrapper rejects it
+      await Promise.resolve(
+        server.env.get(InteractionServer).onNewExchange(
+          { session: { id: 4711 } } as never,
+          {
+            payloadHeader: { messageType: MessageType.SubscribeRequest },
+          } as never,
+        ),
+      ).catch(() => {});
+    });
+    const noop = async () => {};
+    const b = Object.create(Bridge.prototype);
+    Object.assign(b, {
+      log,
+      dataProvider,
+      server: node,
+      status: { code: BridgeStatus.Stopped },
+      lastSyncedStates: new Map(),
+      autoForceSyncTimer: null,
+      sessions,
+      endpointManager: {
+        root: aggregator,
+        devices: [],
+        refreshDevices: noop,
+        startObserving: noop,
+        stopObserving() {},
+        startPlugins: noop,
+        stopPlugins: noop,
+      },
+    });
+    bridge = b as Bridge;
+
+    await bridge.start();
+
+    expect(bridge.data.status).toBe(BridgeStatus.Running);
+    const timers = (
+      sessions as unknown as { staleSessionTimers: Map<number, unknown> }
+    ).staleSessionTimers;
+    expect(timers.has(4711)).toBe(true);
+  });
 });
