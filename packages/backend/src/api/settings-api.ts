@@ -202,12 +202,19 @@ export function settingsApi(
         added.value.compressedFabricId,
         added.value.nodeId,
       );
-      await changeIgnoreList(res, (current) => [
-        ...current.filter(
-          (c) => ignoredControllerKey(c.compressedFabricId, c.nodeId) !== key,
-        ),
-        added.value,
-      ]);
+      await changeIgnoreList(res, (current) => {
+        const label =
+          added.value.label ??
+          current.find(
+            (c) => ignoredControllerKey(c.compressedFabricId, c.nodeId) === key,
+          )?.label;
+        return [
+          ...current.filter(
+            (c) => ignoredControllerKey(c.compressedFabricId, c.nodeId) !== key,
+          ),
+          label ? { ...added.value, label } : added.value,
+        ];
+      });
     },
   );
 

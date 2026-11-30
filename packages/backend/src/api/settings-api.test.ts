@@ -174,4 +174,33 @@ describe("settings API ignored controllers (#565)", () => {
       expect(saved()).toHaveLength(1);
     });
   });
+
+  it("keeps the stored label when the same controller is posted without one", async () => {
+    await withRouter(async (url, saved) => {
+      await send(url, "POST", {
+        compressedFabricId: FABRIC,
+        nodeId: "2",
+        label: "Kitchen",
+      });
+      const again = await send(url, "POST", {
+        compressedFabricId: FABRIC,
+        nodeId: "2",
+      });
+      const kept = [
+        { compressedFabricId: FABRIC, nodeId: "2", label: "Kitchen" },
+      ];
+      expect(await again.json()).toEqual(kept);
+      expect(saved()).toEqual(kept);
+
+      await send(url, "POST", {
+        compressedFabricId: FABRIC,
+        nodeId: "2",
+        label: "Hall",
+      });
+      expect(saved()).toEqual([
+        { compressedFabricId: FABRIC, nodeId: "2", label: "Hall" },
+      ]);
+      expect(ignoredControllers.list).toEqual(saved());
+    });
+  });
 });

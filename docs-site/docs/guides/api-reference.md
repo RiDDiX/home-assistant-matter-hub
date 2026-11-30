@@ -76,7 +76,7 @@ Returns the controllers every bridge turns away ([#565](https://github.com/RiDDi
 
 ### POST /api/settings/ignored-controllers
 
-Adds one controller, body `{ compressedFabricId, nodeId, label? }`, and returns the new list. `compressedFabricId` is hex with or without `0x`, `nodeId` is decimal or `0x` hex. Adding a listed controller again only updates its label. At most 64 entries, `label` up to 64 characters. Every bridge closes the controller's sessions at once, except on a bridge that is being paired into the controller's fabric: there the fabric's ignored controllers are let through during pairing and for 10 minutes after, so the commissioner can read the devices. This is a bridge-side workaround, the controller keeps retrying and may show devices as offline.
+Adds one controller, body `{ compressedFabricId, nodeId, label? }`, and returns the new list. `compressedFabricId` is hex with or without `0x`, `nodeId` is decimal or `0x` hex. Adding a listed controller again sets the new label, or keeps the stored one when `label` is missing or empty. At most 64 entries, `label` up to 64 characters. Every bridge closes the controller's sessions at once, except on a bridge that is being paired into the controller's fabric: there the fabric's ignored controllers are let through during pairing and for 10 minutes after, so the commissioner can read the devices. This is a bridge-side workaround, the controller keeps retrying and may show devices as offline.
 
 ### DELETE /api/settings/ignored-controllers/:compressedFabricId/:nodeId
 

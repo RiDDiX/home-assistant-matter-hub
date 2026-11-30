@@ -129,6 +129,7 @@ export function FabricHealthCard({
                               <Button
                                 size="small"
                                 disabled={busy}
+                                aria-label={`${t("health.stopIgnoring")} ${c.label ?? c.nodeId}`}
                                 onClick={() => onUnignore(c)}
                               >
                                 {t("health.stopIgnoring")}

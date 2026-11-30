@@ -107,6 +107,23 @@ describe("AppSettingsStorage ignored controllers (#565)", () => {
     );
   });
 
+  it("drops stored entries over the limit with one warning", async () => {
+    const warn = vi.spyOn(Logger.prototype, "warn");
+    const storage = new AppSettingsStorage(
+      storageWith({
+        ignoredControllers: Array.from({ length: 65 }, (_, i) => ({
+          ...OLD_ECHO,
+          nodeId: String(i + 1),
+        })),
+      }),
+    );
+    await storage.construction;
+
+    expect(storage.ignoredControllers).toHaveLength(64);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).not.toContain("Old Echo");
+  });
+
   it("keeps the old list when the write fails", async () => {
     const storage = new AppSettingsStorage(
       storageWith({ ignoredControllers: [OLD_ECHO] }),

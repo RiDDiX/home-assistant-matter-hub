@@ -137,6 +137,7 @@ function constantTimeStringEquals(a: string, b: string): boolean {
 function loadIgnoredControllers(stored: unknown): IgnoredController[] {
   const value: IgnoredController[] = [];
   const seen = new Set<string>();
+  let overLimit = 0;
   for (const entry of Array.isArray(stored) ? stored : [stored]) {
     const parsed = parseIgnoredController(entry);
     if ("error" in parsed) {
@@ -147,9 +148,18 @@ function loadIgnoredControllers(stored: unknown): IgnoredController[] {
       parsed.value.compressedFabricId,
       parsed.value.nodeId,
     );
-    if (seen.has(key) || value.length >= IGNORED_CONTROLLERS_MAX) continue;
+    if (seen.has(key)) continue;
     seen.add(key);
+    if (value.length >= IGNORED_CONTROLLERS_MAX) {
+      overLimit++;
+      continue;
+    }
     value.push(parsed.value);
+  }
+  if (overLimit > 0) {
+    logger.warn(
+      `Dropped ${overLimit} stored ignored controllers over the limit of ${IGNORED_CONTROLLERS_MAX}`,
+    );
   }
   return value;
 }

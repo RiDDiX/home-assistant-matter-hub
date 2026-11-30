@@ -348,7 +348,7 @@
     "ignoreController": "Diesen Controller ignorieren",
     "stopIgnoring": "Nicht mehr ignorieren",
     "ignoreControllerTitle": "Diesen Controller ignorieren?",
-    "ignoreControllerMessage": "Jede Bridge schließt die Sessions von Controller {{nodeId}} ({{address}}), er kann also weder abonnieren noch Befehle senden. Die anderen Controller desselben Fabrics arbeiten weiter. Paart er gerade eine Bridge, bekommt er nach dem Pairing noch 10 Minuten, um die Geräte einzulesen. Manche Geräte können als nicht erreichbar erscheinen, bis das Ökosystem seine Befehle über einen anderen Controller schickt.",
+    "ignoreControllerMessage": "Jede Bridge schließt die Sessions von Controller {{nodeId}} ({{address}}), er kann also weder abonnieren noch Befehle senden. Die anderen Controller desselben Fabrics arbeiten weiter. Paart er gerade eine Bridge, bekommt er nach dem Pairing noch 10 Minuten, um die Geräte einzulesen. Manche Geräte können als nicht erreichbar erscheinen, bis das Ökosystem seine Befehle über einen anderen Controller schickt. Das ist experimentell: Ein Controller, der gepaart ist, aber nicht bedient wird, liegt außerhalb des normalen Matter-Verhaltens. Die eigentliche Lösung liegt beim Hersteller des Controllers, melde das Problem deshalb auch dort.",
     "ignoredControllers": "Ignorierte Controller",
     "ignoreSaved": "Ignorierte Controller aktualisiert",
     "ignoreSaveFailed": "Ignorierte Controller konnten nicht gespeichert werden",

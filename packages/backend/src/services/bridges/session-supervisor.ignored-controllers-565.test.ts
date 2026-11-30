@@ -455,6 +455,23 @@ describe("ignored controllers (#565)", () => {
 
     expect(oldEcho.initiateForceClose).not.toHaveBeenCalled();
   });
+
+  it("still turns a controller away after stop, without a health row", async () => {
+    const m = makeSupervisor([]);
+    await m.open(fakeSession(1, OLD_ECHO));
+    expect(m.sup.getSessionInfo().ignoredPeers).toHaveLength(1);
+
+    m.sup.stop();
+    // the wrapped onNewExchange outlives stop()
+    const stray = fakeSession(2, OLD_ECHO);
+    const ex = m.exchange(stray);
+    await m.imRequest(ex, MessageType.InvokeRequest);
+
+    expect(ex.close).toHaveBeenCalled();
+    expect(m.imOriginal).not.toHaveBeenCalled();
+    expect(stray.initiateForceClose).toHaveBeenCalledTimes(1);
+    expect(m.sup.getSessionInfo().ignoredPeers).toEqual([]);
+  });
 });
 
 describe("ignored controllers while a bridge is paired (#565)", () => {
@@ -582,5 +599,21 @@ describe("ignored controllers while a bridge is paired (#565)", () => {
     // the grace still ends 10 minutes after the commit
     await vi.advanceTimersByTimeAsync(7 * 60_000);
     expect(reconnect.initiateForceClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes nothing when a grace ends after stop", async () => {
+    vi.useFakeTimers();
+    const m = makeSupervisor([]);
+    m.armFailsafe(fakeFailsafe(ALEXA));
+    await m.commission();
+    const close = vi.spyOn(
+      m.sup as unknown as { closeIgnoredSessions(): void },
+      "closeIgnoredSessions",
+    );
+
+    m.sup.stop();
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+
+    expect(close).not.toHaveBeenCalled();
   });
 });

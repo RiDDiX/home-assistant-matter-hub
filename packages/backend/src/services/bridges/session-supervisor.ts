@@ -918,12 +918,15 @@ export class SessionSupervisor {
       lastNoticeAt: known?.lastNoticeAt,
       closedSinceNotice: known?.closedSinceNotice ?? 0,
     };
-    // re-insert so the oldest controller is the first to drop out
-    this.ignoredPeers.delete(key);
-    this.ignoredPeers.set(key, peer);
-    if (this.ignoredPeers.size > IGNORED_PEERS_MAX) {
-      const oldest = this.ignoredPeers.keys().next().value;
-      if (oldest !== undefined) this.ignoredPeers.delete(oldest);
+    // re-insert so the oldest controller is the first to drop out; the
+    // wrapped onNewExchange outlives stop(), which already cleared the rows
+    if (!this.stopped) {
+      this.ignoredPeers.delete(key);
+      this.ignoredPeers.set(key, peer);
+      if (this.ignoredPeers.size > IGNORED_PEERS_MAX) {
+        const oldest = this.ignoredPeers.keys().next().value;
+        if (oldest !== undefined) this.ignoredPeers.delete(oldest);
+      }
     }
     if (
       peer.lastNoticeAt === undefined ||

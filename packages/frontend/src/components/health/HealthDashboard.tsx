@@ -32,7 +32,7 @@ import Select from "@mui/material/Select";
 import TextField from "@mui/material/TextField";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   addIgnoredController,
@@ -212,14 +212,21 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
     null,
   );
   const [ignoreName, setIgnoreName] = useState("");
+  // a poll that started before a change must not revert its result
+  const ignoreRequest = useRef(0);
 
   const loadIgnoreList = useCallback(() => {
+    const request = ++ignoreRequest.current;
     fetchIgnoredControllers()
       .then((list) => {
+        if (request !== ignoreRequest.current) return;
         setIgnoreList(list);
         setIgnoreListFailed(false);
       })
-      .catch(() => setIgnoreListFailed(true));
+      .catch(() => {
+        if (request !== ignoreRequest.current) return;
+        setIgnoreListFailed(true);
+      });
   }, []);
 
   useEffect(() => {
@@ -233,7 +240,10 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
   ) => {
     setIgnoreSaving(true);
     try {
-      setIgnoreList(await change());
+      const list = await change();
+      ignoreRequest.current++;
+      setIgnoreList(list);
+      setIgnoreListFailed(false);
       notifications.show({
         message: t("health.ignoreSaved"),
         severity: "success",
@@ -547,6 +557,7 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
               <Button
                 size="small"
                 disabled={ignoreSaving || ignoreListFailed}
+                aria-label={`${t("health.stopIgnoring")} ${c.label ?? c.nodeId}`}
                 onClick={() => unignore(c.compressedFabricId, c.nodeId)}
               >
                 {t("health.stopIgnoring")}
