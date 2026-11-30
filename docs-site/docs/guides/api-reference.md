@@ -70,6 +70,20 @@ Returns the auto-recovery settings: `autoRecoveryEnabled` (boolean) and `recover
 
 Updates the auto-recovery settings. Body accepts `autoRecoveryEnabled` and `recoveryIntervalMs` (10000-3600000 ms). Applied live and persisted across restarts.
 
+### GET /api/settings/ignored-controllers
+
+Returns the controllers every bridge turns away ([#565](https://github.com/RiDDiX/home-assistant-matter-hub/issues/565)), a list of `{ compressedFabricId, nodeId, label? }`. `compressedFabricId` is the fabric as matter.js logs it in `fabric: <16 hex digits> (#index)`, the same on every bridge of that fabric. `nodeId` is the controller's node id as a decimal string, as in `peer=` of the HAMH log; a JSON number would round a 64-bit id.
+
+### POST /api/settings/ignored-controllers
+
+Adds one controller, body `{ compressedFabricId, nodeId, label? }`, and returns the new list. `compressedFabricId` is hex with or without `0x`, `nodeId` is decimal or `0x` hex. Adding a listed controller again only updates its label. At most 64 entries, `label` up to 64 characters. Every bridge closes the controller's sessions at once, except on a bridge that is being paired into the controller's fabric: there the fabric's ignored controllers are let through during pairing and for 10 minutes after, so the commissioner can read the devices. This is a bridge-side workaround, the controller keeps retrying and may show devices as offline.
+
+### DELETE /api/settings/ignored-controllers/:compressedFabricId/:nodeId
+
+Removes one controller and returns the new list.
+
+POST and DELETE work on the stored list and run one after the other, so two clients don't overwrite each other. The list is persisted across restarts.
+
 ---
 
 ## Matter / Bridge API

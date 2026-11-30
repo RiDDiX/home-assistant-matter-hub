@@ -17,6 +17,8 @@ Select the temperature entity in the bridge filter. Automatic humidity and press
 
 To use a particular source or a source on another Home Assistant device, edit the temperature entity's mapping. Select **Humidity Sensor**, **Pressure Sensor**, or **Battery Sensor** and save. Humidity and pressure sources normally use the corresponding Home Assistant device class. Manual links also accept template sensors with no device class that report humidity in percent or pressure in a recognized unit.
 
+With several battery sensors on one device, the first one that has a value is mapped and kept, even while it is unavailable, until it is removed or disabled. Set the **Battery Sensor** in the entity mapping to choose another.
+
 If the source also matches the bridge filter, it has one endpoint. With **Auto Composed Devices** enabled on a bridge, the readings appear as child endpoints of the composed device. You can exclude a mapped companion from standalone exposure and still use its reading in the composition. Server mode exposes separate endpoints and applies its ten-device limit.
 
 ## Existing bridges

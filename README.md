@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.0 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1014 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1018 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -645,6 +645,20 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1018:**
+- **Ignore single controllers**, contributed by [@skornehl](https://github.com/skornehl) ([#567](https://github.com/RiDDiX/home-assistant-matter-hub/pull/567), [#565](https://github.com/RiDDiX/home-assistant-matter-hub/issues/565)): the Health Dashboard lists the controllers of each fabric with an ignore action. The bridges stop serving an ignored controller and close its sessions silently. You can give it a name, and you get a warning before you ignore the last working controller of a fabric. While a bridge is being paired into a fabric and for 10 minutes after, the ignored controllers of that fabric are let through, so the commissioner can read the devices. The list is also available through `GET`, `POST` and `DELETE` on `/api/settings/ignored-controllers`. The anonymized diagnostic export masks the fabric id and the peer address. This is a workaround for old Echos ([#543](https://github.com/RiDDiX/home-assistant-matter-hub/issues/543)), it does not stop Alexa from re-adding devices. See [Alexa](https://riddix.github.io/home-assistant-matter-hub/guides/connectivity-issues#alexa).
+- **Endpoint number kept after a removal** ([#543](https://github.com/RiDDiX/home-assistant-matter-hub/issues/543)): with Stable Device Identity on, an entity that was gone from Home Assistant for longer than the 5 minute removal grace comes back on its old endpoint number. Before, it got a new number and controllers such as Alexa saw a new device. A vacuum's room switches keep their numbers too. Server mode does the same. Without the flag nothing changes.
+- **No double bump on start** ([#543](https://github.com/RiDDiX/home-assistant-matter-hub/issues/543)): a slow or incomplete start no longer bumps the ConfigurationVersion twice.
+
+**v2.2.0-alpha.1017:**
+- **All-rooms clean shows a room** ([#562](https://github.com/RiDDiX/home-assistant-matter-hub/issues/562)): without a current room sensor, an all-rooms clean started from a controller marks the first room as the one being cleaned, the same as a clean of selected rooms. The room shown may not be where the robot is. With a current room sensor mapped you see the real room. See [Robot Vacuum](https://riddix.github.io/home-assistant-matter-hub/devices/robot-vacuum).
+
+**v2.2.0-alpha.1016:**
+- **Alexa port hint in the bridge wizard** ([#559](https://github.com/RiDDiX/home-assistant-matter-hub/issues/559)): the hint only shows when Alexa, Multi-Controller or no controller is selected. The port field can be emptied while typing and refuses a port outside 1 to 65535.
+
+**v2.2.0-alpha.1015:**
+- **Two battery sensors on one device** ([#564](https://github.com/RiDDiX/home-assistant-matter-hub/issues/564)): the auto-mapped battery no longer swaps between them on every refresh, which rebuilt the endpoint. The first one that has a value is kept, even while it is unavailable, until it is removed or disabled. Set the **Battery Sensor** in the entity mapping to choose another.
 
 **v2.2.0-alpha.1014:**
 - **Apple Home Adaptive Temperature (iOS 26+)**, contributed by [@gongloo](https://github.com/gongloo) ([#561](https://github.com/RiDDiX/home-assistant-matter-hub/pull/561)): new opt-in bridge flag `appleAdaptiveTemperature`. It implies Server Mode, and the bridge identifies itself to controllers as an Aqara Thermostat Hub W200. Meant for a bridge paired with Apple Home only. Changing the option needs an app restart and a new pairing. It is unofficial and may stop working with an iOS update. See [Apple Adaptive Temperature](https://riddix.github.io/home-assistant-matter-hub/devices/climate#apple-adaptive-temperature-ios-26-opt-in).
