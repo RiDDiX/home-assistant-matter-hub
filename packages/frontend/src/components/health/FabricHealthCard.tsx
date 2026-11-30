@@ -28,6 +28,7 @@ export function FabricHealthCard({
   ignoreList,
   onIgnore,
   onUnignore,
+  busy = false,
 }: {
   fabrics: FabricInput[];
   sessions: ControllerSessionInput[];
@@ -36,6 +37,8 @@ export function FabricHealthCard({
   ignoreList?: IgnoredController[];
   onIgnore?: (controller: FabricController) => void;
   onUnignore?: (controller: FabricController) => void;
+  // a change of the ignore list is being saved
+  busy?: boolean;
 }) {
   const { t } = useTranslation();
   const rows = summarizeFabricHealth(fabrics, sessions);
@@ -127,6 +130,7 @@ export function FabricHealthCard({
                             {onUnignore && (
                               <Button
                                 size="small"
+                                disabled={busy}
                                 onClick={() => onUnignore(c)}
                               >
                                 {t("health.stopIgnoring")}
@@ -134,11 +138,12 @@ export function FabricHealthCard({
                             )}
                           </>
                         ) : (
-                          c.fabricId &&
+                          c.compressedFabricId &&
                           onIgnore && (
                             <Tooltip title={t("health.ignoreController")}>
                               <IconButton
                                 size="small"
+                                disabled={busy}
                                 aria-label={t("health.ignoreController")}
                                 onClick={() => onIgnore(c)}
                               >

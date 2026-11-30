@@ -72,11 +72,19 @@ Updates the auto-recovery settings. Body accepts `autoRecoveryEnabled` and `reco
 
 ### GET /api/settings/ignored-controllers
 
-Returns the controllers every bridge turns away, a list of `{ fabricId, nodeId, label? }`. Both ids are decimal strings, a JSON number would round a 64-bit id.
+Returns the controllers every bridge turns away ([#565](https://github.com/RiDDiX/home-assistant-matter-hub/issues/565)), a list of `{ compressedFabricId, nodeId, label? }`. `compressedFabricId` is the fabric as matter.js logs it in `fabric: <16 hex digits> (#index)`, the same on every bridge of that fabric. `nodeId` is the controller's node id as a decimal string, as in `peer=` of the HAMH log; a JSON number would round a 64-bit id.
+
+### POST /api/settings/ignored-controllers
+
+Adds one controller, body `{ compressedFabricId, nodeId, label? }`, and returns the new list. `compressedFabricId` is hex with or without `0x`, `nodeId` is decimal or `0x` hex. Adding a listed controller again only updates its label. Every bridge closes the controller's sessions at once; if it is pairing a bridge right now, it keeps them for 10 minutes after pairing so it can read the devices.
+
+### DELETE /api/settings/ignored-controllers/:compressedFabricId/:nodeId
+
+Removes one controller and returns the new list.
 
 ### PUT /api/settings/ignored-controllers
 
-Replaces the list. Ids can be decimal or `0x` hex, they come back as decimal. At most 64 entries, `label` up to 64 characters. Every bridge closes the sessions of a newly listed controller right away. Persisted across restarts ([#565](https://github.com/RiDDiX/home-assistant-matter-hub/issues/565)).
+Replaces the whole list. At most 64 entries, `label` up to 64 characters. Persisted across restarts. Changes from these three calls run one after the other, POST and DELETE work on the stored list, so two clients don't overwrite each other.
 
 ---
 

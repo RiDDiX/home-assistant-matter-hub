@@ -57,21 +57,34 @@ export async function updateRecoverySettings(
   return parseJsonResponse(response);
 }
 
-// Controllers every bridge turns away (#565). PUT replaces the whole list.
+// Controllers every bridge turns away (#565). Add and remove work on the
+// stored list, so another tab's change is kept; each returns the new list.
 export async function fetchIgnoredControllers(): Promise<IgnoredController[]> {
   const response = await fetch("api/settings/ignored-controllers");
   await assertOk(response, "Failed to fetch ignored controllers");
   return parseJsonResponse(response);
 }
 
-export async function updateIgnoredControllers(
-  list: IgnoredController[],
+export async function addIgnoredController(
+  controller: IgnoredController,
 ): Promise<IgnoredController[]> {
   const response = await fetch("api/settings/ignored-controllers", {
-    method: "PUT",
+    method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(list),
+    body: JSON.stringify(controller),
   });
-  await assertOk(response, "Failed to update ignored controllers");
+  await assertOk(response, "Failed to ignore the controller");
+  return parseJsonResponse(response);
+}
+
+export async function removeIgnoredController(
+  compressedFabricId: string,
+  nodeId: string,
+): Promise<IgnoredController[]> {
+  const response = await fetch(
+    `api/settings/ignored-controllers/${encodeURIComponent(compressedFabricId)}/${encodeURIComponent(nodeId)}`,
+    { method: "DELETE" },
+  );
+  await assertOk(response, "Failed to stop ignoring the controller");
   return parseJsonResponse(response);
 }

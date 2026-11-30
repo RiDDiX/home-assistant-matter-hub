@@ -111,7 +111,7 @@ describe("describeSubscriptionScope", () => {
 });
 
 describe("summarizeFabricControllers (#565)", () => {
-  const FABRIC = "1234605616436508552";
+  const FABRIC = "a5304e53616f4273";
 
   it("lists each controller of the fabric once, with its address", () => {
     const rows = summarizeFabricControllers(
@@ -120,7 +120,7 @@ describe("summarizeFabricControllers (#565)", () => {
         {
           fabricIndex: 1,
           peerNodeId: "16",
-          fabricId: FABRIC,
+          compressedFabricId: FABRIC,
           peerAddress: "192.168.1.50",
           subscriptionCount: 2,
           lastActiveMsAgo: 5_000,
@@ -128,7 +128,7 @@ describe("summarizeFabricControllers (#565)", () => {
         {
           fabricIndex: 1,
           peerNodeId: "16",
-          fabricId: FABRIC,
+          compressedFabricId: FABRIC,
           peerAddress: "192.168.1.50",
           subscriptionCount: 0,
           lastActiveMsAgo: 1_000,
@@ -136,7 +136,7 @@ describe("summarizeFabricControllers (#565)", () => {
         {
           fabricIndex: 2,
           peerNodeId: "99",
-          fabricId: "7",
+          compressedFabricId: "0b0b0b0b0b0b0b0b",
           subscriptionCount: 1,
         },
       ],
@@ -146,7 +146,7 @@ describe("summarizeFabricControllers (#565)", () => {
     expect(rows).toEqual([
       {
         nodeId: "16",
-        fabricId: FABRIC,
+        compressedFabricId: FABRIC,
         peerAddress: "192.168.1.50",
         label: undefined,
         ignored: false,
@@ -164,7 +164,7 @@ describe("summarizeFabricControllers (#565)", () => {
         {
           fabricIndex: 1,
           peerNodeId: "17",
-          fabricId: FABRIC,
+          compressedFabricId: FABRIC,
           subscriptionCount: 1,
         },
       ],
@@ -172,18 +172,36 @@ describe("summarizeFabricControllers (#565)", () => {
         {
           peerNodeId: "16",
           fabricIndex: 1,
-          fabricId: FABRIC,
+          compressedFabricId: FABRIC,
           peerAddress: "192.168.1.46",
           lastSeenMsAgo: 30_000,
         },
       ],
-      [{ fabricId: FABRIC, nodeId: "16", label: "Old Echo" }],
+      [{ compressedFabricId: FABRIC, nodeId: "16", label: "Old Echo" }],
     );
     expect(rows.map((r) => [r.nodeId, r.ignored, r.label])).toEqual([
       ["17", false, undefined],
       ["16", true, "Old Echo"],
     ]);
     expect(rows[1].peerAddress).toBe("192.168.1.46");
+  });
+
+  it("offers no row for the PASE session of a pairing", () => {
+    expect(
+      summarizeFabricControllers(
+        1,
+        [
+          {
+            fabricIndex: 1,
+            peerNodeId: "0",
+            compressedFabricId: FABRIC,
+            subscriptionCount: 0,
+          },
+        ],
+        [],
+        [],
+      ),
+    ).toEqual([]);
   });
 
   it("marks a listed controller whose session is still closing as ignored", () => {
@@ -193,12 +211,12 @@ describe("summarizeFabricControllers (#565)", () => {
         {
           fabricIndex: 1,
           peerNodeId: "16",
-          fabricId: FABRIC,
+          compressedFabricId: FABRIC,
           subscriptionCount: 0,
         },
       ],
       [],
-      [{ fabricId: FABRIC, nodeId: "16" }],
+      [{ compressedFabricId: FABRIC, nodeId: "16" }],
     );
     expect(row.ignored).toBe(true);
   });

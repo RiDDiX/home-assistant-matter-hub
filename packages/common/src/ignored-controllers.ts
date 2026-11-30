@@ -4,12 +4,15 @@
 // the ACL belongs to the fabric admin, so this is a local policy of the
 // bridge: it closes the controller's sessions and serves it nothing.
 //
-// fabricId plus the controller's operational node id is the key. Both are
-// 64-bit, so they travel as decimal strings, a JSON number would round them.
-// The fabric id, unlike the fabric index, is the same on every bridge the
-// fabric commissioned, so one entry covers all of them.
+// The key is the compressed fabric id plus the controller's operational node
+// id. The compressed fabric id is derived from the fabric's root key and
+// fabric id, so it is unique where a fabric id alone is not (SDK defaults
+// such as fabric 1 repeat), and it is the same on every bridge the fabric
+// commissioned, so one entry covers all of them. It is written as matter.js
+// logs it, `fabric: <16 hex digits> (#index)`. The node id travels as a
+// decimal string like HAMH logs `peer=`, a JSON number would round it.
 export interface IgnoredController {
-  readonly fabricId: string;
+  readonly compressedFabricId: string;
   readonly nodeId: string;
   readonly label?: string;
 }
@@ -20,7 +23,7 @@ export const IGNORED_CONTROLLER_LABEL_MAX_LENGTH = 64;
 const MAX_ID = BigInt("0xFFFFFFFFFFFFFFFF");
 
 // Decimal or 0x-prefixed hex in, canonical decimal out. 0 is the unspecified
-// node and no valid fabric id.
+// node.
 export function normalizeMatterId(value: unknown): string | undefined {
   let id: bigint;
   if (typeof value === "bigint") {
@@ -39,12 +42,76 @@ export function normalizeMatterId(value: unknown): string | undefined {
   return id.toString();
 }
 
-export function ignoredControllerKey(fabricId: string, nodeId: string): string {
-  return `${fabricId}:${nodeId}`;
+// Hex with or without 0x (it is a hash, never decimal) or the bigint
+// matter.js holds, out as 16 lowercase hex digits like the matter.js log.
+export function normalizeCompressedFabricId(
+  value: unknown,
+): string | undefined {
+  let id: bigint;
+  if (typeof value === "bigint") {
+    id = value;
+  } else if (typeof value === "string") {
+    const text = value.trim().replace(/^0x/i, "");
+    if (!/^[0-9a-f]{1,16}$/i.test(text)) return undefined;
+    id = BigInt(`0x${text}`);
+  } else {
+    return undefined;
+  }
+  if (id < BigInt(0) || id > MAX_ID) return undefined;
+  return id.toString(16).padStart(16, "0");
 }
 
-// Checks a list from the API or from storage. Ids are normalized, labels
-// trimmed, and a repeated controller keeps its first entry.
+export function ignoredControllerKey(
+  compressedFabricId: string,
+  nodeId: string,
+): string {
+  return `${compressedFabricId}:${nodeId}`;
+}
+
+// Checks one entry from the API or from storage: ids normalized, label
+// trimmed.
+export function parseIgnoredController(
+  entry: unknown,
+): { value: IgnoredController } | { error: string } {
+  if (entry == null || typeof entry !== "object") {
+    return {
+      error: "Each controller needs a compressedFabricId and a nodeId",
+    };
+  }
+  const raw = entry as Record<string, unknown>;
+  const compressedFabricId = normalizeCompressedFabricId(
+    raw.compressedFabricId,
+  );
+  if (compressedFabricId === undefined) {
+    return {
+      error:
+        "compressedFabricId must be a 64-bit id in hex, as in the log line 'fabric: <id> (#index)'",
+    };
+  }
+  const nodeId = normalizeMatterId(raw.nodeId);
+  if (nodeId === undefined) {
+    return {
+      error: "nodeId must be a positive 64-bit id, decimal or 0x hex",
+    };
+  }
+  if (raw.label != null && typeof raw.label !== "string") {
+    return { error: "label must be a string" };
+  }
+  const label = raw.label?.trim();
+  if (label && label.length > IGNORED_CONTROLLER_LABEL_MAX_LENGTH) {
+    return {
+      error: `label can have at most ${IGNORED_CONTROLLER_LABEL_MAX_LENGTH} characters`,
+    };
+  }
+  return {
+    value: label
+      ? { compressedFabricId, nodeId, label }
+      : { compressedFabricId, nodeId },
+  };
+}
+
+// Checks a list from the API or from storage. A repeated controller keeps
+// its first entry.
 export function parseIgnoredControllers(
   input: unknown,
 ): { value: IgnoredController[] } | { error: string } {
@@ -59,31 +126,15 @@ export function parseIgnoredControllers(
   const value: IgnoredController[] = [];
   const seen = new Set<string>();
   for (const entry of input) {
-    if (entry == null || typeof entry !== "object") {
-      return { error: "Each controller needs a fabricId and a nodeId" };
-    }
-    const raw = entry as Record<string, unknown>;
-    const fabricId = normalizeMatterId(raw.fabricId);
-    const nodeId = normalizeMatterId(raw.nodeId);
-    if (fabricId === undefined || nodeId === undefined) {
-      return {
-        error:
-          "fabricId and nodeId must be positive 64-bit ids, decimal or 0x hex",
-      };
-    }
-    if (raw.label != null && typeof raw.label !== "string") {
-      return { error: "label must be a string" };
-    }
-    const label = raw.label?.trim();
-    if (label && label.length > IGNORED_CONTROLLER_LABEL_MAX_LENGTH) {
-      return {
-        error: `label can have at most ${IGNORED_CONTROLLER_LABEL_MAX_LENGTH} characters`,
-      };
-    }
-    const key = ignoredControllerKey(fabricId, nodeId);
+    const parsed = parseIgnoredController(entry);
+    if ("error" in parsed) return parsed;
+    const key = ignoredControllerKey(
+      parsed.value.compressedFabricId,
+      parsed.value.nodeId,
+    );
     if (seen.has(key)) continue;
     seen.add(key);
-    value.push(label ? { fabricId, nodeId, label } : { fabricId, nodeId });
+    value.push(parsed.value);
   }
   return { value };
 }
