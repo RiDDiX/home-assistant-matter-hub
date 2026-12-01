@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.0 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1018 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1019 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -645,6 +645,12 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1019:**
+- **Ignoring controllers marked experimental** ([#565](https://github.com/RiDDiX/home-assistant-matter-hub/issues/565)): the confirm dialog says that a paired controller that is not served is outside normal Matter behavior, and that the problem should be reported to the controller's vendor too.
+- **Stored name kept** ([#565](https://github.com/RiDDiX/home-assistant-matter-hub/issues/565)): `POST /api/settings/ignored-controllers` for a controller that is already listed keeps its stored name when no `label` is sent.
+- **Ignored list in the Health Dashboard** ([#565](https://github.com/RiDDiX/home-assistant-matter-hub/issues/565)): the list no longer jumps back for a few seconds right after you ignore or stop ignoring a controller. Each "Stop ignoring" button names its controller for screen readers.
+- **More than 64 ignored controllers** ([#565](https://github.com/RiDDiX/home-assistant-matter-hub/issues/565)): a stored list with more than 64 entries logs a warning instead of dropping the extra entries silently.
 
 **v2.2.0-alpha.1018:**
 - **Ignore single controllers (experimental)**, contributed by [@skornehl](https://github.com/skornehl) ([#567](https://github.com/RiDDiX/home-assistant-matter-hub/pull/567), [#565](https://github.com/RiDDiX/home-assistant-matter-hub/issues/565)): the Health Dashboard lists the controllers of each fabric with an ignore action. The bridges stop serving an ignored controller and close its sessions silently. You can give it a name, and you get a warning before you ignore the last working controller of a fabric. While a bridge is being paired into a fabric and for 10 minutes after, the ignored controllers of that fabric are let through, so the commissioner can read the devices. The list is also available through `GET`, `POST` and `DELETE` on `/api/settings/ignored-controllers`. The anonymized diagnostic export masks the fabric id and the peer address. This is a workaround for old Echos ([#543](https://github.com/RiDDiX/home-assistant-matter-hub/issues/543)), it does not stop Alexa from re-adding devices. A paired controller that is not served is outside normal Matter behavior, the effect on real Echos is not verified yet, and the real fix belongs to the controller's vendor, so report the problem there too. See [Alexa](https://riddix.github.io/home-assistant-matter-hub/guides/connectivity-issues#alexa).
