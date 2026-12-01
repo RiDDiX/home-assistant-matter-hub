@@ -646,6 +646,11 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1020:**
+- **Dreame fault codes** ([#568](https://github.com/RiDDiX/home-assistant-matter-hub/issues/568)): a Dreame vacuum (`dreame_vacuum`) in error reports the cause from its `faults` attribute instead of Stuck. An empty clean water tank shows as WaterTankEmpty, other unambiguous codes map to DustBinFull, DirtyWaterTankMissing, Stuck and FailedToFindChargingDock, and unknown codes use UnableToCompleteOperation with the Dreame text. See [Dreame operational errors](./devices/robot-vacuum.md#dreame-operational-errors).
+- **Clean mode changes that cannot be sent** ([#568](https://github.com/RiDDiX/home-assistant-matter-hub/issues/568)): when the cleaning mode, suction or mop select is unavailable or has no matching option, the controller gets a failure and keeps the previous mode instead of showing a mode the vacuum never received. On Dreame, picking a suction level in mop mode still switches the vacuum to vacuuming first.
+- **Invalid fan speed tags** ([#568](https://github.com/RiDDiX/home-assistant-matter-hub/issues/568)): `customFanSpeedTags` values that are not Matter RVC clean mode tags are dropped on save and when the mapping is loaded, so they can no longer stop the vacuum endpoint from loading.
+
 **v2.2.0-alpha.1019:**
 - **Ignoring controllers marked experimental** ([#565](https://github.com/RiDDiX/home-assistant-matter-hub/issues/565)): the confirm dialog says that a paired controller that is not served is outside normal Matter behavior, and that the problem should be reported to the controller's vendor too.
 - **Stored name kept** ([#565](https://github.com/RiDDiX/home-assistant-matter-hub/issues/565)): `POST /api/settings/ignored-controllers` for a controller that is already listed keeps its stored name when no `label` is sent.
