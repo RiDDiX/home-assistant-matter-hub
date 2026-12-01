@@ -697,7 +697,19 @@ NavigationSensorObscured, FailedToFindChargingDock, Stuck and DustBinMissing. Th
 `errorStateLabel` is reserved for manufacturer-specific codes and is omitted.
 Unknown causes use UnableToCompleteOperation, including a Roborock error sensor
 that reads none, unavailable or an unlisted value. Vacuums without an error
-sensor keep the Stuck fallback.
+sensor keep the Stuck fallback, except Dreame (see below).
+
+### Dreame operational errors
+
+Dreame vacuums from the `dreame_vacuum` integration list their active fault
+codes in the vacuum's own `faults` attribute. When no `faultEntity` is mapped,
+the bridge reads that attribute for a vacuum in `error`: an empty clean water
+tank (code 116) reports WaterTankEmpty, a full dust bin DustBinFull, a missing
+dirty water tank DirtyWaterTankMissing, the stuck codes Stuck and a failed
+return to the dock FailedToFindChargingDock. Any other code reports
+UnableToCompleteOperation with the Dreame text in `errorStateDetails`. Warnings
+that Dreame shows while the vacuum is docked or idle, such as a low water tank,
+do not create an error. Other integrations are not affected.
 
 These errors use the vacuum's native Matter operational-error event. The
 controller determines notification availability and wording. A normal return
