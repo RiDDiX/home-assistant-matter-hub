@@ -223,6 +223,38 @@ describe("EntityMappingStorage orphan tombstone", () => {
   });
 });
 
+describe("customFanSpeedTags validation", () => {
+  const bad = { quiet: "x", standard: -1, strong: 99999, turbo: 7 };
+
+  it("keeps only RvcCleanMode tags on write", async () => {
+    const storage = new EntityMappingStorage(appStorage);
+    await storage.construction;
+    await storage.setMapping({
+      bridgeId: "b",
+      entityId: "vacuum.v",
+      customFanSpeedTags: bad as never,
+    });
+    expect(storage.getMapping("b", "vacuum.v")?.customFanSpeedTags).toEqual({
+      turbo: 7,
+    });
+  });
+
+  it("drops invalid tags from a hand-edited file on load", async () => {
+    const ctx = appStorage.createContext("entity-mappings");
+    await ctx.set("data", {
+      version: 1,
+      mappings: { b: [{ entityId: "vacuum.v", customFanSpeedTags: bad }] },
+      // biome-ignore lint/suspicious/noExplicitAny: raw stored shape
+    } as any);
+
+    const storage = new EntityMappingStorage(appStorage);
+    await storage.construction;
+    expect(storage.getMapping("b", "vacuum.v")?.customFanSpeedTags).toEqual({
+      turbo: 7,
+    });
+  });
+});
+
 describe("vacuum fault mapping persistence", () => {
   it("keeps a fault-only mapping through a flushed reload and permits clearing it", async () => {
     const storage = new EntityMappingStorage(appStorage);

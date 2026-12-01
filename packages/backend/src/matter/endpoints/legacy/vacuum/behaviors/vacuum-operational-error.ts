@@ -1,4 +1,5 @@
 import { RvcOperationalState } from "@matter/main/clusters";
+import { trimToLength } from "../../../../../utils/trim-to-length.js";
 
 const { ErrorState } = RvcOperationalState;
 
@@ -134,6 +135,32 @@ const ROBOROCK_ERRORS: Record<
   audio_error: [ErrorState.UnableToCompleteOperation, "Audio error"],
 };
 
+// Dreame `faults` codes (#568). Warning codes never drive the error state.
+const DREAME_ERRORS: Record<
+  string,
+  readonly [RvcOperationalState.ErrorState, string]
+> = {
+  "116": [ErrorState.WaterTankEmpty, "Clean water tank empty"],
+  "76": [ErrorState.DirtyWaterTankMissing, "Dirty water tank missing"],
+  "11": [ErrorState.DustBinFull, "Dust bin full"],
+  "101": [ErrorState.DustBinFull, "Dust bin full"],
+  "104": [ErrorState.DustBinFull, "Dust bin full"],
+  "80": [ErrorState.Stuck, "Stuck"],
+  "81": [ErrorState.Stuck, "Stuck"],
+  "90": [ErrorState.Stuck, "Stuck"],
+  "91": [ErrorState.Stuck, "Stuck"],
+  "92": [ErrorState.Stuck, "Stuck"],
+  "93": [ErrorState.Stuck, "Stuck"],
+  "94": [ErrorState.Stuck, "Stuck"],
+  "95": [ErrorState.Stuck, "Stuck"],
+  "96": [ErrorState.Stuck, "Stuck"],
+  "97": [ErrorState.Stuck, "Stuck"],
+  "98": [ErrorState.Stuck, "Stuck"],
+  "99": [ErrorState.Stuck, "Stuck"],
+  "200": [ErrorState.Stuck, "Stuck"],
+  "1000": [ErrorState.FailedToFindChargingDock, "Failed to find charging dock"],
+};
+
 export function mapVacuumOperationalError(
   state: string,
   fault?: string,
@@ -157,5 +184,32 @@ export function mapVacuumOperationalError(
     : {
         errorStateId: ErrorState.UnableToCompleteOperation,
         errorStateDetails: "Vacuum operational error",
+      };
+}
+
+// Dreame lists every active fault as {code: text}. Keys come back in ascending
+// numeric order, so the first mapped code wins, not the current fault.
+export function mapDreameOperationalError(
+  state: string,
+  faults: unknown,
+): RvcOperationalState.ErrorStateStruct {
+  if (state !== "error") return { errorStateId: ErrorState.NoError };
+  const entries =
+    faults && typeof faults === "object" && !Array.isArray(faults)
+      ? Object.entries(faults)
+      : [];
+  if (!entries.length) return mapVacuumOperationalError(state, undefined, true);
+  const known = entries.find(([code]) => Object.hasOwn(DREAME_ERRORS, code));
+  const [code, text] = known ?? entries[0];
+  const details =
+    typeof text === "string" ? trimToLength(text, 64, "...") : undefined;
+  return known
+    ? {
+        errorStateId: DREAME_ERRORS[code][0],
+        errorStateDetails: details ?? DREAME_ERRORS[code][1],
+      }
+    : {
+        errorStateId: ErrorState.UnableToCompleteOperation,
+        errorStateDetails: details ?? "Vacuum operational error",
       };
 }

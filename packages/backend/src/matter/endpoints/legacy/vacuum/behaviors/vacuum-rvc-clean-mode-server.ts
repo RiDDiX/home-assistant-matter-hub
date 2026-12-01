@@ -230,7 +230,7 @@ function getFanSpeedTag(
   name: string,
   customTags?: Record<string, number>,
 ): number | undefined {
-  if (customTags && customTags[name] !== undefined) {
+  if (customTags && Object.hasOwn(customTags, name)) {
     return customTags[name];
   }
 
@@ -258,7 +258,7 @@ function buildFanSpeedModes(
   ]);
   const tags = fanSpeedList.map((name) => getFanSpeedTag(name, customTags));
   const explicit = (index: number) =>
-    customTags?.[fanSpeedList[index]] !== undefined;
+    !!customTags && Object.hasOwn(customTags, fanSpeedList[index]);
   const reserved = new Set(tags.filter((_tag, index) => explicit(index)));
   const score = (tag: number, index: number) => {
     const rank = (priorities.get(tag) ?? []).indexOf(
@@ -447,7 +447,12 @@ function findMatchingCleanOption(
   ct: CleanType,
   availableOptions: string[] | undefined,
   unavailable?: boolean,
+  missing?: boolean,
 ): string | undefined {
+  if (missing) {
+    logger.warn(`No ${CLEAN_TYPE_LABELS[ct]} sent, the select has no state`);
+    return undefined;
+  }
   if (!availableOptions || availableOptions.length === 0) {
     if (!unavailable) return CLEAN_TYPE_LABELS[ct];
     logger.warn(`No ${CLEAN_TYPE_LABELS[ct]} sent, the select is unavailable`);
@@ -458,8 +463,17 @@ function findMatchingCleanOption(
   const fallback = CLEAN_TYPE_FALLBACK[ct];
   if (fallback !== undefined) typesToTry.push(fallback);
 
+  // Labels without a vacuum or mop word classify as Sweeping by default,
+  // so one naming the type wins over them.
+  const recognized = (o: string) => {
+    const s = normalizeCleanLabel(o);
+    return CLEAN_TOKENS.vacuum.test(s) || CLEAN_TOKENS.mop.test(s);
+  };
   for (const type of typesToTry) {
-    const match = availableOptions.find((o) => classifyCleanOption(o) === type);
+    const ofType = availableOptions.filter(
+      (o) => classifyCleanOption(o) === type,
+    );
+    const match = ofType.find(recognized) ?? ofType[0];
     if (match) return match;
   }
 
@@ -491,11 +505,15 @@ function buildCleaningModeAction(
   agent: Agent,
 ): { action: string; data: { option: string }; target: string } | undefined {
   const selectEntityId = getCleaningModeSelectEntity(agent);
-  const { options, unavailable } = readSelectEntity(selectEntityId, agent);
+  const { options, unavailable, missing } = readSelectEntity(
+    selectEntityId,
+    agent,
+  );
   const optionToUse = findMatchingCleanOption(
     targetCleanType,
     options,
     unavailable,
+    missing,
   );
   if (optionToUse === undefined) return undefined;
   logger.info(
@@ -561,10 +579,15 @@ function getCleaningModeSelectEntity(agent: Agent): string {
 function readSelectEntity(
   entityId: string,
   agent: Agent,
-): { state?: string; options?: string[]; unavailable?: boolean } {
+): {
+  state?: string;
+  options?: string[];
+  unavailable?: boolean;
+  missing?: boolean;
+} {
   const stateProvider = agent.env.get(EntityStateProvider);
   const entityState = stateProvider.getState(entityId);
-  if (!entityState) return {};
+  if (!entityState) return { missing: true };
   const attrs = entityState.attributes as { options?: string[] } | undefined;
   const state = entityState.state as string | undefined;
   const options = attrs?.options?.filter((o) => !isSentinelState(o));
@@ -719,63 +742,66 @@ export function createCleanModeConfig(
         const mopName = mopIntensityList[mopIndex];
         if (!mopName) {
           logger.warn(`Invalid mop intensity mode index: ${mopIndex}`);
-          return undefined;
+          return false;
+        }
+
+        if (!mapping?.mopIntensityEntity) {
+          logger.warn(
+            `Mop intensity mode ${mode} requested but no mopIntensityEntity configured`,
+          );
+          return false;
+        }
+        const { state, options, unavailable } = readSelectEntity(
+          mapping.mopIntensityEntity,
+          agent,
+        );
+        logger.info(
+          `Mop intensity entity ${mapping.mopIntensityEntity}: ` +
+            `current="${state}", options=${JSON.stringify(options ?? [])}`,
+        );
+        let option = matchTaggedOption(
+          mopName,
+          options,
+          getMopIntensityTag(mopName),
+          MOP_TAG_PATTERNS,
+        );
+        // Positional fallback: generic names (low/medium/high) may not
+        // match entity options (slightly_dry/moist/wet). Use same index.
+        if (!option && options && mopIndex < options.length) {
+          option = options[mopIndex];
+          logger.info(
+            `Positional match for mop "${mopName}" -> "${option}" (index ${mopIndex})`,
+          );
+        }
+        if (!option) {
+          logger.warn(
+            `No match for mop intensity "${mopName}" in options: ` +
+              `[${(options ?? []).join(", ")}]`,
+          );
+          // Real options without a match: send nothing, not half of it.
+          if (!unavailable && options?.length) return false;
         }
 
         // Ensure cleaning mode is mopping before setting intensity.
         // Dreame makes the mop entity unavailable while in vacuum mode,
         // so the cleaning mode must change first.
-        if (hasCleanTypes) {
-          const cleanAction = buildCleaningModeAction(
-            mopIntensityCleanType(registered) ?? CleanType.SweepingAndMopping,
-            agent,
-          );
-          if (cleanAction) homeAssistant.callAction(cleanAction);
-        }
+        const cleanAction = hasCleanTypes
+          ? buildCleaningModeAction(
+              mopIntensityCleanType(registered) ?? CleanType.SweepingAndMopping,
+              agent,
+            )
+          : undefined;
+        if (cleanAction) homeAssistant.callAction(cleanAction);
+        if (!option) return cleanAction ? undefined : false;
 
-        if (mapping?.mopIntensityEntity) {
-          const { state, options } = readSelectEntity(
-            mapping.mopIntensityEntity,
-            agent,
-          );
-          logger.info(
-            `Mop intensity entity ${mapping.mopIntensityEntity}: ` +
-              `current="${state}", options=${JSON.stringify(options ?? [])}`,
-          );
-          let option = matchTaggedOption(
-            mopName,
-            options,
-            getMopIntensityTag(mopName),
-            MOP_TAG_PATTERNS,
-          );
-          // Positional fallback: generic names (low/medium/high) may not
-          // match entity options (slightly_dry/moist/wet). Use same index.
-          if (!option && options && mopIndex < options.length) {
-            option = options[mopIndex];
-            logger.info(
-              `Positional match for mop "${mopName}" -> "${option}" (index ${mopIndex})`,
-            );
-          }
-          if (option) {
-            logger.info(
-              `Setting mop intensity to: ${option} via ${mapping.mopIntensityEntity}`,
-            );
-            return {
-              action: "select.select_option",
-              data: { option },
-              target: mapping.mopIntensityEntity,
-            };
-          }
-          logger.warn(
-            `No match for mop intensity "${mopName}" in options: ` +
-              `[${(options ?? []).join(", ")}]`,
-          );
-        } else {
-          logger.warn(
-            `Mop intensity mode ${mode} requested but no mopIntensityEntity configured`,
-          );
-        }
-        return undefined;
+        logger.info(
+          `Setting mop intensity to: ${option} via ${mapping.mopIntensityEntity}`,
+        );
+        return {
+          action: "select.select_option",
+          data: { option },
+          target: mapping.mopIntensityEntity,
+        };
       }
 
       // Fan-speed modes: set suction/fan speed and switch cleaning mode
@@ -784,22 +810,12 @@ export function createCleanModeConfig(
         const fanSpeedName = fanSpeedList[fanSpeedIndex];
         if (!fanSpeedName) {
           logger.warn(`Invalid fan speed mode index: ${fanSpeedIndex}`);
-          return undefined;
+          return false;
         }
 
         // Use suctionLevelEntity if configured
         if (mapping?.suctionLevelEntity) {
-          // Ensure cleaning mode is sweeping before setting suction.
-          // Dreame makes the suction entity unavailable while in mop mode.
-          if (hasCleanTypes) {
-            const cleanAction = buildCleaningModeAction(
-              CleanType.Sweeping,
-              agent,
-            );
-            if (cleanAction) homeAssistant.callAction(cleanAction);
-          }
-
-          const { state, options } = readSelectEntity(
+          const { state, options, unavailable } = readSelectEntity(
             mapping.suctionLevelEntity,
             agent,
           );
@@ -821,21 +837,30 @@ export function createCleanModeConfig(
               `Positional match for fan "${fanSpeedName}" -> "${option}" (index ${fanSpeedIndex})`,
             );
           }
-          if (option) {
-            logger.info(
-              `Setting suction to: ${option} via ${mapping.suctionLevelEntity}`,
+          if (!option) {
+            logger.warn(
+              `No match for fan speed "${fanSpeedName}" in suction options: ` +
+                `[${(options ?? []).join(", ")}]`,
             );
-            return {
-              action: "select.select_option",
-              data: { option },
-              target: mapping.suctionLevelEntity,
-            };
+            if (!unavailable && options?.length) return false;
           }
-          logger.warn(
-            `No match for fan speed "${fanSpeedName}" in suction options: ` +
-              `[${(options ?? []).join(", ")}]`,
+
+          // Ensure cleaning mode is sweeping before setting suction.
+          // Dreame makes the suction entity unavailable while in mop mode.
+          const cleanAction = hasCleanTypes
+            ? buildCleaningModeAction(CleanType.Sweeping, agent)
+            : undefined;
+          if (cleanAction) homeAssistant.callAction(cleanAction);
+          if (!option) return cleanAction ? undefined : false;
+
+          logger.info(
+            `Setting suction to: ${option} via ${mapping.suctionLevelEntity}`,
           );
-          return undefined;
+          return {
+            action: "select.select_option",
+            data: { option },
+            target: mapping.suctionLevelEntity,
+          };
         }
 
         // Otherwise use vacuum.set_fan_speed with the original name
@@ -866,16 +891,18 @@ export function createCleanModeConfig(
 
       const cleanType = modeIdToCleanType(mode);
       const selectEntityId = getCleaningModeSelectEntity(agent);
-      const { options: availableOptions, unavailable } = readSelectEntity(
-        selectEntityId,
-        agent,
-      );
+      const {
+        options: availableOptions,
+        unavailable,
+        missing,
+      } = readSelectEntity(selectEntityId, agent);
       const optionToUse = findMatchingCleanOption(
         cleanType,
         availableOptions,
         unavailable,
+        missing,
       );
-      if (optionToUse === undefined) return undefined;
+      if (optionToUse === undefined) return false;
 
       logger.info(
         `Setting cleaning mode to: ${optionToUse} (mode=${mode}) via ${selectEntityId}`,

@@ -4,6 +4,7 @@ import type {
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import type { StorageContext, SupportedStorageTypes } from "@matter/main";
+import { RvcCleanMode } from "@matter/main/clusters";
 import { Service } from "../../core/ioc/service.js";
 import type { AppStorage } from "./app-storage.js";
 
@@ -82,7 +83,7 @@ export class EntityMappingStorage extends Service {
     for (const [bridgeId, configs] of Object.entries(data.mappings ?? {})) {
       const bridgeMap = new Map<string, StoredMapping>();
       for (const config of configs) {
-        bridgeMap.set(config.entityId, config);
+        bridgeMap.set(config.entityId, sanitizeLoaded(config));
       }
       this.mappings.set(bridgeId, bridgeMap);
     }
@@ -93,7 +94,7 @@ export class EntityMappingStorage extends Service {
       for (const [bridgeId, configs] of Object.entries(data.mappings)) {
         const bridgeMap = new Map<string, EntityMappingConfig>();
         for (const config of configs) {
-          bridgeMap.set(config.entityId, config);
+          bridgeMap.set(config.entityId, sanitizeLoaded(config));
         }
         this.mappings.set(bridgeId, bridgeMap);
       }
@@ -254,11 +255,7 @@ export class EntityMappingStorage extends Service {
         request.customServiceAreas?.filter(
           (a) => a.name?.trim() && a.service?.trim(),
         ) ?? undefined,
-      customFanSpeedTags:
-        request.customFanSpeedTags &&
-        Object.keys(request.customFanSpeedTags).length > 0
-          ? request.customFanSpeedTags
-          : undefined,
+      customFanSpeedTags: sanitizeFanSpeedTags(request.customFanSpeedTags),
       fanWindPresets:
         request.fanWindPresets &&
         ((request.fanWindPresets.natural?.length ?? 0) > 0 ||
@@ -481,4 +478,28 @@ function sanitizeThrottleMs(value: unknown): number | undefined {
     return undefined;
   }
   return Math.min(60000, Math.round(n));
+}
+
+const MODE_TAGS: unknown[] = Object.values(RvcCleanMode.ModeTag);
+
+// A tag outside RvcCleanMode.ModeTag fails the vacuum endpoint on mount.
+function sanitizeFanSpeedTags(
+  value: unknown,
+): Record<string, number> | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const tags = Object.fromEntries(
+    Object.entries(value).filter(
+      ([, tag]) => Number.isInteger(tag) && MODE_TAGS.includes(tag),
+    ),
+  );
+  return Object.keys(tags).length > 0 ? tags : undefined;
+}
+
+// A hand-edited or file-restored store never passed applyMapping.
+function sanitizeLoaded(config: StoredMapping): StoredMapping {
+  if (config.customFanSpeedTags === undefined) return config;
+  return {
+    ...config,
+    customFanSpeedTags: sanitizeFanSpeedTags(config.customFanSpeedTags),
+  };
 }

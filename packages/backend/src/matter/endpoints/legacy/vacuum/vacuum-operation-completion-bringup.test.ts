@@ -66,23 +66,32 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function vacuum(state: string): HomeAssistantEntityInformation {
+function vacuum(
+  state: string,
+  platform?: string,
+  faults?: Record<string, string>,
+): HomeAssistantEntityInformation {
   const s = {
     entity_id: "vacuum.robot",
     state,
-    attributes: { friendly_name: "Robot", supported_features: 0 },
+    attributes: { friendly_name: "Robot", supported_features: 0, faults },
     context: { id: "c" },
     last_changed: "2026-01-01T00:00:00",
     last_updated: new Date().toISOString(),
   };
-  // biome-ignore lint/suspicious/noExplicitAny: test fixture
-  return { entity_id: "vacuum.robot", state: s as any };
+  return {
+    entity_id: "vacuum.robot",
+    // biome-ignore lint/suspicious/noExplicitAny: test fixture
+    state: s as any,
+    // biome-ignore lint/suspicious/noExplicitAny: test fixture
+    registry: platform ? ({ platform } as any) : undefined,
+  };
 }
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function mount() {
-  const type = createLegacyEndpointType(vacuum("docked"));
+async function mount(platform?: string) {
+  const type = createLegacyEndpointType(vacuum("docked", platform));
   if (!type) throw new Error("no endpoint type");
   server = await ServerNode.create({
     // biome-ignore lint/suspicious/noExplicitAny: env valid at runtime
@@ -99,9 +108,14 @@ async function mount() {
   return endpoint;
 }
 
-async function haState(endpoint: Endpoint, state: string) {
+async function haState(
+  endpoint: Endpoint,
+  state: string,
+  platform?: string,
+  faults?: Record<string, string>,
+) {
   await endpoint.setStateOf(HomeAssistantEntityBehavior, {
-    entity: vacuum(state),
+    entity: vacuum(state, platform, faults),
   });
   await delay(40);
 }
@@ -188,5 +202,45 @@ describe("vacuum controller start", () => {
 
     expect(operationalState(endpoint)).toBe(OperationalState.Docked);
     expect(seen).toEqual([]);
+  });
+});
+
+// #568: Dreame reports its fault codes on the vacuum entity.
+describe("vacuum faults attribute", () => {
+  const faults = { "116": "Clean tank level" };
+
+  function operationalError(endpoint: Endpoint) {
+    // biome-ignore lint/suspicious/noExplicitAny: behavior state
+    return (endpoint.state as any).rvcOperationalState.operationalError;
+  }
+
+  it("maps Dreame codes in the error and the completion", async () => {
+    const endpoint = await mount("dreame_vacuum");
+    const seen = completions(endpoint);
+
+    await haState(endpoint, "cleaning", "dreame_vacuum", faults);
+    await haState(endpoint, "error", "dreame_vacuum", faults);
+
+    expect(operationalError(endpoint)).toEqual({
+      errorStateId: RvcOperationalState.ErrorState.WaterTankEmpty,
+      errorStateDetails: "Clean tank level",
+    });
+    expect(seen).toEqual([RvcOperationalState.ErrorState.WaterTankEmpty]);
+  });
+
+  it.each([
+    "roborock",
+    undefined,
+  ])("ignores the codes for platform %s", async (platform) => {
+    const endpoint = await mount(platform);
+    const seen = completions(endpoint);
+
+    await haState(endpoint, "cleaning", platform, faults);
+    await haState(endpoint, "error", platform, faults);
+
+    expect(operationalError(endpoint).errorStateId).toBe(
+      RvcOperationalState.ErrorState.Stuck,
+    );
+    expect(seen).toEqual([RvcOperationalState.ErrorState.Stuck]);
   });
 });

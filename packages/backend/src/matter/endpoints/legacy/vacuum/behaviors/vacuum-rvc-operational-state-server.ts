@@ -22,7 +22,10 @@ import {
   getVacuumJobPhase,
   shouldCompleteVacuumJob,
 } from "./vacuum-job-lifecycle.js";
-import { mapVacuumOperationalError } from "./vacuum-operational-error.js";
+import {
+  mapDreameOperationalError,
+  mapVacuumOperationalError,
+} from "./vacuum-operational-error.js";
 import { getVacuumStartError, readinessReport } from "./vacuum-readiness.js";
 
 const logger = Logger.get("VacuumRvcOperationalStateServer");
@@ -150,9 +153,16 @@ export function mapVacuumOperationalState(
 }
 
 // Roborock fault details (#535) when the vacuum reports a genuine error.
-function getVacuumFault(entity: { state: string }, agent: Agent) {
-  const faultEntity = agent.get(HomeAssistantEntityBehavior).state.mapping
-    ?.faultEntity;
+// Dreame carries its codes on the vacuum itself (#568).
+function getVacuumFault(entity: HomeAssistantEntityState, agent: Agent) {
+  const { mapping, entity: info } = agent.get(
+    HomeAssistantEntityBehavior,
+  ).state;
+  const faultEntity = mapping?.faultEntity;
+  if (!faultEntity && info.registry?.platform === "dreame_vacuum") {
+    const { faults } = entity.attributes as { faults?: unknown };
+    return mapDreameOperationalError(entity.state, faults);
+  }
   const fault = faultEntity
     ? agent.env.get(EntityStateProvider).getState(faultEntity)?.state
     : undefined;

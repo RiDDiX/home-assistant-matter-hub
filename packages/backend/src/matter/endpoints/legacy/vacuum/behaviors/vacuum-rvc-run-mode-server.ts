@@ -9,6 +9,7 @@ import { Logger } from "@matter/general";
 import type { Agent } from "@matter/main";
 import { ServiceAreaBehavior } from "@matter/main/behaviors";
 import { RvcRunMode } from "@matter/main/clusters";
+import { EntityStateProvider } from "../../../../../services/bridges/entity-state-provider.js";
 import type { HomeAssistantAction } from "../../../../../services/home-assistant/home-assistant-actions.js";
 import { trimToLength } from "../../../../../utils/trim-to-length.js";
 import { HomeAssistantEntityBehavior } from "../../../../behaviors/home-assistant-entity-behavior.js";
@@ -368,6 +369,11 @@ export function vacuumIsCleaning(state: string | undefined): boolean {
  *  reaching into a matter.js agent, so dispatchRoomClean stays pure. */
 export interface RoomCleanSeam {
   callAction(action: HomeAssistantAction): void;
+  hasState(entityId: string): boolean;
+}
+
+export function hasEntityState(agent: Agent, entityId: string): boolean {
+  return !!agent.env.get(EntityStateProvider).getState(entityId);
 }
 
 export interface RoomCleanResult {
@@ -485,14 +491,20 @@ export function dispatchRoomClean(
       if (targetMapName) {
         const vacName = entityId.replace("vacuum.", "");
         const selectedMapEntity = `select.${vacName}_selected_map`;
-        logger.info(
-          `Dreame multi-floor: switching to map "${targetMapName}" via ${selectedMapEntity}`,
-        );
-        seam.callAction({
-          action: "select.select_option",
-          target: selectedMapEntity,
-          data: { option: targetMapName },
-        });
+        if (!seam.hasState(selectedMapEntity)) {
+          logger.warn(
+            `Dreame multi-floor: ${selectedMapEntity} has no state, map not switched`,
+          );
+        } else {
+          logger.info(
+            `Dreame multi-floor: switching to map "${targetMapName}" via ${selectedMapEntity}`,
+          );
+          seam.callAction({
+            action: "select.select_option",
+            target: selectedMapEntity,
+            data: { option: targetMapName },
+          });
+        }
       }
       return {
         action: {
@@ -635,7 +647,10 @@ const vacuumRvcRunModeConfig = {
         mapping,
         homeAssistant.entityId,
         selectedAreas,
-        { callAction: (a) => homeAssistant.callAction(a) },
+        {
+          callAction: (a) => homeAssistant.callAction(a),
+          hasState: (id) => hasEntityState(agent, id),
+        },
       );
       session.pendingDispatches = result.pending;
       return result.action;
@@ -647,14 +662,7 @@ const vacuumRvcRunModeConfig = {
   returnToBase: () => ({ action: "vacuum.return_to_base" }),
   pause: vacuumPause,
 
-  cleanRoom: (
-    roomMode: number,
-    agent: {
-      get: (
-        type: typeof HomeAssistantEntityBehavior,
-      ) => HomeAssistantEntityBehavior;
-    },
-  ) => {
+  cleanRoom: (roomMode: number, agent: Agent) => {
     const homeAssistant = agent.get(HomeAssistantEntityBehavior);
     const entity = homeAssistant.entity;
     const attributes = entity.state.attributes as VacuumDeviceAttributes;
@@ -730,14 +738,20 @@ const vacuumRvcRunModeConfig = {
         if (room.mapName) {
           const vacuumName = vacuumEntityId.replace("vacuum.", "");
           const selectedMapEntity = `select.${vacuumName}_selected_map`;
-          logger.info(
-            `Dreame multi-floor: switching to map "${room.mapName}" via ${selectedMapEntity}`,
-          );
-          homeAssistant.callAction({
-            action: "select.select_option",
-            target: selectedMapEntity,
-            data: { option: room.mapName },
-          });
+          if (!hasEntityState(agent, selectedMapEntity)) {
+            logger.warn(
+              `Dreame multi-floor: ${selectedMapEntity} has no state, map not switched`,
+            );
+          } else {
+            logger.info(
+              `Dreame multi-floor: switching to map "${room.mapName}" via ${selectedMapEntity}`,
+            );
+            homeAssistant.callAction({
+              action: "select.select_option",
+              target: selectedMapEntity,
+              data: { option: room.mapName },
+            });
+          }
         }
         logger.debug(
           `Dreame vacuum detected, using dreame_vacuum.vacuum_clean_segment for room ${room.name} (commandId: ${commandId}, id: ${room.id})`,

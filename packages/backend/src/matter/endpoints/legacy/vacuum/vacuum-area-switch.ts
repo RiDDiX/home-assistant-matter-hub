@@ -11,7 +11,10 @@ import { IdentifyServer } from "../../../behaviors/identify-server.js";
 import { PlugOnOffServer } from "../../../behaviors/on-off-server.js";
 import { EntityEndpoint } from "../../entity-endpoint.js";
 import { updateEntityState } from "../../update-entity-state.js";
-import { dispatchRoomClean } from "./behaviors/vacuum-rvc-run-mode-server.js";
+import {
+  dispatchRoomClean,
+  hasEntityState,
+} from "./behaviors/vacuum-rvc-run-mode-server.js";
 import type {
   VacuumArea,
   VacuumEffectiveConfig,
@@ -72,7 +75,10 @@ export class VacuumAreaSwitchEndpoint extends EntityEndpoint {
             parentEffective.mapping,
             ha.entityId,
             [areaId],
-            { callAction: (a) => ha.callAction(a) },
+            {
+              callAction: (a) => ha.callAction(a),
+              hasState: (id) => hasEntityState(agent, id),
+            },
           );
           return action;
         },

@@ -367,6 +367,7 @@ describe("dispatchRoomClean", () => {
       callAction: (a: HomeAssistantAction) => {
         calls.push(a);
       },
+      hasState: (id: string) => id !== "select.dreame_x_selected_map",
     };
   }
 
@@ -483,6 +484,23 @@ describe("dispatchRoomClean", () => {
         data: { option: "Main" },
       },
     ]);
+  });
+
+  it("dreame: skips the floor pre-select when the map select has no state", () => {
+    const attributes = {
+      rooms: { Main: [{ id: 1, name: "Kitchen" }] },
+    };
+    const { action, seamCalls } = run(
+      attributes,
+      undefined,
+      "vacuum.dreame_x",
+      [toAreaId(1)],
+    );
+    expect(action).toEqual({
+      action: "dreame_vacuum.vacuum_clean_segment",
+      data: { segments: 1 },
+    });
+    expect(seamCalls).toEqual([]);
   });
 
   it("roborock/xiaomi: send_command app_segment_clean", () => {

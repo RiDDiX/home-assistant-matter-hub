@@ -1,6 +1,9 @@
 import { RvcOperationalState } from "@matter/main/clusters";
 import { describe, expect, it } from "vitest";
-import { mapVacuumOperationalError } from "./vacuum-operational-error.js";
+import {
+  mapDreameOperationalError,
+  mapVacuumOperationalError,
+} from "./vacuum-operational-error.js";
 
 const { ErrorState } = RvcOperationalState;
 
@@ -104,5 +107,67 @@ describe("Roborock operational errors", () => {
       errorStateId: ErrorState.Stuck,
       errorStateDetails: "Stuck",
     });
+  });
+});
+
+describe("Dreame operational errors", () => {
+  it("maps a known code with its own text", () =>
+    expect(
+      mapDreameOperationalError("error", { "116": "Clean tank level" }),
+    ).toEqual({
+      errorStateId: ErrorState.WaterTankEmpty,
+      errorStateDetails: "Clean tank level",
+    }));
+
+  it("reports an unknown code as a generic fault with its text", () =>
+    expect(mapDreameOperationalError("error", { "999": "Odd fault" })).toEqual({
+      errorStateId: ErrorState.UnableToCompleteOperation,
+      errorStateDetails: "Odd fault",
+    }));
+
+  it.each([
+    {},
+    null,
+    undefined,
+    "116",
+    116,
+    ["Clean tank level"],
+  ])("falls back like a fault sensor without a value for %s", (faults) =>
+    expect(mapDreameOperationalError("error", faults)).toEqual(
+      mapVacuumOperationalError("error", undefined, true),
+    ));
+
+  it("prefers a mapped code over an unknown one", () =>
+    expect(
+      mapDreameOperationalError("error", { "80": "Robot stuck", "999": "x" }),
+    ).toEqual({
+      errorStateId: ErrorState.Stuck,
+      errorStateDetails: "Robot stuck",
+    }));
+
+  it.each([
+    "docked",
+    "idle",
+    "cleaning",
+  ])("ignores warnings while %s", (state) =>
+    expect(
+      mapDreameOperationalError(state, { "116": "Clean tank level" }),
+    ).toEqual({ errorStateId: ErrorState.NoError }));
+
+  it("does not match inherited keys", () =>
+    expect(
+      mapDreameOperationalError("error", { constructor: "Odd fault" }),
+    ).toEqual({
+      errorStateId: ErrorState.UnableToCompleteOperation,
+      errorStateDetails: "Odd fault",
+    }));
+
+  it("truncates long text to 64 bytes", () => {
+    const result = mapDreameOperationalError("error", {
+      "116": "x".repeat(200),
+    });
+    expect(result.errorStateId).toBe(ErrorState.WaterTankEmpty);
+    expect(Buffer.byteLength(result.errorStateDetails ?? "")).toBe(64);
+    expect(result.errorStateDetails).toMatch(/\.\.\.$/);
   });
 });

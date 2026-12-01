@@ -246,13 +246,73 @@ describe("clean mode actions", () => {
       { cleaningModeEntity: CLEAN },
     );
     const config = createCleanModeConfig(fan, undefined, options);
-    expect(config.setCleanMode(0, agent)).toBeUndefined();
+    expect(config.setCleanMode(0, agent)).toBe(false);
     expect(config.setCleanMode(13, agent)).toEqual({
       action: "vacuum.set_fan_speed",
       data: { fan_speed: "turbo" },
       target: "vacuum.murre",
     });
     expect(actions).toEqual([]);
+  });
+
+  it("sends nothing for a mop or fan mode whose intensity has no option", () => {
+    const options = ["vacuum", "mop"];
+    const { agent, actions } = agentFor(
+      {
+        [CLEAN]: { state: "vacuum", attributes: { options } },
+        [MOP]: { state: "dry", attributes: { options: ["dry"] } },
+        [SUCTION]: { state: "eco", attributes: { options: ["eco"] } },
+      },
+      {
+        cleaningModeEntity: CLEAN,
+        mopIntensityEntity: MOP,
+        suctionLevelEntity: SUCTION,
+      },
+    );
+    const config = createCleanModeConfig(fan, water, options);
+    expect(config.setCleanMode(52, agent)).toBe(false);
+    expect(config.setCleanMode(13, agent)).toBe(false);
+    expect(actions).toEqual([]);
+  });
+
+  it("sends nothing to a derived cleaning mode select without state", () => {
+    const options = ["vacuum", "mop", "vacuum_and_mop"];
+    const { agent, actions } = agentFor({}, {});
+    const config = createCleanModeConfig(undefined, undefined, options);
+    expect(config.setCleanMode(2, agent)).toBe(false);
+    expect(config.setCleanMode(1, agent)).toBe(false);
+    expect(actions).toEqual([]);
+  });
+
+  it("prefers an option naming the cleaning type", () => {
+    const pick = (options: string[], mode: number) =>
+      createCleanModeConfig(undefined, undefined, options).setCleanMode(
+        mode,
+        agentFor(
+          { [CLEAN]: { state: options[0], attributes: { options } } },
+          { cleaningModeEntity: CLEAN },
+        ).agent,
+      );
+    expect(pick(["custom", "vacuum", "mop"], 0)).toMatchObject({
+      data: { option: "vacuum" },
+    });
+    expect(pick(["custom", "mop"], 0)).toMatchObject({
+      data: { option: "custom" },
+    });
+    const dreame = [
+      "sweeping",
+      "mopping",
+      "sweeping_and_mopping",
+      "mopping_after_sweeping",
+    ];
+    expect([0, 1, 2, 3].map((m) => pick(dreame, m))).toMatchObject(
+      [
+        "sweeping",
+        "sweeping_and_mopping",
+        "mopping",
+        "mopping_after_sweeping",
+      ].map((option) => ({ data: { option } })),
+    );
   });
 
   it("unescapes alias characters when matching a tagged option", () => {
