@@ -19,6 +19,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   release:
     if: github.repository == 'RiDDiX/home-assistant-matter-hub'
@@ -52,7 +56,9 @@ jobs:
 
       - name: Prepare Manual Version
         if: github.event.inputs.version != ''
-        run: pnpm run release:version ${{ github.event.inputs.version }}
+        env:
+          MANUAL_VERSION: ${{ github.event.inputs.version }}
+        run: pnpm run release:version "$MANUAL_VERSION"
 
       - name: Build
         run: pnpm run build
@@ -67,9 +73,10 @@ jobs:
 
       - name: Analyze Release
         id: release
+        env:
+          MANUAL_VERSION: ${{ github.event.inputs.version }}
         run: |
           # Check for manual version input first
-          MANUAL_VERSION="${{ github.event.inputs.version }}"
           if [ -n "$MANUAL_VERSION" ]; then
             RELEASE_VERSION="$MANUAL_VERSION"
             # Determine channel from version string

@@ -109,7 +109,7 @@ jobs:
         run: |
           VERSION="${{ steps.version.outputs.release-version }}"
           # Get commits since last alpha tag
-          LATEST_ALPHA=$(git tag -l "v2.*-alpha.*" --sort=-v:refname | grep -v "v$VERSION" | head -n1)
+          LATEST_ALPHA=$(git tag -l "v2.*-alpha.*" --sort=-v:refname | grep -vxF "v$VERSION" | head -n1)
           
           if [ -n "$LATEST_ALPHA" ]; then
             echo "Generating changelog from $LATEST_ALPHA to HEAD"
@@ -132,13 +132,6 @@ jobs:
           
           # Create CHANGELOG_FULL.md (same content for alpha)
           cp CHANGELOG.md CHANGELOG_FULL.md
-          
-          # Store for release notes
-          {
-            echo "CHANGELOG<<EOF"
-            echo "$COMMITS"
-            echo "EOF"
-          } >> "$GITHUB_ENV"
 
       - name: Create GitHub Release
         env:
