@@ -357,6 +357,8 @@ Apple Home uses the Matter 1.4 **Service Area** cluster for room selection. This
 
 An all-rooms clean started from a controller lists every room ([#562](https://github.com/RiDDiX/home-assistant-matter-hub/issues/562)). Without a current room sensor the first room is marked as the one being cleaned, so the room shown may not be where the robot is. With a current room sensor mapped you see the real room. The cleaned area sensor is not used to move on to the next room for such a job, because the robot may clean in its own order. This needs more than one room. Without a cleaning job sensor, a recharge in the middle of the job ends the room list for the rest of the run. Rooms left unvisited are cleared when the job ends. A clean started from Home Assistant or the vendor app shows no room progress.
 
+Picking rooms while a job runs keeps the current room list until the next start. A start that fails in Home Assistant, or that reports an error before the robot starts cleaning, clears the room list again. With custom service areas, a selection of rooms runs through the areas' own services, not the vacuum's full clean. For the vacuum's own full clean, add a custom area such as "Full Home" with service `vacuum.start` and batch dispatch off, and pick only that area.
+
 ### 3. RVC Run Mode (Google Home, Alexa, etc.)
 
 Each room is also added as a run mode named after the room, e.g. "Kitchen", "Living Room". Picking one starts a clean of that room only.
