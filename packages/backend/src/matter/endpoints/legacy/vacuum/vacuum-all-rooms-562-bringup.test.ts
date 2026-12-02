@@ -5,7 +5,7 @@ import type {
   EntityMappingConfig,
   HomeAssistantEntityInformation,
 } from "@home-assistant-matter-hub/common";
-import { Environment, VariableService } from "@matter/general";
+import { Environment, Observable, VariableService } from "@matter/general";
 import { Endpoint, VendorId } from "@matter/main";
 import { ServiceArea } from "@matter/main/clusters";
 import { ServerNode } from "@matter/main/node";
@@ -39,6 +39,9 @@ let env: Environment;
 let room: string;
 let sqm: number;
 let calls: HomeAssistantAction[];
+let failed: Observable<
+  [entityId: string, action: string, target: string | undefined]
+>;
 let counter = 0;
 let server: ServerNode | undefined;
 
@@ -49,8 +52,13 @@ beforeEach(() => {
   room = "unknown";
   sqm = 0;
   calls = [];
+  failed =
+    Observable<
+      [entityId: string, action: string, target: string | undefined]
+    >();
   env.set(HomeAssistantActions, {
     call: (a: HomeAssistantAction) => calls.push(a),
+    failed,
     // biome-ignore lint/suspicious/noExplicitAny: test stub
   } as any);
   env.set(
@@ -187,6 +195,12 @@ function serviceArea(endpoint: Endpoint): {
 
 const statuses = (endpoint: Endpoint) =>
   serviceArea(endpoint).progress.map((p) => p.status);
+
+// What HomeAssistantActions does once a call failed after its retries (#446)
+async function haCallFails(action = "vacuum.start") {
+  failed.emit("vacuum.robot", action, "vacuum.robot");
+  await delay(40);
+}
 
 describe("#562 all-rooms start from a controller", () => {
   it("lists every area, the first one operating, without a selection", async () => {
@@ -389,5 +403,188 @@ describe("#562 all-rooms start from a controller", () => {
       { areaId: LIVING, status: Operating },
     ]);
     expect(getSession(endpoint).wholeHome).toBe(false);
+  });
+});
+
+describe("a start HA never ran", () => {
+  it("drops the whole-home job, a later HA clean stays external", async () => {
+    const endpoint = await mount(roomSensorMapping);
+
+    await controllerClean(endpoint, []);
+    expect(serviceArea(endpoint).currentArea).toBe(KITCHEN);
+    await haCallFails();
+
+    expect(serviceArea(endpoint).currentArea).toBeNull();
+    expect(serviceArea(endpoint).progress).toEqual([]);
+    expect(getSession(endpoint).activeAreas).toEqual([]);
+    expect(getSession(endpoint).wholeHome).toBe(false);
+    expect(getSession(endpoint).haCleaning).toBe(false);
+
+    // started from HA
+    room = "Living Room";
+    await haState(endpoint, "cleaning");
+    expect(serviceArea(endpoint).progress).toEqual([]);
+    expect(serviceArea(endpoint).currentArea).toBe(LIVING);
+    expect(getSession(endpoint).activeAreas).toEqual([]);
+  });
+
+  it("drops the queued rooms of a sequential job", async () => {
+    const endpoint = await mount({
+      ...noSensorMapping,
+      customServiceAreas: areas.map((a) => ({ ...a, batchDispatch: false })),
+    });
+
+    await controllerClean(endpoint, [KITCHEN, LIVING]);
+    expect(getSession(endpoint).pendingDispatches).toHaveLength(1);
+    await haCallFails("script.clean_room");
+
+    expect(getSession(endpoint).pendingDispatches).toEqual([]);
+    expect(serviceArea(endpoint).currentArea).toBeNull();
+    expect(serviceArea(endpoint).progress).toEqual([]);
+    expect(serviceArea(endpoint).selectedAreas).toEqual([KITCHEN, LIVING]);
+
+    await haState(endpoint, "docked");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("keeps the job when another call fails", async () => {
+    const endpoint = await mount(noSensorMapping);
+
+    await controllerClean(endpoint, []);
+    await haCallFails("vacuum.set_fan_speed");
+
+    expect(getSession(endpoint).wholeHome).toBe(true);
+    expect(getSession(endpoint).startAction).toEqual({
+      action: "vacuum.start",
+    });
+    expect(serviceArea(endpoint).currentArea).toBe(KITCHEN);
+    expect(statuses(endpoint)).toEqual([Operating, Pending]);
+  });
+
+  it("drops the job when HA reports an error before cleaning", async () => {
+    const endpoint = await mount(noSensorMapping);
+
+    await controllerClean(endpoint, []);
+    await haState(endpoint, "error");
+
+    expect(getSession(endpoint).startAction).toBeUndefined();
+    expect(getSession(endpoint).activeAreas).toEqual([]);
+    expect(serviceArea(endpoint).progress).toEqual([]);
+    expect(serviceArea(endpoint).currentArea).toBeNull();
+  });
+
+  it("keeps the job once HA reported cleaning", async () => {
+    const endpoint = await mount(noSensorMapping);
+
+    await controllerClean(endpoint, []);
+    await haState(endpoint, "cleaning");
+    await haCallFails();
+
+    expect(getSession(endpoint).wholeHome).toBe(true);
+    expect(serviceArea(endpoint).currentArea).toBe(KITCHEN);
+    expect(statuses(endpoint)).toEqual([Operating, Pending]);
+  });
+});
+
+describe("selectAreas during a job", () => {
+  it("keeps progress and the operating room", async () => {
+    const endpoint = await mount(noSensorMapping);
+
+    await controllerClean(endpoint, []);
+    await haState(endpoint, "cleaning");
+    await endpoint.act(async (agent) => {
+      // biome-ignore lint/suspicious/noExplicitAny: drive the controller command
+      await (agent as any).serviceArea.selectAreas({ newAreas: [LIVING] });
+    });
+
+    expect(serviceArea(endpoint).selectedAreas).toEqual([LIVING]);
+    expect(serviceArea(endpoint).currentArea).toBe(KITCHEN);
+    expect(statuses(endpoint)).toEqual([Operating, Pending]);
+  });
+
+  it("the next start uses the new selection", async () => {
+    const endpoint = await mount(noSensorMapping);
+
+    await controllerClean(endpoint, []);
+    await haState(endpoint, "cleaning");
+    await controllerClean(endpoint, [LIVING]);
+
+    expect(getSession(endpoint).wholeHome).toBe(false);
+    expect(getSession(endpoint).activeAreas).toEqual([LIVING]);
+    expect(serviceArea(endpoint).currentArea).toBe(LIVING);
+    expect(serviceArea(endpoint).progress).toEqual([
+      { areaId: LIVING, status: Operating },
+    ]);
+  });
+
+  it("a following start without job rooms clears them", async () => {
+    const endpoint = await mount({ entityId: "vacuum.robot" });
+    // biome-ignore lint/suspicious/noExplicitAny: read cluster state
+    const home = (endpoint.state as any).serviceArea.supportedAreas[0].areaId;
+
+    await controllerClean(endpoint, [home]);
+    await haState(endpoint, "cleaning");
+    expect(statuses(endpoint)).toEqual([Operating]);
+    await controllerClean(endpoint, []);
+
+    expect(getSession(endpoint).activeAreas).toEqual([]);
+    expect(serviceArea(endpoint).progress).toEqual([]);
+    expect(serviceArea(endpoint).currentArea).toBeNull();
+  });
+
+  it("resets after a controller stop before HA reports docked", async () => {
+    const endpoint = await mount(roomSensorMapping);
+
+    await controllerClean(endpoint, []);
+    room = "Kitchen";
+    await haState(endpoint, "cleaning");
+    await controllerStart(endpoint, RvcSupportedRunMode.Idle);
+    await endpoint.act(async (agent) => {
+      // biome-ignore lint/suspicious/noExplicitAny: drive the controller command
+      await (agent as any).serviceArea.selectAreas({ newAreas: [LIVING] });
+    });
+
+    expect(serviceArea(endpoint).currentArea).toBeNull();
+    expect(serviceArea(endpoint).progress).toEqual([
+      { areaId: LIVING, status: Pending },
+    ]);
+  });
+
+  it("resets during a clean started from HA, as before", async () => {
+    const endpoint = await mount(roomSensorMapping);
+
+    room = "Kitchen";
+    await haState(endpoint, "cleaning");
+    expect(serviceArea(endpoint).currentArea).toBe(KITCHEN);
+    await endpoint.act(async (agent) => {
+      // biome-ignore lint/suspicious/noExplicitAny: drive the controller command
+      await (agent as any).serviceArea.selectAreas({ newAreas: [LIVING] });
+    });
+
+    expect(serviceArea(endpoint).currentArea).toBeNull();
+    expect(serviceArea(endpoint).progress).toEqual([
+      { areaId: LIVING, status: Pending },
+    ]);
+  });
+
+  it("resets progress and the room when idle, as before", async () => {
+    const endpoint = await mount(roomSensorMapping);
+
+    await controllerClean(endpoint, []);
+    room = "Kitchen";
+    await haState(endpoint, "cleaning");
+    await controllerStart(endpoint, RvcSupportedRunMode.Idle);
+    await haState(endpoint, "docked");
+    expect(statuses(endpoint)).toEqual([Completed, Skipped]);
+
+    await endpoint.act(async (agent) => {
+      // biome-ignore lint/suspicious/noExplicitAny: drive the controller command
+      await (agent as any).serviceArea.selectAreas({ newAreas: [LIVING] });
+    });
+    expect(serviceArea(endpoint).selectedAreas).toEqual([LIVING]);
+    expect(serviceArea(endpoint).currentArea).toBeNull();
+    expect(serviceArea(endpoint).progress).toEqual([
+      { areaId: LIVING, status: Pending },
+    ]);
   });
 });

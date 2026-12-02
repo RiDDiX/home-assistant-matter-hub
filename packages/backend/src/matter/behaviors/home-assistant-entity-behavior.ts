@@ -59,9 +59,13 @@ export class HomeAssistantEntityBehavior extends Behavior {
   // #446: the command already returned success, only assertAvailable can
   // still fail it. Drop the optimistic holds and re-apply the HA state so the
   // subscription shows the truth.
-  private rollback(entityId: string) {
+  private rollback(
+    entityId: string,
+    action: string,
+    target: string | undefined,
+  ) {
     if (entityId !== this.entityId) return;
-    this.events.actionFailed.emit();
+    this.events.actionFailed.emit(action, target);
     updateEntityState(this.endpoint).catch(() => {});
   }
 
@@ -117,6 +121,6 @@ export namespace HomeAssistantEntityBehavior {
   export class Events extends EventEmitter {
     entity$Changed = AsyncObservable<HomeAssistantEntityInformation>();
     // an HA call this entity issued failed, see rollback()
-    actionFailed = Observable<[]>();
+    actionFailed = Observable<[action: string, target: string | undefined]>();
   }
 }

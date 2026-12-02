@@ -164,6 +164,8 @@ describe("changeToMode(Cleaning) room order (#368)", () => {
       trySetCurrentArea: proto.trySetCurrentArea,
       updateProgress: proto.updateProgress,
       restoreParkedAreas: proto.restoreParkedAreas,
+      clearAreaProgress: proto.clearAreaProgress,
+      dispatchStart: proto.dispatchStart,
       showRunning: proto.showRunning,
     };
 

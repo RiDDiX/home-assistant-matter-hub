@@ -99,6 +99,8 @@ export interface CleaningSession {
   /** HA reported cleaning last, or a controller start is on its way. A
    *  late cleaning update after a controller stop is not a new clean. */
   haCleaning: boolean;
+  /** The call of a controller start HA has not reported cleaning for yet. */
+  startAction?: HomeAssistantAction;
   /** Run mode before HA reported unavailable or unknown, so the update
    *  after the blip compares against it instead of the offline Idle. */
   modeBeforeOffline?: number;
@@ -177,6 +179,54 @@ class RvcRunModeServerBase extends Base {
       offline: true,
       lock: true,
     });
+    this.reactTo(homeAssistant.events.actionFailed, this.dropFailedStart, {
+      offline: true,
+      lock: true,
+    });
+  }
+
+  /**
+   * The start call failed in HA (#446), so the rooms, queue and operating
+   * area it set up are not real. Other failed calls leave the job alone.
+   * Limit: after a newer call on the entity HomeAssistantActions does not
+   * emit the start's failure, so only an HA error state ends that start.
+   */
+  private dropFailedStart(action: string, target: string | undefined) {
+    const s = getSession(this.endpoint);
+    const start = s.startAction;
+    if (!start || s.observedCleaning || action !== start.action) return;
+    // the target HomeAssistantActions resolves for a call
+    const startTarget =
+      start.target === false
+        ? undefined
+        : start.target || this.agent.get(HomeAssistantEntityBehavior).entityId;
+    if (target === startTarget) this.abandonStart();
+  }
+
+  /** A start that never ran: nothing was cleaned, show no rooms. */
+  private abandonStart() {
+    const s = getSession(this.endpoint);
+    resetSession(s);
+    this.clearAreaProgress();
+    s.haCleaning = false;
+    s.startAction = undefined;
+    this.restoreParkedAreas();
+  }
+
+  /** Dispatch a start and remember its call for dropFailedStart. */
+  private dispatchStart(action: HomeAssistantAction) {
+    this.agent.get(HomeAssistantEntityBehavior).callAction(action);
+    getSession(this.endpoint).startAction = action;
+  }
+
+  private clearAreaProgress() {
+    try {
+      const serviceArea = this.agent.get(ServiceAreaBehavior);
+      progressState(serviceArea).progress = [];
+      serviceArea.state.currentArea = null;
+    } catch {
+      // ServiceArea not available
+    }
   }
 
   private update(entity: HomeAssistantEntityInformation) {
@@ -208,10 +258,20 @@ class RvcRunModeServerBase extends Base {
     s.modeBeforeOffline = undefined;
     this.renameAreas(entity.state);
 
+    // An error before HA ever reported cleaning: the start never ran
+    if (
+      entity.state.state === "error" &&
+      s.startAction &&
+      !s.observedCleaning
+    ) {
+      this.abandonStart();
+    }
+
     // changeToMode already set currentMode=Cleaning, so the cleaning event
     // often arrives without a transition. Latch the flag here instead.
     if (newMode === RvcSupportedRunMode.Cleaning) {
       s.observedCleaning = true;
+      s.startAction = undefined;
     }
     const wasHaCleaning = s.haCleaning;
     s.haCleaning = newMode === RvcSupportedRunMode.Cleaning;
@@ -276,13 +336,7 @@ class RvcRunModeServerBase extends Base {
           if (s.activeAreas.every((id) => s.completedAreas.has(id))) {
             resetSession(s);
           } else if (s.wholeHome) {
-            try {
-              const serviceArea = this.agent.get(ServiceAreaBehavior);
-              progressState(serviceArea).progress = [];
-              serviceArea.state.currentArea = null;
-            } catch {
-              // ServiceArea not available
-            }
+            this.clearAreaProgress();
             resetSession(s);
           }
           this.restoreParkedAreas();
@@ -832,6 +886,7 @@ class RvcRunModeServerBase extends Base {
     this.restoreParkedAreas();
     resetSession(s);
     s.observedCleaning = false;
+    s.startAction = undefined;
     s.modeBeforeOffline = undefined;
   }
 
@@ -895,7 +950,7 @@ class RvcRunModeServerBase extends Base {
         serviceArea.state.selectedAreas = [...s.activeAreas];
         s.cleanedAreaBaseline = this.readCleanedAreaSqm();
         this.trySetCurrentArea(s.activeAreas[0]);
-        homeAssistant.callAction(this.state.config.start(void 0, this.agent));
+        this.dispatchStart(this.state.config.start(void 0, this.agent));
         this.showRunning();
         this.state.currentMode = newMode;
         return {
@@ -908,9 +963,8 @@ class RvcRunModeServerBase extends Base {
         const areaId = this.findAreaIdForMode(newMode);
         resetSession(s, areaId !== null ? [areaId] : []);
         this.trySetCurrentArea(areaId);
-        homeAssistant.callAction(
-          this.state.config.cleanRoom(newMode, this.agent),
-        );
+        if (areaId === null) this.clearAreaProgress();
+        this.dispatchStart(this.state.config.cleanRoom(newMode, this.agent));
         this.showRunning();
         this.state.currentMode = newMode;
         return {
@@ -949,7 +1003,9 @@ class RvcRunModeServerBase extends Base {
         } catch {
           // ServiceArea not available
         }
-        homeAssistant.callAction(this.state.config.start(void 0, this.agent));
+        // no job rooms: show none, not the last job's
+        if (s.activeAreas.length === 0) this.clearAreaProgress();
+        this.dispatchStart(this.state.config.start(void 0, this.agent));
         this.showRunning();
         break;
       }
