@@ -646,6 +646,13 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1022:**
+- **Update notes in the add-on changelog** ([#560](https://github.com/RiDDiX/home-assistant-matter-hub/discussions/560)): the "Read this before updating" notes of a stable version are copied as a warning box to the top of that version's release notes. Home Assistant shows only the add-on changelog, so the notes now appear in the update dialog and in the GitHub release. This takes effect with the next stable release.
+
+**v2.2.0-alpha.1021:**
+- **Failed vacuum start clears the rooms** ([#562](https://github.com/RiDDiX/home-assistant-matter-hub/issues/562)): when the start of a clean fails in Home Assistant, or the vacuum reports an error before it starts cleaning, the room list and the room shown as being cleaned are cleared instead of staying on a docked robot. Other failed calls, such as a suction change, leave the job alone.
+- **Room selection during a clean** ([#562](https://github.com/RiDDiX/home-assistant-matter-hub/issues/562)): picking rooms while a job with rooms runs keeps the current room list until the next start, so Apple Home no longer drops back to Preparing.
+
 **v2.2.0-alpha.1020:**
 - **Dreame fault codes** ([#568](https://github.com/RiDDiX/home-assistant-matter-hub/issues/568)): a Dreame vacuum (`dreame_vacuum`) in error reports the cause from its `faults` attribute instead of Stuck. An empty clean water tank shows as WaterTankEmpty, other unambiguous codes map to DustBinFull, DirtyWaterTankMissing, Stuck and FailedToFindChargingDock, and unknown codes use UnableToCompleteOperation with the Dreame text. See [Dreame operational errors](./devices/robot-vacuum.md#dreame-operational-errors).
 - **Clean mode changes that cannot be sent** ([#568](https://github.com/RiDDiX/home-assistant-matter-hub/issues/568)): when the cleaning mode, suction or mop select is unavailable or has no matching option, the controller gets a failure and keeps the previous mode instead of showing a mode the vacuum never received. On Dreame, picking a suction level in mop mode still switches the vacuum to vacuuming first.

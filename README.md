@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.0 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1020 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1022 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -645,6 +645,13 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1022:**
+- **Update notes in the add-on changelog** ([#560](https://github.com/RiDDiX/home-assistant-matter-hub/discussions/560)): the "Read this before updating" notes of a stable version are copied as a warning box to the top of that version's release notes. Home Assistant shows only the add-on changelog, so the notes now appear in the update dialog and in the GitHub release. This takes effect with the next stable release.
+
+**v2.2.0-alpha.1021:**
+- **Failed vacuum start clears the rooms** ([#562](https://github.com/RiDDiX/home-assistant-matter-hub/issues/562)): when the start of a clean fails in Home Assistant, or the vacuum reports an error before it starts cleaning, the room list and the room shown as being cleaned are cleared instead of staying on a docked robot. Other failed calls, such as a suction change, leave the job alone.
+- **Room selection during a clean** ([#562](https://github.com/RiDDiX/home-assistant-matter-hub/issues/562)): picking rooms while a job with rooms runs keeps the current room list until the next start, so Apple Home no longer drops back to Preparing.
 
 **v2.2.0-alpha.1020:**
 - **Dreame fault codes** ([#568](https://github.com/RiDDiX/home-assistant-matter-hub/issues/568)): a Dreame vacuum (`dreame_vacuum`) in error reports the cause from its `faults` attribute instead of Stuck. An empty clean water tank shows as WaterTankEmpty, other unambiguous codes map to DustBinFull, DirtyWaterTankMissing, Stuck and FailedToFindChargingDock, and unknown codes use UnableToCompleteOperation with the Dreame text. See [Dreame operational errors](https://riddix.github.io/home-assistant-matter-hub/devices/robot-vacuum#dreame-operational-errors).
