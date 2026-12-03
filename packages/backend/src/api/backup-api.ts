@@ -222,14 +222,15 @@ export function backupApi(
               await restorePluginState(zipDirectory, bridge.id, dir);
               return { identity, icon };
             },
-            async (install) => {
+            async (install, { identity }) => {
               // Stop existing Matter and plugin writers before touching their files.
               if (live && live.data.status !== BridgeStatus.Stopped) {
                 await live.stop();
                 if (isActive(live))
                   throw new Error(`Bridge ${bridge.id} did not stop`);
               }
-              install();
+              // live keys the snapshot lacks (fabrics, sessions) must not mix in
+              install(identity ? [bridge.id] : []);
               const saveBridge = () => bridgeStorage.add(data);
               if (requests.length > 0) {
                 await mappingStorage.restoreMappings(
@@ -286,6 +287,11 @@ export function backupApi(
       }
     }
 
+    // The running storages would write their stale memory over the restored
+    // app files, so the restart is not left to the user. A stopped node keeps
+    // its fabrics in memory too, a start would run them instead of the
+    // restored identity.
+    const restarting = appRestored || identitiesRestored > 0;
     res.status(bridgesRestored === 0 && errors.length > 0 ? 207 : 200).json({
       bridgesRestored,
       bridgesSkipped,
@@ -295,11 +301,9 @@ export function backupApi(
       errors,
       restartRequired:
         bridgesRestored > 0 || identitiesRestored > 0 || appRestored,
-      // The running storages would write their stale memory over the restored
-      // app files, so the restart is not left to the user.
-      restarting: appRestored,
+      restarting,
     });
-    if (appRestored) scheduleRestart();
+    if (restarting) scheduleRestart();
   }
 
   router.get("/download", async (req, res) => {
@@ -744,10 +748,15 @@ function validateRestoreTarget(base: string, relative: string): void {
   }
 }
 
+// install(replace) moves each replaced directory aside whole first, so files
+// the archive lacks do not survive. Rollback brings the directory back.
 async function withStagedFiles<T>(
   storageLocation: string,
   stage: (dir: string) => Promise<T>,
-  apply: (install: () => void) => Promise<void>,
+  apply: (
+    install: (replace?: readonly string[]) => void,
+    staged: T,
+  ) => Promise<void>,
 ): Promise<T> {
   const work = fs.mkdtempSync(path.join(storageLocation, ".restore-"));
   const incoming = path.join(work, "incoming");
@@ -765,7 +774,17 @@ async function withStagedFiles<T>(
         path.relative(incoming, path.join(entry.parentPath, entry.name)),
       );
     for (const file of files) validateRestoreTarget(storageLocation, file);
-    await apply(() => {
+    await apply((replace = []) => {
+      for (const dir of replace) {
+        const target = path.join(storageLocation, dir);
+        if (!fs.existsSync(target)) continue;
+        const saved = path.join(previous, dir);
+        fs.renameSync(target, saved);
+        undo.push(() => {
+          fs.rmSync(target, { recursive: true, force: true });
+          fs.renameSync(saved, target);
+        });
+      }
       for (const file of files) {
         validateRestoreTarget(storageLocation, file);
         const target = path.join(storageLocation, file);
@@ -788,7 +807,7 @@ async function withStagedFiles<T>(
           else fs.unlinkSync(target);
         });
       }
-    });
+    }, staged);
     return staged;
   } catch (error) {
     const rollbackErrors: unknown[] = [];

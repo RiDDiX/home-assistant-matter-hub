@@ -705,15 +705,16 @@ describe("restore staging", () => {
 
   it("replaces a file where hard links are not supported", async () => {
     const storageLocation = join(dir, "no-links");
-    const keys = join(storageLocation, ID, "keys");
-    mkdirSync(join(storageLocation, ID), { recursive: true });
-    writeFileSync(keys, "original");
+    // identity directories move whole, a root file still goes file by file
+    const state = join(storageLocation, `plugin-state-${ID}.json`);
+    mkdirSync(storageLocation, { recursive: true });
+    writeFileSync(state, "original");
     const link = vi.spyOn(fs, "linkSync").mockImplementation(() => {
       throw new Error("EPERM: operation not permitted, link");
     });
     const zip = await zipOf({
       "backup.json": backupJson,
-      [`identity/${ID}/keys`]: "replacement",
+      [`plugin-state/${ID}.json`]: "replacement",
     });
     try {
       await withRouter(
@@ -733,7 +734,7 @@ describe("restore staging", () => {
     } finally {
       link.mockRestore();
     }
-    expect(readFileSync(keys, "utf-8")).toBe("replacement");
+    expect(readFileSync(state, "utf-8")).toBe("replacement");
   });
 
   it("reports app-wide data as not restored when a bridge fails", async () => {
@@ -821,8 +822,10 @@ describe("restore while the bridge runs", () => {
     const identityDir = join(storageLocation, ID);
     const original = join(identityDir, "keys");
     const added = join(identityDir, "new-keys");
+    const liveOnly = join(identityDir, "live-only");
     mkdirSync(added, { recursive: true });
     writeFileSync(original, "original");
+    writeFileSync(liveOnly, "live");
     const data = { status: "running" };
     const live = {
       data,
@@ -868,12 +871,65 @@ describe("restore while the bridge runs", () => {
         expect(live.stop).toHaveBeenCalledOnce();
         expect(live.start).toHaveBeenCalledOnce();
         expect(readFileSync(original, "utf-8")).toBe("original");
+        expect(readFileSync(liveOnly, "utf-8")).toBe("live");
         expect(existsSync(added)).toBe(false);
       },
       undefined,
       bridgeService,
       storage,
       storageLocation,
+    );
+  });
+
+  it("replaces the Matter storage with the snapshot and restarts", async () => {
+    kill.mockClear();
+    const storageLocation = join(dir, "replace-identity");
+    const identityDir = join(storageLocation, ID);
+    mkdirSync(join(identityDir, "sessions"), { recursive: true });
+    writeFileSync(join(identityDir, "keys"), "live");
+    writeFileSync(join(identityDir, "sessions", "peer"), "live");
+    const data = { status: "running" };
+    const live = {
+      data,
+      stop: vi.fn(async () => {
+        data.status = "stopped";
+      }),
+      start: vi.fn(),
+    };
+    const bridgeService = {
+      bridges: [live],
+      get: () => live,
+    } as unknown as BridgeService;
+    const zip = await zipOf({
+      "backup.json": JSON.stringify({
+        version: 2,
+        bridges: bridgeStorage.bridges,
+        entityMappings: {},
+        includesIdentity: true,
+      }),
+      [`identity/${ID}/keys`]: "backup",
+      [`identity/${ID}/fabrics`]: "backup",
+    });
+    await withRouter(
+      async (base) => {
+        const res = await fetch(`${base}/backup/restore`, restoreForm(zip));
+        expect(await res.json()).toMatchObject({
+          identitiesRestored: 1,
+          errors: [],
+          restarting: true,
+        });
+      },
+      undefined,
+      bridgeService,
+      undefined,
+      storageLocation,
+    );
+    expect(readdirSync(identityDir).sort()).toEqual(["fabrics", "keys"]);
+    expect(readFileSync(join(identityDir, "keys"), "utf-8")).toBe("backup");
+    // a start would run the stale in-memory node, the restart loads the files
+    expect(live.start).not.toHaveBeenCalled();
+    await vi.waitFor(() =>
+      expect(kill).toHaveBeenCalledWith(process.pid, "SIGTERM"),
     );
   });
 

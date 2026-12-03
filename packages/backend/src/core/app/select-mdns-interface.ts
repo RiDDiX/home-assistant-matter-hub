@@ -13,12 +13,11 @@ export interface MdnsInterfaceChoice {
   // tunnel by name; with more than one, those on a Docker IPv4 range drop out
   // (#482). Falls back to every external interface when nothing else is left.
   readonly candidates: readonly MdnsInterfaceAddrs[];
-  // True when an external interface carries a global IPv6 that mDNS would
-  // advertise but a controller may not reach on the LAN (#361).
+  // True when a LAN candidate carries a global IPv6 that mDNS would advertise
+  // but a controller may not reach on the LAN (#361). matter.js answers each
+  // interface with its own addresses, so Docker, tunnel and Thread links do
+  // not count.
   readonly hasGlobalIpv6: boolean;
-  // True when an OpenThread/OTBR interface (wpan*/otbr*) is present. Its
-  // mesh-local fd:: ULA gets advertised but controllers cannot route to it.
-  readonly hasThreadInterface: boolean;
 }
 
 type RawInterfaces = Record<
@@ -66,12 +65,10 @@ export function describeInterface(i: MdnsInterfaceAddrs): string {
 
 export function selectMdnsInterface(raw: RawInterfaces): MdnsInterfaceChoice {
   const external: MdnsInterfaceAddrs[] = [];
-  const threadLike: string[] = [];
   for (const [name, addrs] of Object.entries(raw)) {
     if (!addrs) continue;
     const usable = addrs.filter((a) => !a.internal);
     if (usable.length === 0) continue;
-    if (THREAD_NAME.test(name)) threadLike.push(name);
     const ipv4 = usable
       .filter((a) => a.family === "IPv4")
       .map((a) => a.address);
@@ -97,9 +94,22 @@ export function selectMdnsInterface(raw: RawInterfaces): MdnsInterfaceChoice {
       : lan.length > 0
         ? lan
         : external;
-  const hasGlobalIpv6 = external.some((i) =>
+  const hasGlobalIpv6 = candidates.some((i) =>
     i.ipv6.some((a) => !isLinkLocalOrUla(a)),
   );
-  const hasThreadInterface = threadLike.length > 0;
-  return { candidates, hasGlobalIpv6, hasThreadInterface };
+  return { candidates, hasGlobalIpv6 };
+}
+
+// /proc/net/ipv6_route columns: dest, prefix length, src, src prefix length,
+// next hop, metric, refcount, use, flags, device. OTBR can add fc00::/7 via
+// wpan0, which pulls replies to other ULA VLANs into the mesh (#388).
+export function hasOtbrUlaRoute(ipv6Route: string): boolean {
+  return ipv6Route.split("\n").some((line) => {
+    const col = line.trim().split(/\s+/);
+    return (
+      col[0] === "fc000000000000000000000000000000" &&
+      col[1] === "07" &&
+      THREAD_NAME.test(col[9] ?? "")
+    );
+  });
 }

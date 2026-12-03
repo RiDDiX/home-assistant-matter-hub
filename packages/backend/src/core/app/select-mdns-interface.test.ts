@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { selectMdnsInterface } from "./select-mdns-interface.js";
+import {
+  hasOtbrUlaRoute,
+  selectMdnsInterface,
+} from "./select-mdns-interface.js";
 
 function v4(address: string, internal = false) {
   return { family: "IPv4", address, internal };
@@ -122,24 +125,49 @@ describe("selectMdnsInterface", () => {
     expect(choice.hasGlobalIpv6).toBe(false);
   });
 
-  it("flags an OTBR/Thread interface and still suggests the LAN one (#388)", () => {
+  it("never suggests an OTBR/Thread interface (#388)", () => {
     const choice = selectMdnsInterface({
       lo: [v4("127.0.0.1", true)],
       eth0: [v4("192.168.1.5"), v6("fd10::1"), v6("fe80::5")],
       wpan0: [v6("fd11::1"), v6("fe80::aaaa")],
     });
-    expect(choice.hasThreadInterface).toBe(true);
     // A Thread mesh-local ULA is not global, so the IPv6 gate misses it.
     expect(choice.hasGlobalIpv6).toBe(false);
     // wpan0 is never a LAN candidate.
     expect(choice.candidates.map((i) => i.name)).toEqual(["eth0"]);
   });
 
-  it("does not flag a host without a Thread interface", () => {
+  it("does not flag a global IPv6 that only Docker, tunnel or Thread links carry", () => {
     const choice = selectMdnsInterface({
       lo: [v4("127.0.0.1", true)],
-      eth0: [v4("192.168.1.5"), v6("fd10::1")],
+      eth0: [v4("192.168.1.5"), v6("fd10::1"), v6("fe80::5")],
+      docker0: [v4("172.17.0.1"), v6("2001:db8:1::1")],
+      tailscale0: [v4("100.101.1.2"), v6("2001:db8:2::1")],
+      wpan0: [v6("fd11::1"), v6("2001:db8:3::1")],
     });
-    expect(choice.hasThreadInterface).toBe(false);
+    expect(choice.hasGlobalIpv6).toBe(false);
+  });
+});
+
+describe("hasOtbrUlaRoute", () => {
+  const route = (dest: string, prefix: string, device: string) =>
+    `${dest} ${prefix} 00000000000000000000000000000000 00 00000000000000000000000000000000 00000400 00000001 00000000 00000001 ${device.padStart(8)}`;
+  const ula = "fc000000000000000000000000000000";
+  const linkLocal = route("fe800000000000000000000000000000", "40", "eth0");
+
+  it("finds fc00::/7 via wpan0", () => {
+    expect(
+      hasOtbrUlaRoute([linkLocal, route(ula, "07", "wpan0")].join("\n")),
+    ).toBe(true);
+  });
+
+  it("ignores fc00::/7 on another device", () => {
+    expect(hasOtbrUlaRoute(route(ula, "07", "eth0"))).toBe(false);
+  });
+
+  it("ignores a host without the route", () => {
+    expect(hasOtbrUlaRoute(linkLocal)).toBe(false);
+    expect(hasOtbrUlaRoute(route(ula, "08", "wpan0"))).toBe(false);
+    expect(hasOtbrUlaRoute("")).toBe(false);
   });
 });
