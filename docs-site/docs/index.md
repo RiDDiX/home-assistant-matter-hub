@@ -646,6 +646,15 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1024:**
+- **Google Home and older bridges** ([#545](https://github.com/RiDDiX/home-assistant-matter-hub/issues/545)): a bridge paired before v2.1.0 can still carry temperature sensors merged with humidity or pressure into one Matter device. The logs in #545 and #549 point to Google Home ignoring new and removed devices on such a bridge. Since v2.1.0-alpha.1006 every reading is its own device. If Google still shows no new devices after the update, remove the bridge in Google Home and pair it again.
+- **Software version of older bridges** ([#545](https://github.com/RiDDiX/home-assistant-matter-hub/issues/545)): a bridge created on an older version kept telling controllers that version, for example 2.0.48. It now reports the version that is running.
+- **Bridge changes run in order**: edits, priority changes, imports and deletes of one bridge now run one after the other in the order they arrive. Before, two of them could overlap, so one save could undo another or fail with "Port already in use" on the bridge's own port. Importing a bridge that failed to load can now reuse its port.
+- **Vacuum room switches**: a room switch that could not be added or removed is tried again on the next refresh, with one warning instead of one per refresh.
+- **Roborock rooms**: the room lookup stops after `--ha-message-timeout` like other Home Assistant calls, so a Roborock integration that never answers no longer holds up the device refresh.
+- **Unique names**: select options with the same text, and rooms with the same name on one map, now show as "Name" and "Name 2", because Matter needs unique labels there.
+- **Refresh interval**: `--home-assistant-refresh-interval` is kept between 10 and 86400 seconds. A value that is not a number falls back to 60.
+
 **v2.2.0-alpha.1023:**
 - **OTBR warning only with the route**: the startup warning about the OTBR route trap now appears only when the host really has the `fc00::/7` route on the Thread interface, not whenever an OpenThread interface exists. The route can only break replies after a controller has reached the bridge, so it never explains a pairing attempt that never arrives.
 - **Network check**: the global IPv6 warning and the IPv4 check only look at the interfaces the bridge advertises, so Docker, tunnel and Thread links no longer trigger them. The warning about several unpaired bridges is gone, because matter.js 0.18.1 answers for every unpaired bridge and Alexa finds each of them.
