@@ -27,10 +27,22 @@ const logger = Logger.get("HomeAssistantRegistry");
 // shortcut: groups still incomplete after 60s use auto-refresh; revisit if controllers still rediscover devices.
 const STARTUP_WAIT_MS = 60_000;
 const INCOMPLETE_REFRESH_RETRIES = 3;
+const MIN_REFRESH_INTERVAL_S = 10;
+// setInterval takes at most 2^31-1 ms, anything above fires every 1 ms
+const MAX_REFRESH_INTERVAL_S = 86_400;
 // a failed label or area query fails only the first attempts of the first
 // load, later ones load without it so a query that never works cannot block
 // the snapshot. A refusal no retry can change is never retried.
 const STRICT_LIST_ATTEMPTS = 3;
+
+// A 0, negative or NaN flag would turn the timer into back to back reloads.
+function clampRefreshInterval(seconds: number): number {
+  if (!Number.isFinite(seconds)) return 60;
+  return Math.min(
+    Math.max(seconds, MIN_REFRESH_INTERVAL_S),
+    MAX_REFRESH_INTERVAL_S,
+  );
+}
 
 export type HomeAssistantDevices = Record<string, HomeAssistantDeviceRegistry>;
 export type HomeAssistantEntities = Record<string, HomeAssistantEntityRegistry>;
@@ -224,7 +236,7 @@ export class HomeAssistantRegistry extends Service {
       } finally {
         refreshing = false;
       }
-    }, this.options.refreshInterval * 1000);
+    }, clampRefreshInterval(this.options.refreshInterval) * 1000);
   }
 
   // Every device refresh that ends incomplete calls this, also one finishing

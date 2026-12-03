@@ -15,7 +15,6 @@ import {
   VacuumDeviceFeature,
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
-import { callService } from "home-assistant-js-websocket";
 import { keys, pickBy, values } from "lodash-es";
 import { convertPressureToHpa } from "../../utils/converters/pressure.js";
 import { sendHaMessage } from "../../utils/send-ha-message.js";
@@ -700,16 +699,20 @@ export class BridgeRegistry {
     if (!this.client) return [];
 
     try {
-      const raw = await callService(
+      // sendHaMessage, not callService: a hung call would block the refresh chain
+      const raw = await sendHaMessage<unknown>(
         this.client.connection,
-        "roborock",
-        "get_maps",
-        undefined,
-        { entity_id: entityId },
-        true,
+        {
+          type: "call_service",
+          domain: "roborock",
+          service: "get_maps",
+          target: { entity_id: entityId },
+          return_response: true,
+        },
+        this.client.messageTimeoutMs,
       );
 
-      // callService with returnResponse=true returns { context, response: { ... } }
+      // call_service with return_response returns { context, response: { ... } }
       const wrapper = raw as Record<string, unknown> | undefined;
       const responseData =
         (wrapper?.response as Record<string, unknown>) ?? wrapper;

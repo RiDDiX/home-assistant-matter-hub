@@ -212,11 +212,17 @@ export abstract class BridgeBase<
       }
     }
     // Prune stale entries from lastSyncedStates for entities that were removed
-    const currentEntityIds = new Set(
-      this.topLevelEndpoints().map(
-        (p) => (p as { entityId?: string }).entityId,
-      ),
-    );
+    // same keys as forceSync, a composed child carries its own entity id
+    const currentEntityIds = new Set<string>();
+    for (const endpoint of this.entityEndpoints()) {
+      try {
+        currentEntityIds.add(
+          endpoint.stateOf(HomeAssistantEntityBehavior).entity.entity_id,
+        );
+      } catch {
+        // unreadable, forceSync skips it too
+      }
+    }
     for (const entityId of this.lastSyncedStates.keys()) {
       if (!currentEntityIds.has(entityId)) {
         this.lastSyncedStates.delete(entityId);

@@ -14,7 +14,11 @@ function storedBridge(id: string, port: number): BridgeData {
   } as unknown as BridgeData;
 }
 
-function makeService(stored: BridgeData[], factory: BridgeFactory) {
+function makeService(
+  stored: BridgeData[],
+  factory: BridgeFactory,
+  basicInformation = {},
+) {
   const svc = new BridgeService(
     {
       bridges: stored,
@@ -23,7 +27,7 @@ function makeService(stored: BridgeData[], factory: BridgeFactory) {
     } as unknown as BridgeStorage,
     factory,
     {
-      basicInformation: {},
+      basicInformation,
       autoRecovery: false,
     } as unknown as BridgeServiceProps,
   );
@@ -184,5 +188,41 @@ describe("BridgeService initialize", () => {
 
     expect(svc.get("a")?.data).not.toHaveProperty("countryCode");
     expect(svc.get("b")?.data.countryCode).toBe("DE");
+  });
+
+  it("reports the running software version on a bridge created by an old release", async () => {
+    const factory = {
+      create: vi.fn(async (data: BridgeData) => fakeBridge(data)),
+    } as unknown as BridgeFactory;
+    const stored = {
+      ...storedBridge("a", 5540),
+      basicInformation: {
+        vendorId: 0xfff1,
+        vendorName: "t0bst4r",
+        productId: 0x8000,
+        productName: "MatterHub",
+        productLabel: "Home Assistant Matter Hub",
+        hardwareVersion: 2025,
+        hardwareVersionString: "2025",
+        softwareVersion: 2025,
+        softwareVersionString: "2.0.48",
+      },
+    } as BridgeData;
+    const svc = await makeService([stored], factory, {
+      vendorId: 0xfff1,
+      vendorName: "riddix",
+      productId: 0x8000,
+      productName: "MatterHub",
+      productLabel: "Home Assistant Matter Hub",
+      hardwareVersion: 2026,
+      softwareVersion: 2026,
+      softwareVersionString: "2.2.0-alpha.1023",
+    });
+
+    expect(svc.get("a")?.data.basicInformation).toEqual({
+      ...stored.basicInformation,
+      softwareVersion: 2026,
+      softwareVersionString: "2.2.0-alpha.1023",
+    });
   });
 });

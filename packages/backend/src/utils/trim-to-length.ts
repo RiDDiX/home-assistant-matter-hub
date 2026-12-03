@@ -29,3 +29,26 @@ export function cutToBytes(value: string, maxBytes: number): string {
   }
   return trimmed;
 }
+
+// Matter wants these labels unique per scope (a list, a map), and the cut can
+// make two equal, so a repeat gets " 2", " 3" within maxBytes.
+export function uniqueLabels(
+  values: readonly string[],
+  maxBytes: number,
+  scopes?: readonly string[],
+): string[] {
+  const used = new Map<string, Set<string>>();
+  return values.map((value, index) => {
+    const scope = scopes?.[index] ?? "";
+    const taken = used.get(scope) ?? new Set<string>();
+    used.set(scope, taken);
+    const base = trimToLength(value, maxBytes, "") ?? value;
+    let label = base;
+    for (let n = 2; taken.has(label); n++) {
+      const suffix = ` ${n}`;
+      label = cutToBytes(base, maxBytes - Buffer.byteLength(suffix)) + suffix;
+    }
+    taken.add(label);
+    return label;
+  });
+}

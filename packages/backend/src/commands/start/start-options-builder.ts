@@ -100,7 +100,7 @@ export function startOptionsBuilder(yargs: Argv): Argv<StartOptions> {
     .option("home-assistant-refresh-interval", {
       type: "number",
       description:
-        "The refresh rate (in seconds) to detect new devices & entities or their configurations",
+        "The refresh rate (in seconds, 10 to 86400) to detect new devices & entities or their configurations",
       default: 60,
     })
     .option("ha-message-timeout", {

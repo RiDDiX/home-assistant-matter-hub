@@ -8,7 +8,10 @@ import type {
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import type { ServiceArea } from "@matter/main/clusters";
-import { trimToLength } from "../../../../../utils/trim-to-length.js";
+import {
+  trimToLength,
+  uniqueLabels,
+} from "../../../../../utils/trim-to-length.js";
 import {
   ServiceAreaServer,
   ServiceAreaServerWithMaps,
@@ -23,21 +26,34 @@ function mapNameOf(name: string): string {
   return trimToLength(name, 64, "") ?? name;
 }
 
-function locationNameOf(name: string): string {
-  return trimToLength(name, 128, "") ?? name;
+// AreaInfo must differ per map, or overall without maps, so a repeated name
+// gets a number within its scope.
+function locationNames(names: string[], scopes?: string[]): string[] {
+  return uniqueLabels(names, 128, scopes);
 }
 
-// Areas on a map must differ, so a cut name that repeats gets a number.
-function locationNames(names: string[]): string[] {
-  const used = new Set<string>();
-  return names.map((name) => {
-    let label = locationNameOf(name);
-    for (let n = 2; label !== name && used.has(label); n++) {
-      label = `${trimToLength(name, 128 - ` ${n}`.length, "")} ${n}`;
-    }
-    used.add(label);
-    return label;
-  });
+// Matter: map on every area or none, names at most 64 bytes (#506).
+function customMapNames(customAreas: CustomServiceArea[]): string[] {
+  return customAreas.map((a) =>
+    typeof a.mapName === "string"
+      ? (trimToLength(a.mapName.trim(), 64, "") ?? "")
+      : "",
+  );
+}
+
+// The floor number is part of AreaInfo too.
+function customAreaNames(customAreas: CustomServiceArea[]): string[] {
+  const mapNames = customMapNames(customAreas);
+  const mapped = mapNames.every((name) => name.length > 0);
+  return locationNames(
+    customAreas.map((area) => area.name),
+    customAreas.map((area, index) =>
+      JSON.stringify([
+        mapped ? mapNames[index] : "",
+        toFloorNumber(area.floorNumber),
+      ]),
+    ),
+  );
 }
 
 /**
@@ -68,7 +84,10 @@ function roomsToAreas(
     mapLookup.set(m.name, m.mapId);
   }
 
-  const names = locationNames(rooms.map((room) => room.name));
+  const names = locationNames(
+    rooms.map((room) => room.name),
+    rooms.map((room) => (room.mapName ? mapNameOf(room.mapName) : "")),
+  );
   return rooms.map((room, index) => ({
     areaId: toAreaId(room.id),
     mapId: room.mapName
@@ -256,12 +275,7 @@ function toFloorNumber(floor: unknown): number | null {
 export function createCustomServiceAreaServer(
   customAreas: CustomServiceArea[],
 ) {
-  // Matter: map on every area or none, names at most 64 bytes (#506).
-  const mapNames = customAreas.map((a) =>
-    typeof a.mapName === "string"
-      ? (trimToLength(a.mapName.trim(), 64, "") ?? "")
-      : "",
-  );
+  const mapNames = customMapNames(customAreas);
   const mapped = mapNames.every((name) => name.length > 0);
   if (!mapped && mapNames.some((name) => name.length > 0)) {
     logger.warn(
@@ -272,7 +286,7 @@ export function createCustomServiceAreaServer(
     ? extractMaps(mapNames.map((mapName) => ({ mapName })))
     : [];
 
-  const names = locationNames(customAreas.map((area) => area.name));
+  const names = customAreaNames(customAreas);
   const supportedAreas: ServiceArea.Area[] = customAreas.map((area, index) => ({
     areaId: index + 1,
     mapId: maps.find((m) => m.name === mapNames[index])?.mapId ?? null,
@@ -402,9 +416,10 @@ export function getVacuumServiceAreas(
 
   const customAreas = mapping?.customServiceAreas;
   if (customAreas && customAreas.length > 0) {
-    return locationNames(customAreas.map((area) => area.name)).map(
-      (name, index) => ({ areaId: index + 1, name }),
-    );
+    return customAreaNames(customAreas).map((name, index) => ({
+      areaId: index + 1,
+      name,
+    }));
   }
 
   const roomEntities = mapping?.roomEntities;

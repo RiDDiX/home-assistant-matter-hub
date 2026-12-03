@@ -35,6 +35,23 @@ describe("buildSupportedModes", () => {
     expect(label).toBe("\u5ba2".repeat(21));
   });
 
+  it("keeps labels unique when the byte cut makes two options equal", () => {
+    const long = "a".repeat(64);
+    const cjk = "\u5ba2".repeat(21);
+    const options = [`${long}x`, `${long}y`, `${cjk}\u5ba2A`, `${cjk}\u5ba2B`];
+    const labels = buildSupportedModes(options).map((m) => m.label);
+    expect(labels).toEqual([
+      long,
+      `${"a".repeat(62)} 2`,
+      cjk,
+      `${"\u5ba2".repeat(20)} 2`,
+    ]);
+    for (const label of labels) {
+      expect(Buffer.byteLength(label)).toBeLessThanOrEqual(64);
+    }
+    expect(findCurrentMode(options, `${cjk}\u5ba2B`)).toBe(3);
+  });
+
   it("caps the list at 255 modes and falls back for options beyond it", () => {
     const options = Array.from({ length: 300 }, (_, i) => `Option ${i}`);
     const modes = buildSupportedModes(options);

@@ -1603,14 +1603,15 @@ export class BridgeEndpointManager extends Service {
       );
     }
 
+    // before the count reset below, a failing room switch keeps its count
+    await this.reconcileAreaSwitches();
+
     // a success or an entity that left the pass starts its count over
     for (const id of this.createFailures.keys()) {
       if (!this._failedEntities.some((f) => f.entityId === id)) {
         this.createFailures.delete(id);
       }
     }
-
-    await this.reconcileAreaSwitches();
 
     // Again for the area switch removals the reconcile just held.
     if (lifecycle === this.lifecycle) {
@@ -1764,7 +1765,16 @@ export class BridgeEndpointManager extends Service {
           await sw.delete();
         }
       } catch (e) {
-        this.log.warn(`Failed to remove area switch ${sw.id}:`, e);
+        // still mounted at its id, the registry retry tries again
+        const reason = this.extractErrorReason(e);
+        const message = `Failed to remove area switch ${sw.id}:`;
+        if (this.trackFailure(sw.id, reason)) {
+          this.log.warn(message, e);
+        } else {
+          this.log.debug(message, e);
+        }
+        this.addFailedEntity(sw.id, reason);
+        kept.add(sw.id);
       }
     }
 
@@ -1812,10 +1822,14 @@ export class BridgeEndpointManager extends Service {
           await this.root.add(endpoint);
           EntityIsolationService.clearIsolatedEntity(this.bridgeId, switchId);
         } catch (e) {
-          this.log.warn(
-            `Failed to add area switch ${switchId} for ${entityId}:`,
-            e,
-          );
+          const reason = this.extractErrorReason(e);
+          const message = `Failed to add area switch ${switchId} for ${entityId}:`;
+          if (this.trackFailure(switchId, reason)) {
+            this.log.warn(message, e);
+          } else {
+            this.log.debug(message, e);
+          }
+          this.addFailedEntity(switchId, reason);
         }
       }
     }

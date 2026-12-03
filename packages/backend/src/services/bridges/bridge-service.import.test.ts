@@ -159,6 +159,54 @@ describe("BridgeService.update", () => {
 
     expect(add).not.toHaveBeenCalled();
   });
+
+  it("runs a second edit of the same bridge after the first instead of refusing its port", async () => {
+    const { svc } = await makeService([bridgeData("a", 5540)]);
+    const bridge = svc.get("a")!;
+    let release!: () => void;
+    vi.mocked(bridge.update).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+
+    const first = svc.update({ ...bridgeData("a", 5540), name: "first" });
+    const priorities = svc.updatePriorities([{ id: "a", priority: 5 }]);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    expect(bridge.update).toHaveBeenCalledTimes(1);
+    release();
+
+    await expect(first).resolves.toBe(bridge);
+    await expect(priorities).resolves.toBeUndefined();
+    expect(bridge.update).toHaveBeenCalledTimes(2);
+    expect(svc.get("a")?.data.priority).toBe(5);
+  });
+
+  it("still refuses a port another bridge holds while its edit runs", async () => {
+    const { svc } = await makeService([
+      bridgeData("a", 5540),
+      bridgeData("b", 5541),
+    ]);
+    let release!: () => void;
+    vi.mocked(svc.get("b")!.update).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+
+    const moving = svc.update({ ...bridgeData("b", 5542) });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    await expect(svc.update({ ...bridgeData("a", 5542) })).rejects.toThrow(
+      "Port already in use: 5542",
+    );
+    await expect(svc.update({ ...bridgeData("a", 5541) })).rejects.toThrow(
+      "Port already in use: 5541",
+    );
+    release();
+    await moving;
+  });
 });
 
 describe("BridgeService.create", () => {

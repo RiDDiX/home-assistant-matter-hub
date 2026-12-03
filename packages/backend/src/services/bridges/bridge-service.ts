@@ -50,6 +50,7 @@ const STOP_TIMEOUT_MS = 90_000;
 export class BridgeService extends Service {
   private readonly pendingPorts = new Set<number>();
   private readonly deleting = new Map<string, Promise<void>>();
+  private readonly updating = new Map<string, Promise<unknown>>();
   private readonly slowRefreshes = new Map<string, boolean>();
   private readonly log = Logger.get("BridgeService");
   public readonly bridges: Bridge[] = [];
@@ -129,18 +130,19 @@ export class BridgeService extends Service {
 
   private normalizeBridgeData(bridgeData: BridgeData): BridgeData {
     const { basicInformation } = bridgeData;
+    const current = this.props.basicInformation;
     return {
       ...bridgeData,
       basicInformation: {
         ...basicInformation,
         hardwareVersionString:
           basicInformation.hardwareVersionString ??
-          this.props.basicInformation.hardwareVersionString ??
+          current.hardwareVersionString ??
           String(basicInformation.hardwareVersion),
+        // the spec wants the running software here, not the one that created the bridge
+        softwareVersion: current.softwareVersion,
         softwareVersionString:
-          basicInformation.softwareVersionString ??
-          this.props.basicInformation.softwareVersionString ??
-          String(basicInformation.softwareVersion),
+          current.softwareVersionString ?? String(current.softwareVersion),
       },
     };
   }
@@ -471,7 +473,23 @@ export class BridgeService extends Service {
     }
   }
 
-  async update(request: UpdateBridgeRequest): Promise<Bridge | undefined> {
+  update(request: UpdateBridgeRequest): Promise<Bridge | undefined> {
+    // a second save or priority change waits, the running one holds this bridge's ports
+    const previous = this.updating.get(request.id);
+    const run = previous
+      ? previous.catch(() => {}).then(() => this.runUpdate(request))
+      : this.runUpdate(request);
+    this.updating.set(request.id, run);
+    return run.finally(() => {
+      if (this.updating.get(request.id) === run) {
+        this.updating.delete(request.id);
+      }
+    });
+  }
+
+  private async runUpdate(
+    request: UpdateBridgeRequest,
+  ): Promise<Bridge | undefined> {
     const bridge = this.get(request.id);
     if (!bridge) {
       return;

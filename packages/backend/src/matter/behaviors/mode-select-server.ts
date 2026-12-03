@@ -4,7 +4,7 @@ import { ModeSelectServer as Base } from "@matter/main/behaviors";
 import type { HomeAssistantAction } from "../../services/home-assistant/home-assistant-actions.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
 import { isSentinelState } from "../../utils/sentinel-state.js";
-import { trimToLength } from "../../utils/trim-to-length.js";
+import { uniqueLabels } from "../../utils/trim-to-length.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import { clampCurrentMode } from "./utils/clamp-current-mode.js";
 
@@ -14,9 +14,9 @@ const logger = Logger.get("ModeSelectServer");
 const MAX_MODES = 255;
 
 export function buildSupportedModes(options: string[]) {
-  return options.slice(0, MAX_MODES).map((label, index) => ({
-    label: trimToLength(label, 64, "") ?? label,
-    mode: index,
+  return uniqueLabels(options.slice(0, MAX_MODES), 64).map((label, mode) => ({
+    label,
+    mode,
     semanticTags: [],
   }));
 }

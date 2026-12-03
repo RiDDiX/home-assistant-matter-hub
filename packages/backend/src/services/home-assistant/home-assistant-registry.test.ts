@@ -803,6 +803,35 @@ describe("HomeAssistantRegistry", () => {
     registry.disableAutoRefresh();
   });
 
+  it("clamps a 0, negative or NaN refresh interval instead of reloading back to back", async () => {
+    for (const [refreshInterval, ticks] of [
+      [0, 6],
+      [-5, 6],
+      [Number.NaN, 1],
+    ]) {
+      const fake = makeConnection();
+      fake.connection.sendMessagePromise = vi.fn((message: { type: string }) =>
+        Promise.resolve(
+          message.type === "config/entity_registry/list"
+            ? [{ entity_id: "light.a" }]
+            : [],
+        ),
+      ) as unknown as Connection["sendMessagePromise"];
+      const registry = new HomeAssistantRegistry(
+        { connection: fake.connection, haRunning: true } as HomeAssistantClient,
+        { ...defaultOptions, refreshInterval },
+      );
+      await vi.runAllTimersAsync();
+      await registry.construction;
+
+      const reload = vi.spyOn(registry, "reload").mockResolvedValue(false);
+      registry.enableAutoRefresh(vi.fn());
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(reload).toHaveBeenCalledTimes(ticks);
+      registry.disableAutoRefresh();
+    }
+  });
+
   describe("incomplete bridge refresh", () => {
     afterEach(() => {
       vi.restoreAllMocks();

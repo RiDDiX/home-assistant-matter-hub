@@ -280,6 +280,52 @@ describe("name byte limits", () => {
     expect(names.every((n) => bytes(n ?? "") <= 128)).toBe(true);
   });
 
+  it("numbers a repeated room name per map and keeps ids", async () => {
+    const attributes = {
+      rooms: {
+        Ground: [
+          { id: 1, name: "Bath" },
+          { id: 2, name: "Bath" },
+        ],
+        Upstairs: [{ id: 1, name: "Bath" }],
+      },
+    } as unknown as VacuumDeviceAttributes;
+    const { areas } = await mount(createVacuumServiceAreaServer(attributes));
+    expect(
+      areas.map((a) => [a.areaId, a.areaInfo.locationInfo?.locationName]),
+    ).toEqual([
+      [1, "Bath"],
+      [2, "Bath 2"],
+      [10001, "Bath"],
+    ]);
+    expect(getVacuumServiceAreas(attributes).map((a) => a.name)).toEqual([
+      "Bath",
+      "Bath 2",
+      "Bath",
+    ]);
+
+    const custom = [
+      { name: "Bath", service: "script.a", floorNumber: 0 },
+      { name: "Bath", service: "script.b", floorNumber: 1 },
+      { name: "Bath", service: "script.c", floorNumber: 1 },
+    ];
+    const { areas: customAreas } = await mount(
+      createCustomServiceAreaServer(custom),
+    );
+    const customNames = ["Bath", "Bath", "Bath 2"];
+    expect(
+      customAreas.map((a) => a.areaInfo.locationInfo?.locationName),
+    ).toEqual(customNames);
+    expect(
+      getVacuumServiceAreas(
+        {} as VacuumDeviceAttributes,
+        {
+          customServiceAreas: custom,
+        } as unknown as EntityMappingConfig,
+      ).map((a) => a.name),
+    ).toEqual(customNames);
+  });
+
   it("cuts custom and CLEAN_AREA names the same way the switches see them", async () => {
     const custom = await mount(
       createCustomServiceAreaServer([{ name: long, service: "script.a" }]),
