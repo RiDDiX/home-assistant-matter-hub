@@ -451,40 +451,54 @@ export class BridgeService extends Service {
   // Apply an imported bridge live: overwrite the bridge with the same id or
   // add and start a new one. A taken port moves like it would on startup.
   async importBridge(data: BridgeData): Promise<Bridge> {
-    const port = this.portUsed(data.port, [data.id])
-      ? this.getNextAvailablePort(data.port)
-      : data.port;
-    const existing = this.get(data.id);
-    if (existing) {
-      const { basicInformation: _, ...config } = data;
-      await this.update({ ...config, port });
-      return existing;
-    }
-    this.pendingPorts.add(port);
-    try {
-      const bridge = await this.addStoredBridge(
-        this.normalizeBridgeData({ ...data, port }),
-      );
-      await bridge.start();
-      this.onBridgeChanged?.(bridge.id);
-      return bridge;
-    } finally {
-      this.pendingPorts.delete(port);
-    }
+    // overwrite or add and the port are decided when the job runs, not when requested
+    return this.enqueue(data.id, async () => {
+      // a stored bridge that failed to load keeps its port until the import replaces it
+      const failed = this.get(data.id)
+        ? undefined
+        : this.bridgeStorage.bridges.find((b) => b.id === data.id);
+      if (failed) this.pendingPorts.delete(failed.port);
+      const port = this.portUsed(data.port, [data.id])
+        ? this.getNextAvailablePort(data.port)
+        : data.port;
+      if (this.get(data.id)) {
+        const { basicInformation: _, ...config } = data;
+        const updated = await this.runUpdate({ ...config, port });
+        if (!updated) throw new Error("Bridge was removed during import");
+        return updated;
+      }
+      this.pendingPorts.add(port);
+      try {
+        const bridge = await this.addStoredBridge(
+          this.normalizeBridgeData({ ...data, port }),
+        );
+        await bridge.start();
+        this.onBridgeChanged?.(bridge.id);
+        return bridge;
+      } finally {
+        this.pendingPorts.delete(port);
+        if (failed && !this.get(data.id)) this.pendingPorts.add(failed.port);
+      }
+    });
   }
 
   update(request: UpdateBridgeRequest): Promise<Bridge | undefined> {
     // a second save or priority change waits, the running one holds this bridge's ports
-    const previous = this.updating.get(request.id);
-    const run = previous
-      ? previous.catch(() => {}).then(() => this.runUpdate(request))
-      : this.runUpdate(request);
-    this.updating.set(request.id, run);
-    return run.finally(() => {
-      if (this.updating.get(request.id) === run) {
-        this.updating.delete(request.id);
+    return this.enqueue(request.id, () => this.runUpdate(request));
+  }
+
+  // every mutation of a bridge runs one at a time in arrival order
+  private enqueue<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.updating.get(id);
+    const run: Promise<T> = (
+      previous ? previous.catch(() => {}).then(work) : work()
+    ).finally(() => {
+      if (this.updating.get(id) === run) {
+        this.updating.delete(id);
       }
     });
+    this.updating.set(id, run);
+    return run;
   }
 
   private async runUpdate(
@@ -520,15 +534,17 @@ export class BridgeService extends Service {
   }
 
   delete(bridgeId: string): Promise<void> {
-    // a second delete while one runs (double click) waits for the first
-    let pending = this.deleting.get(bridgeId);
-    if (!pending) {
-      pending = this.runDelete(bridgeId).finally(() =>
-        this.deleting.delete(bridgeId),
-      );
-      this.deleting.set(bridgeId, pending);
-    }
-    return pending;
+    // a second delete while one runs (double click) waits for the first, but
+    // runs again when other work of this bridge, e.g. an import, queued between
+    const pending = this.deleting.get(bridgeId);
+    if (pending && this.updating.get(bridgeId) === pending) return pending;
+    const run = this.enqueue(bridgeId, () =>
+      this.runDelete(bridgeId).finally(() => {
+        if (this.deleting.get(bridgeId) === run) this.deleting.delete(bridgeId);
+      }),
+    );
+    this.deleting.set(bridgeId, run);
+    return run;
   }
 
   private async runDelete(bridgeId: string): Promise<void> {
@@ -570,12 +586,15 @@ export class BridgeService extends Service {
   async updatePriorities(
     updates: Array<{ id: string; priority: number }>,
   ): Promise<void> {
-    for (const update of updates) {
-      const bridge = this.get(update.id);
-      if (bridge) {
+    // queue every entry now, waiting per entry lets a later edit of the next bridge run first
+    const jobs = updates.map((update) =>
+      // read the data when the job runs, an earlier copy would undo the edits before it
+      this.enqueue(update.id, async () => {
+        const bridge = this.get(update.id);
+        if (!bridge) return;
         // An update replaces the config, so carry every optional key over
         const currentData = bridge.data;
-        await this.update({
+        await this.runUpdate({
           id: update.id,
           name: currentData.name,
           port: currentData.port,
@@ -588,8 +607,12 @@ export class BridgeService extends Service {
           sessionMaxAgeHours: currentData.sessionMaxAgeHours,
           priority: update.priority,
         });
-      }
-    }
+      }),
+    );
+    const failed = (await Promise.allSettled(jobs)).find(
+      (r): r is PromiseRejectedResult => r.status === "rejected",
+    );
+    if (failed) throw failed.reason;
   }
 
   private async addBridge(bridgeData: BridgeData): Promise<Bridge> {

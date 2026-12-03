@@ -41,9 +41,10 @@ function makeFactory(): BridgeFactory {
 
 async function makeService(stored: BridgeData[]) {
   const add = vi.fn().mockResolvedValue(undefined);
+  const factory = makeFactory();
   const svc = new BridgeService(
     { bridges: stored, add } as unknown as BridgeStorage,
-    makeFactory(),
+    factory,
     {
       basicInformation: {},
       autoRecovery: false,
@@ -53,7 +54,7 @@ async function makeService(stored: BridgeData[]) {
   add.mockClear();
   const changed = vi.fn();
   svc.onBridgeChanged = changed;
-  return { svc, add, changed };
+  return { svc, add, changed, factory };
 }
 
 describe("BridgeService.importBridge", () => {
@@ -107,6 +108,87 @@ describe("BridgeService.importBridge", () => {
       expect.objectContaining({ id: "a", name: "Imported" }),
     );
   });
+
+  it("keeps the port of a bridge whose edit is still running", async () => {
+    const { svc } = await makeService([bridgeData("a", 5540)]);
+    const bridge = svc.get("a")!;
+    const apply = vi.mocked(bridge.update).getMockImplementation()!;
+    let release!: () => void;
+    vi.mocked(bridge.update).mockImplementationOnce(
+      (request) =>
+        new Promise<void>((resolve) => {
+          release = () => resolve(apply(request));
+        }),
+    );
+
+    const update = svc.update({ ...bridgeData("a", 5540), name: "edit" });
+    const imported = svc.importBridge(
+      bridgeData("a", 5540, { name: "Imported" }),
+    );
+    await vi.waitFor(() => expect(release).toBeDefined());
+    release();
+    await Promise.all([update, imported]);
+
+    expect(svc.get("a")?.data.port).toBe(5540);
+    expect(svc.get("a")?.data.name).toBe("Imported");
+  });
+
+  it("adds a bridge imported twice at once only once", async () => {
+    const { svc, factory } = await makeService([]);
+    const create = vi.mocked(factory.create);
+    const real = create.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    create.mockImplementationOnce(async (data) => {
+      await held;
+      return real(data);
+    });
+
+    const first = svc.importBridge(bridgeData("x", 5540, { name: "first" }));
+    const second = svc.importBridge(bridgeData("x", 5540, { name: "second" }));
+    await vi.waitFor(() => expect(create).toHaveBeenCalled());
+    release();
+    const [a, b] = await Promise.all([first, second]);
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(svc.bridges).toEqual([a]);
+    expect(b).toBe(a);
+    expect(a.data.name).toBe("second");
+    expect(a.data.port).toBe(5540);
+  });
+
+  it("applies an import between two edits in arrival order", async () => {
+    const { svc } = await makeService([bridgeData("a", 5540)]);
+    const bridge = svc.get("a")!;
+    const apply = vi.mocked(bridge.update).getMockImplementation()!;
+    let release!: () => void;
+    vi.mocked(bridge.update).mockImplementationOnce(
+      (request) =>
+        new Promise<void>((resolve) => {
+          release = () => resolve(apply(request));
+        }),
+    );
+
+    const a = svc.update({ ...bridgeData("a", 5540), name: "A" });
+    const b = svc.importBridge(bridgeData("a", 5540, { name: "B" }));
+    const c = svc.update({ ...bridgeData("a", 5540), name: "C" });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    release();
+
+    await expect(Promise.all([a, b, c])).resolves.toEqual([
+      bridge,
+      bridge,
+      bridge,
+    ]);
+    expect(vi.mocked(bridge.update).mock.calls.map(([r]) => r.name)).toEqual([
+      "A",
+      "B",
+      "C",
+    ]);
+    expect(svc.get("a")?.data.name).toBe("C");
+  });
 });
 
 describe("BridgeService.updatePriorities", () => {
@@ -130,6 +212,93 @@ describe("BridgeService.updatePriorities", () => {
         sessionMaxAgeHours: 4,
       }),
     );
+  });
+
+  it("does not undo an edit that starts in the same turn", async () => {
+    const { svc } = await makeService([bridgeData("a", 5540)]);
+    const bridge = svc.get("a")!;
+    const apply = vi.mocked(bridge.update).getMockImplementation()!;
+    // a real bridge applies the edit only after it yielded
+    vi.mocked(bridge.update).mockImplementation(async (request) => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await apply(request);
+    });
+
+    const priorities = svc.updatePriorities([{ id: "a", priority: 5 }]);
+    const edit = svc.update({ ...bridgeData("a", 5540), name: "edit" });
+    await Promise.all([priorities, edit]);
+
+    // arrival order: the priority runs on the old data, then the full edit
+    expect(
+      vi.mocked(bridge.update).mock.calls.map(([r]) => [r.name, r.priority]),
+    ).toEqual([
+      ["a", 5],
+      ["edit", undefined],
+    ]);
+    expect(svc.get("a")?.data.name).toBe("edit");
+  });
+
+  it("applies a priority change queued behind a running edit on top of it", async () => {
+    const { svc, add } = await makeService([bridgeData("a", 5540)]);
+    const bridge = svc.get("a")!;
+    const apply = vi.mocked(bridge.update).getMockImplementation()!;
+    let release!: () => void;
+    vi.mocked(bridge.update).mockImplementationOnce(
+      (request) =>
+        new Promise<void>((resolve) => {
+          release = () => resolve(apply(request));
+        }),
+    );
+
+    const edit = svc.update(
+      bridgeData("a", 5541, { name: "edit", icon: "light" }),
+    );
+    const priorities = svc.updatePriorities([{ id: "a", priority: 5 }]);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    expect(bridge.update).toHaveBeenCalledTimes(1);
+    release();
+    await Promise.all([edit, priorities]);
+
+    const edited = { name: "edit", port: 5541, icon: "light", priority: 5 };
+    expect(bridge.update).toHaveBeenLastCalledWith(
+      expect.objectContaining(edited),
+    );
+    expect(add).toHaveBeenLastCalledWith(expect.objectContaining(edited));
+  });
+
+  it("queues every entry at once so a busy bridge does not delay the next", async () => {
+    const { svc } = await makeService([
+      bridgeData("a", 5540),
+      bridgeData("b", 5541),
+    ]);
+    const a = svc.get("a")!;
+    const b = svc.get("b")!;
+    const apply = vi.mocked(a.update).getMockImplementation()!;
+    let release!: () => void;
+    vi.mocked(a.update).mockImplementationOnce(
+      (request) =>
+        new Promise<void>((resolve) => {
+          release = () => resolve(apply(request));
+        }),
+    );
+
+    const held = svc.update({ ...bridgeData("a", 5540), name: "held" });
+    const priorities = svc.updatePriorities([
+      { id: "a", priority: 1 },
+      { id: "b", priority: 5 },
+    ]);
+    // arrives after the priority change, so it must be the last write for b
+    const edit = svc.update({ ...bridgeData("b", 5541), name: "edit" });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    release();
+    await Promise.all([held, priorities, edit]);
+
+    expect(
+      vi.mocked(b.update).mock.calls.map(([r]) => [r.name, r.priority]),
+    ).toEqual([
+      ["b", 5],
+      ["edit", undefined],
+    ]);
   });
 });
 
@@ -163,11 +332,12 @@ describe("BridgeService.update", () => {
   it("runs a second edit of the same bridge after the first instead of refusing its port", async () => {
     const { svc } = await makeService([bridgeData("a", 5540)]);
     const bridge = svc.get("a")!;
+    const apply = vi.mocked(bridge.update).getMockImplementation()!;
     let release!: () => void;
     vi.mocked(bridge.update).mockImplementationOnce(
-      () =>
+      (request) =>
         new Promise<void>((resolve) => {
-          release = resolve;
+          release = () => resolve(apply(request));
         }),
     );
 
@@ -181,6 +351,41 @@ describe("BridgeService.update", () => {
     await expect(priorities).resolves.toBeUndefined();
     expect(bridge.update).toHaveBeenCalledTimes(2);
     expect(svc.get("a")?.data.priority).toBe(5);
+    expect(svc.get("a")?.data.name).toBe("first");
+  });
+
+  it("saves a priority change on top of the edits that ran before it", async () => {
+    const { svc, add } = await makeService([bridgeData("a", 5540)]);
+    const bridge = svc.get("a")!;
+    const apply = vi.mocked(bridge.update).getMockImplementation()!;
+    let release!: () => void;
+    vi.mocked(bridge.update).mockImplementationOnce(
+      (request) =>
+        new Promise<void>((resolve) => {
+          release = () => resolve(apply(request));
+        }),
+    );
+
+    const first = svc.update({ ...bridgeData("a", 5540), name: "first" });
+    const priorities = svc.updatePriorities([{ id: "a", priority: 5 }]);
+    // arrives after the priority change, so it runs after it
+    const second = svc.update({ ...bridgeData("a", 5540), name: "second" });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    release();
+    await Promise.all([first, priorities, second]);
+
+    expect(
+      vi.mocked(bridge.update).mock.calls.map(([r]) => [r.name, r.priority]),
+    ).toEqual([
+      ["first", undefined],
+      ["first", 5],
+      ["second", undefined],
+    ]);
+    expect(add.mock.calls.map(([d]) => d.name)).toEqual([
+      "first",
+      "first",
+      "second",
+    ]);
   });
 
   it("still refuses a port another bridge holds while its edit runs", async () => {

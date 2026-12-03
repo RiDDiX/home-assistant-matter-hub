@@ -43,6 +43,7 @@ function fakeBridge(data: BridgeData) {
     stop: vi.fn(() => new Promise((resolve) => setTimeout(resolve, 10))),
     delete: vi.fn().mockResolvedValue(undefined),
     dispose: vi.fn().mockResolvedValue(undefined),
+    update: vi.fn().mockResolvedValue(undefined),
   };
 }
 
@@ -71,6 +72,141 @@ describe("BridgeService delete", () => {
     expect(created[0].delete).toHaveBeenCalledTimes(1);
   });
 
+  it("deletes a bridge only after its running update ends", async () => {
+    const factory = {
+      create: vi.fn(async (data: BridgeData) => fakeBridge(data)),
+    } as unknown as BridgeFactory;
+    const svc = await makeService([storedBridge("a", 5540)], factory);
+    const bridge = svc.get("a") as unknown as ReturnType<typeof fakeBridge>;
+    let release!: () => void;
+    bridge.update.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+
+    const update = svc.update({ ...storedBridge("a", 5541) });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    const deleted = svc.delete("a");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(bridge.delete).not.toHaveBeenCalled();
+    release();
+
+    await expect(deleted).resolves.toBeUndefined();
+    expect(bridge.delete).toHaveBeenCalledTimes(1);
+    await update;
+  });
+
+  it("skips an update that arrives while the bridge is deleted", async () => {
+    const factory = {
+      create: vi.fn(async (data: BridgeData) => fakeBridge(data)),
+    } as unknown as BridgeFactory;
+    const svc = await makeService([storedBridge("a", 5540)], factory);
+    const bridge = svc.get("a") as unknown as ReturnType<typeof fakeBridge>;
+
+    const deleted = svc.delete("a");
+    await expect(
+      svc.update({ ...storedBridge("a", 5540), name: "late" }),
+    ).resolves.toBeUndefined();
+    await deleted;
+
+    expect(bridge.update).not.toHaveBeenCalled();
+  });
+
+  it("re-creates a bridge imported while its delete runs", async () => {
+    const factory = {
+      create: vi.fn(async (data: BridgeData) => fakeBridge(data)),
+    } as unknown as BridgeFactory;
+    const svc = await makeService([storedBridge("a", 5540)], factory);
+    const old = svc.get("a") as unknown as ReturnType<typeof fakeBridge>;
+    let release!: () => void;
+    old.stop.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+
+    const deleted = svc.delete("a");
+    const imported = svc.importBridge({
+      ...storedBridge("a", 5540),
+      name: "Imported",
+    });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    release();
+    await deleted;
+    const bridge = await imported;
+
+    expect(svc.get("a")).toBe(bridge);
+    expect(bridge).not.toBe(old);
+    expect(bridge.data.name).toBe("Imported");
+  });
+
+  it("deletes a bridge whose import is still adding it", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const created: ReturnType<typeof fakeBridge>[] = [];
+    const factory = {
+      create: vi.fn(async (data: BridgeData) => {
+        await held;
+        const bridge = fakeBridge(data);
+        created.push(bridge);
+        return bridge;
+      }),
+    } as unknown as BridgeFactory;
+    const remove = vi.fn().mockResolvedValue(undefined);
+    const svc = new BridgeService(
+      {
+        bridges: [],
+        add: vi.fn().mockResolvedValue(undefined),
+        remove,
+      } as unknown as BridgeStorage,
+      factory,
+      {
+        basicInformation: {},
+        autoRecovery: false,
+      } as unknown as BridgeServiceProps,
+    );
+    await svc.construction;
+
+    const imported = svc.importBridge(storedBridge("x", 5540));
+    await vi.waitFor(() => expect(factory.create).toHaveBeenCalled());
+    const deleted = svc.delete("x");
+    release();
+    await Promise.all([imported, deleted]);
+
+    expect(svc.get("x")).toBeUndefined();
+    expect(created[0].delete).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith("x");
+  });
+
+  it("leaves no bridge after a delete, an import and a second delete", async () => {
+    const created: ReturnType<typeof fakeBridge>[] = [];
+    const factory = {
+      create: vi.fn(async (data: BridgeData) => {
+        const bridge = fakeBridge(data);
+        created.push(bridge);
+        return bridge;
+      }),
+    } as unknown as BridgeFactory;
+    const svc = await makeService([storedBridge("a", 5540)], factory);
+
+    const [, imported] = await Promise.all([
+      svc.delete("a"),
+      svc.importBridge({ ...storedBridge("a", 5540), name: "Imported" }),
+      svc.delete("a"),
+    ]);
+
+    expect(imported.data.name).toBe("Imported");
+    expect(svc.get("a")).toBeUndefined();
+    expect(created).toHaveLength(2);
+    expect(created[0].delete).toHaveBeenCalledTimes(1);
+    expect(created[1].delete).toHaveBeenCalledTimes(1);
+  });
+
   it("removes a stored bridge that failed to load and frees its port", async () => {
     const remove = vi.fn().mockResolvedValue(undefined);
     const factory = {
@@ -97,6 +233,29 @@ describe("BridgeService delete", () => {
     await svc.delete("a");
 
     expect(remove).toHaveBeenCalledWith("a");
+    expect(svc.getNextAvailablePort()).toBe(5540);
+  });
+
+  it("imports a stored bridge that failed to load onto its own port", async () => {
+    let broken = true;
+    const factory = {
+      create: vi.fn(async (data: BridgeData) => {
+        if (broken) throw new Error("broken");
+        return fakeBridge(data);
+      }),
+    } as unknown as BridgeFactory;
+    const svc = await makeService([storedBridge("a", 5540)], factory);
+
+    await expect(svc.importBridge(storedBridge("a", 5540))).rejects.toThrow(
+      "broken",
+    );
+    expect(svc.getNextAvailablePort()).toBe(5541);
+
+    broken = false;
+    const imported = await svc.importBridge(storedBridge("a", 5540));
+    expect(imported.data.port).toBe(5540);
+
+    await svc.delete("a");
     expect(svc.getNextAvailablePort()).toBe(5540);
   });
 
