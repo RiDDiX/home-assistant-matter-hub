@@ -545,7 +545,7 @@ Areas with the same `mapName` form one Matter map. Maps are listed in the order 
 
 `floorNumber` is a whole number. 0 is the main floor. Negative is below ground. Anything else is ignored.
 
-The same room name can be used on two maps. Its fallback run mode is labelled with the map, for example "Bath (Upstairs)". A selection can hold areas from several maps. HAMH calls each area's service in order, same as without maps.
+The same room name can be used on two maps. Its fallback run mode is labelled with the map, for example "Bath (Upstairs)". Two rooms with the same name and floor number on one map, or without maps, show as "Bath" and "Bath 2" since v2.2.0-alpha.1024, because Matter needs unique area names on a map. A selection can hold areas from several maps. HAMH calls each area's service in order, same as without maps.
 
 One [report](https://github.com/orgs/home-assistant/discussions/738) says Apple Home on iOS 26 lists Matter maps as floors. Nothing shows a controller using the floor number. Home Assistant's Matter integration reads only the area names.
 
