@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.0 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1022 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1023 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -243,7 +243,7 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 - **Pairing window reopens**: Matter closes the pairing window of a bridge that is still unpaired after 48 hours without telling anyone. The bridge now reopens it within 10 minutes and logs `Commissioning window expired before pairing, reopened it`.
 - **Configuration version follows the device list**: when devices are added to or removed from a bridge, its configuration version goes up once, about 90 seconds after the list settles. Before, only plugin devices did this. The device list itself was always reported right away. A restart with the same devices changes nothing.
 - **mDNS and container networks**: without a set mDNS interface, network links of other containers (`docker`, `veth`, `cni`) coming and going no longer make the bridges announce themselves again. `hassio` is still watched.
-- **Network check**: the IPv6 check only looks at the interfaces the bridge advertises, and a new warning shows when more than one bridge is waiting to be paired, because Alexa finds only one unpaired bridge at a time.
+- **Network check**: the IPv6 check only looks at the interfaces the bridge advertises, and a new warning shows when more than one bridge is waiting to be paired, because Alexa finds only one unpaired bridge at a time. This applies up to Stable v2.1.0 (matter.js 0.18.0) and is fixed since v2.2.0-alpha.1014 (matter.js 0.18.1).
 - **mDNS warnings**: with `mdns-strip-global-ipv6` on, the startup warnings about Docker-internal and Thread interfaces now show too.
 - **Live subscriptions stay open**: older sessions of a controller that still carry subscriptions are no longer closed when it opens a new session. The sweep of superseded sessions listed under v2.0.49 is removed: since matter.js 0.18.0 the bridge sends reports on the controller's newest session, so an older session can look quiet while its subscription is live, and closing it stopped those updates. Sessions without subscriptions are still closed once they go quiet.
 - **Fast Session Recovery**: a session that just subscribed always gets the full 30 seconds before it can be closed as stale.
@@ -645,6 +645,11 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1023:**
+- **OTBR warning only with the route**: the startup warning about the OTBR route trap now appears only when the host really has the `fc00::/7` route on the Thread interface, not whenever an OpenThread interface exists. The route can only break replies after a controller has reached the bridge, so it never explains a pairing attempt that never arrives.
+- **Network check**: the global IPv6 warning and the IPv4 check only look at the interfaces the bridge advertises, so Docker, tunnel and Thread links no longer trigger them. The warning about several unpaired bridges is gone, because matter.js 0.18.1 answers for every unpaired bridge and Alexa finds each of them.
+- **Backup restore**: restoring a bridge replaces its Matter storage with the one from the backup instead of mixing in newer files, and the app restarts afterwards so the bridge runs with the restored pairings. A Docker install without a restart policy has to be started again by hand after such a restore.
 
 **v2.2.0-alpha.1022:**
 - **Update notes in the add-on changelog** ([#560](https://github.com/RiDDiX/home-assistant-matter-hub/discussions/560)): the "Read this before updating" notes of a stable version are copied as a warning box to the top of that version's release notes. Home Assistant shows only the add-on changelog, so the notes now appear in the update dialog and in the GitHub release. This takes effect with the next stable release.
