@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.0 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1024 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1025 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -645,6 +645,13 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1025:**
+- **More Dreame faults** ([#568](https://github.com/RiDDiX/home-assistant-matter-hub/issues/568)): a missing dust bin, a mop pad that came off or is not installed, and a full dirty water tank now show as their own Matter error instead of "Unable to complete operation". Codes the Dreame integration treats as warnings no longer decide which error is shown. See [Dreame operational errors](https://riddix.github.io/home-assistant-matter-hub/devices/robot-vacuum#dreame-operational-errors).
+- **Rooms that cannot be cleaned** ([#568](https://github.com/RiDDiX/home-assistant-matter-hub/issues/568)): a room the vacuum cannot clean now fails with "Room not available". Before, the vacuum started a whole-home clean. This covers a room that is gone from the vacuum, an old HA area or room button, an integration without room cleaning, and a Dreame with several maps that cannot switch to the room's map. A running job keeps its rooms and progress, and a room switch stays off. See [Rooms that cannot be cleaned](https://riddix.github.io/home-assistant-matter-hub/devices/robot-vacuum#rooms-that-cannot-be-cleaned).
+- **Dreame maps** ([#568](https://github.com/RiDDiX/home-assistant-matter-hub/issues/568)): the map select is found on the vacuum's device, so a renamed vacuum still switches maps. If the select already shows the room's map, no switch is sent.
+- **Select options**: picking an option that does not exist, or one that reads "unavailable" or "unknown", now returns an error to the controller instead of a silent success.
+- **Stored mappings**: fan speed tags that are cleaning types (Vacuum, Mop, Vacuum then mop) are dropped with a warning in the log. Custom service areas without a name or service, and wind presets that are not lists of text, are ignored when the mapping loads.
 
 **v2.2.0-alpha.1024:**
 - **Google Home and older bridges** ([#545](https://github.com/RiDDiX/home-assistant-matter-hub/issues/545)): a bridge paired before v2.1.0 can still carry temperature sensors merged with humidity or pressure into one Matter device. The logs in #545 and #549 point to Google Home ignoring new and removed devices on such a bridge. Since v2.1.0-alpha.1006 every reading is its own device. If Google still shows no new devices after the update, remove the bridge in Google Home and pair it again.
