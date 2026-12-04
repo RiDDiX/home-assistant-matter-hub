@@ -285,6 +285,11 @@ not automatically relabel Turbo as Deep Clean or Gentle as Min for every
 vacuum. Home supplies the localized display names; personal suction/water
 pairings require their own profile implementation.
 
+Cleaning type tags (Vacuum, Mop, Vacuum then mop) do not fit a fan speed,
+every speed already carries Vacuum. Since v2.2.0-alpha.1025 such tags, and a
+saved value that is not a map of speed names to tags, are dropped when the
+mapping loads, with a warning in the log.
+
 ### Manual Override (suctionLevelEntity)
 
 If your vacuum uses a separate `select.*` entity for suction control instead of the built-in fan speed, configure `suctionLevelEntity` in the Entity Mapping.
@@ -370,6 +375,19 @@ For rooms with names in Google Home, turn on **Expose one momentary switch per a
 Alexa has no room picker for Matter vacuums. Amazon lists only RVC Run Mode for robot vacuums ([Alexa Supported Matter Device Categories](https://developer.amazon.com/en-US/docs/alexa/smarthome/supported-matter-device-categories.html)), not Service Area, so rooms show up in Alexa only as run modes.
 
 Apple Home can trip over these modes. Pick all rooms and press start, and it may send one room mode, so only that room gets cleaned ([#367](https://github.com/RiDDiX/home-assistant-matter-hub/issues/367), [#511](https://github.com/RiDDiX/home-assistant-matter-hub/issues/511)). If you use the vacuum only from Apple Home, turn on **Don't expose rooms as per-room cleaning modes** in the entity mapping. Rooms then come only from the Service Area picker. Leave it off when Alexa or Google Home start rooms through the modes.
+
+### Rooms that cannot be cleaned
+
+Since v2.2.0-alpha.1025 a room start that HAMH cannot send fails with "Room not available" ([#568](https://github.com/RiDDiX/home-assistant-matter-hub/issues/568)). Before, the vacuum got a whole-home clean instead. This happens when:
+
+- the room is no longer in the vacuum's room list
+- the area id is stale, for example from an HA area, a room button or a custom service area that was removed
+- HAMH has no room service for the integration. Selecting every room still starts a normal clean.
+- a Dreame with several maps cannot switch to the room's map, because its map select is missing, unavailable or does not offer that map
+
+A refused start leaves a running job, its rooms and its progress alone. A vacuum without rooms has a single Home area and still starts a normal clean. A room switch (`vacuumRoomSwitches`) reports the failure and stays off.
+
+A Dreame with several maps switches to the room's map before the room clean. HAMH finds the `select.*_selected_map` entity on the vacuum's device, so a renamed vacuum still switches maps. If the select already shows the room's map, no switch is sent.
 
 ### Room Data Requirements (Vendor-Specific Fallback)
 
@@ -473,7 +491,7 @@ Since v2.0.27, HAMH has **native Valetudo support**. Valetudo-based vacuums (Dre
 
 Since v2.0.27, you can define **custom room/zone names** for generic zone-based robots that don't expose native room data. This is useful for vacuums controlled via IR remotes, generic Tuya integrations, or any robot where HAMH can't auto-detect rooms.
 
-Configure `customServiceAreas` in the Entity Mapping for your vacuum. Each entry defines a room name and the service call to trigger cleaning for that zone.
+Configure `customServiceAreas` in the Entity Mapping for your vacuum. Each entry defines a room name and the service call to trigger cleaning for that zone. Entries without a name or service are ignored when the mapping loads.
 
 See [#177](https://github.com/RiDDiX/home-assistant-matter-hub/issues/177) for details.
 
@@ -705,13 +723,27 @@ sensor keep the Stuck fallback, except Dreame (see below).
 
 Dreame vacuums from the `dreame_vacuum` integration list their active fault
 codes in the vacuum's own `faults` attribute. When no `faultEntity` is mapped,
-the bridge reads that attribute for a vacuum in `error`: an empty clean water
-tank (code 116) reports WaterTankEmpty, a full dust bin DustBinFull, a missing
-dirty water tank DirtyWaterTankMissing, the stuck codes Stuck and a failed
-return to the dock FailedToFindChargingDock. Any other code reports
-UnableToCompleteOperation with the Dreame text in `errorStateDetails`. Warnings
-that Dreame shows while the vacuum is docked or idle, such as a low water tank,
-do not create an error. Other integrations are not affected.
+the bridge reads that attribute for a vacuum in `error`:
+
+| Dreame code | Matter error |
+|-------------|--------------|
+| 8 (dust bin missing) | DustBinMissing |
+| 11, 101, 104 (dust bin full) | DustBinFull |
+| 69, 126, 215 (mop pad came off, not detected or not installed) | MopCleaningPadMissing |
+| 76 (dirty water tank missing) | DirtyWaterTankMissing |
+| 86, 118 (dirty water tank full or level too high) | DirtyWaterTankFull |
+| 116 (clean water tank empty) | WaterTankEmpty |
+| 80, 81, 90 to 99, 200 (stuck) | Stuck |
+| 1000 (return to the dock failed) | FailedToFindChargingDock |
+
+Codes 8, 69, 126, 215, 86 and 118 are mapped since v2.2.0-alpha.1025. Any other
+code reports UnableToCompleteOperation with the Dreame text in
+`errorStateDetails`. Codes the Dreame integration treats as warnings, such as a
+low water tank, are skipped when the bridge picks the fault. Home Assistant
+hands the codes over sorted, so with several faults at once the lowest mapped
+code is reported, which is not always the one that stopped the vacuum.
+Warnings that Dreame shows while the vacuum is docked or idle do not create an
+error. Other integrations are not affected.
 
 These errors use the vacuum's native Matter operational-error event. The
 controller determines notification availability and wording. A normal return
