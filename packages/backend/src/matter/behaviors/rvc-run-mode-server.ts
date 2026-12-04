@@ -31,11 +31,12 @@ export interface RvcRunModeServerConfig {
   /** Optional start precondition, evaluated before dispatch or optimistic state. */
   getStartError?: ValueGetter<string | undefined>;
 
-  start: ValueSetter<void>;
+  /** undefined: the selected rooms cannot be cleaned, nothing to send */
+  start: (value: undefined, agent: Agent) => HomeAssistantAction | undefined;
   returnToBase: ValueSetter<void>;
   pause: ValueSetter<void>;
-  /** Optional: Clean a specific room by mode value */
-  cleanRoom?: ValueSetter<number>;
+  /** Optional: Clean a specific room by mode value, undefined when it cannot */
+  cleanRoom?: (mode: number, agent: Agent) => HomeAssistantAction | undefined;
   /** Optional: Current service area names, to follow renames */
   getAreaNames?: ValueGetter<{ areaId: number; name: string }[]>;
   /** Optional: ServiceArea id for a room mode, when labels differ from area names */
@@ -53,6 +54,14 @@ export const ROOM_MODE_BASE = 100;
 /** Check if a mode value represents a room-specific cleaning mode */
 export function isRoomMode(mode: number): boolean {
   return mode >= ROOM_MODE_BASE;
+}
+
+/** The config had nothing to send for the rooms asked for (#568). */
+function roomNotAvailable(): ModeBase.ChangeToModeResponse {
+  return {
+    status: ModeBase.ModeChangeStatus.GenericFailure,
+    statusText: "Room not available",
+  };
 }
 
 /**
@@ -159,6 +168,49 @@ function progressState(serviceArea: InstanceType<typeof ServiceAreaBehavior>) {
   };
 }
 
+/**
+ * Session and ServiceArea state before a start, put back when the config has
+ * nothing to send, so a running job keeps its rooms and progress (#568).
+ */
+function saveStartState(s: CleaningSession, agent: Agent): () => void {
+  const session = {
+    ...s,
+    // resetSession adds it, an absent key would survive the assign
+    wholeHome: s.wholeHome,
+    completedAreas: new Set(s.completedAreas),
+    loggedShortCircuits: new Set(s.loggedShortCircuits),
+  };
+  let area:
+    | {
+        selectedAreas: number[];
+        currentArea?: number | null;
+        progress?: ServiceArea.Progress[];
+      }
+    | undefined;
+  try {
+    const state = progressState(agent.get(ServiceAreaBehavior));
+    area = {
+      selectedAreas: [...state.selectedAreas],
+      currentArea: state.currentArea,
+      // plain copies, like updateProgress writes them
+      progress: state.progress?.map((p) => ({
+        areaId: p.areaId,
+        status: p.status,
+      })),
+    };
+  } catch {
+    // ServiceArea not available
+  }
+  return () => {
+    Object.assign(s, session);
+    if (!area) return;
+    const state = progressState(agent.get(ServiceAreaBehavior));
+    state.selectedAreas = area.selectedAreas;
+    state.currentArea = area.currentArea;
+    if (area.progress) state.progress = area.progress;
+  };
+}
+
 // biome-ignore lint/correctness/noUnusedVariables: Biome thinks this is unused, but it's used by the function below
 class RvcRunModeServerBase extends Base {
   declare state: RvcRunModeServerBase.State;
@@ -217,6 +269,25 @@ class RvcRunModeServerBase extends Base {
   private dispatchStart(action: HomeAssistantAction) {
     this.agent.get(HomeAssistantEntityBehavior).callAction(action);
     getSession(this.endpoint).startAction = action;
+  }
+
+  /**
+   * Dispatch the start the config resolves. Nothing to send or a throw puts
+   * the session back, matter.js only rolls back cluster state (#568).
+   */
+  private startOrRestore(
+    resolve: () => HomeAssistantAction | undefined,
+    restore: () => void,
+  ): boolean {
+    try {
+      const action = resolve();
+      if (action) this.dispatchStart(action);
+      else restore();
+      return action !== undefined;
+    } catch (e) {
+      restore();
+      throw e;
+    }
   }
 
   private clearAreaProgress() {
@@ -923,6 +994,7 @@ class RvcRunModeServerBase extends Base {
       }
     }
 
+    const restore = saveStartState(s, this.agent);
     // Apple starts its unchanged selection without re-sending it (#317)
     if (newMode !== RvcSupportedRunMode.Idle) {
       this.restoreParkedAreas();
@@ -950,7 +1022,8 @@ class RvcRunModeServerBase extends Base {
         serviceArea.state.selectedAreas = [...s.activeAreas];
         s.cleanedAreaBaseline = this.readCleanedAreaSqm();
         this.trySetCurrentArea(s.activeAreas[0]);
-        this.dispatchStart(this.state.config.start(void 0, this.agent));
+        const start = () => this.state.config.start(void 0, this.agent);
+        if (!this.startOrRestore(start, restore)) return roomNotAvailable();
         this.showRunning();
         this.state.currentMode = newMode;
         return {
@@ -964,7 +1037,8 @@ class RvcRunModeServerBase extends Base {
         resetSession(s, areaId !== null ? [areaId] : []);
         this.trySetCurrentArea(areaId);
         if (areaId === null) this.clearAreaProgress();
-        this.dispatchStart(this.state.config.cleanRoom(newMode, this.agent));
+        const start = () => this.state.config.cleanRoom?.(newMode, this.agent);
+        if (!this.startOrRestore(start, restore)) return roomNotAvailable();
         this.showRunning();
         this.state.currentMode = newMode;
         return {
@@ -1005,7 +1079,8 @@ class RvcRunModeServerBase extends Base {
         }
         // no job rooms: show none, not the last job's
         if (s.activeAreas.length === 0) this.clearAreaProgress();
-        this.dispatchStart(this.state.config.start(void 0, this.agent));
+        const start = () => this.state.config.start(void 0, this.agent);
+        if (!this.startOrRestore(start, restore)) return roomNotAvailable();
         this.showRunning();
         break;
       }

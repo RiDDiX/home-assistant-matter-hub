@@ -1,6 +1,7 @@
 import type { HomeAssistantEntityInformation } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import { ModeSelectServer as Base } from "@matter/main/behaviors";
+import { StatusCode, StatusResponseError } from "@matter/main/types";
 import type { HomeAssistantAction } from "../../services/home-assistant/home-assistant-actions.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
 import { isSentinelState } from "../../utils/sentinel-state.js";
@@ -78,26 +79,27 @@ class ModeSelectServerBase extends Base {
     const options = config.getOptions(homeAssistant.entity);
     const { newMode } = request;
 
+    // Fail like the matter.js base, a silent return reported success
     if (newMode < 0 || newMode >= Math.min(options.length, MAX_MODES)) {
-      logger.warn(
+      throw new StatusResponseError(
         `[${homeAssistant.entityId}] Invalid mode ${newMode}, options: [${options.join(", ")}]`,
+        StatusCode.InvalidCommand,
       );
-      return;
     }
 
     const option = options[newMode];
     if (isSentinelState(option)) {
-      logger.warn(
-        `[${homeAssistant.entityId}] changeToMode(${newMode}) ignored, "${option}" is no real option`,
+      throw new StatusResponseError(
+        `[${homeAssistant.entityId}] Mode ${newMode} "${option}" is no real option`,
+        StatusCode.InvalidCommand,
       );
-      return;
     }
     logger.info(
       `[${homeAssistant.entityId}] changeToMode(${newMode}) -> "${option}"`,
     );
 
-    applyPatchState(this.state, { currentMode: newMode });
     homeAssistant.callAction(config.selectOption(option));
+    applyPatchState(this.state, { currentMode: newMode });
   }
 }
 

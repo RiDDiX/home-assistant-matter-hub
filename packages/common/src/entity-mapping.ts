@@ -324,6 +324,11 @@ export interface EntityMappingConfig {
    */
   readonly currentRoomEntity?: string;
   /**
+   * Dreame select.*_selected_map found on the vacuum's device, switched to
+   * the room's map before a room clean. Auto-detected only.
+   */
+  readonly selectedMapEntity?: string;
+  /**
    * Optional: Entity ID of a sensor reporting cumulative cleaned area in m2.
    * For batch vacuums that report total area but not the current room, the
    * cleaned area plus per-room sizeSqm advances currentArea/progress (#368).

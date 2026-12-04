@@ -1,6 +1,7 @@
 import type {
   CustomServiceArea,
   EntityMappingConfig,
+  HomeAssistantEntityState,
   VacuumDeviceAttributes,
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
@@ -8,7 +9,10 @@ import type { Agent } from "@matter/main";
 import { ServiceAreaBehavior } from "@matter/main/behaviors";
 import { describe, expect, it, vi } from "vitest";
 import type { HomeAssistantAction } from "../../../../../services/home-assistant/home-assistant-actions.js";
-import type { CleaningSession } from "../../../../behaviors/rvc-run-mode-server.js";
+import {
+  type CleaningSession,
+  ROOM_MODE_BASE,
+} from "../../../../behaviors/rvc-run-mode-server.js";
 import { toAreaId } from "../utils/parse-vacuum-rooms.js";
 import {
   buildSupportedModes,
@@ -58,6 +62,12 @@ const areas: CustomServiceArea[] = [
 ];
 
 describe("handleCustomServiceAreas", () => {
+  it("sends nothing when no selected id is a custom area", () => {
+    const s = session();
+    expect(handleCustomServiceAreas([9], areas, s)).toBeUndefined();
+    expect(s.pendingDispatches).toEqual([]);
+  });
+
   it("keeps sequential dispatch as the default", () => {
     const s = session();
     const sequentialAreas: CustomServiceArea[] = areas.map(
@@ -131,7 +141,7 @@ describe("handleCustomServiceAreas", () => {
 
     const action = handleCustomServiceAreas([1, 2, 3], nestedAreas, s);
 
-    expect(action.data).toMatchObject({
+    expect(action?.data).toMatchObject({
       params: { segments: [16, 17, 18] },
       selected_area_ids: [1, 2, 3],
     });
@@ -159,7 +169,7 @@ describe("handleCustomServiceAreas", () => {
 
     const action = handleCustomServiceAreas([1, 2], mixedAreas, s);
 
-    expect(action.data).toMatchObject({ rooms: [16, 17] });
+    expect(action?.data).toMatchObject({ rooms: [16, 17] });
     expect(s.pendingDispatches).toEqual([]);
   });
 
@@ -184,7 +194,7 @@ describe("handleCustomServiceAreas", () => {
 
     const action = handleCustomServiceAreas([1, 2], notifyAreas, s);
 
-    expect(action.data).toMatchObject({
+    expect(action?.data).toMatchObject({
       message: "6,3",
       selected_area_ids_csv: "1,2",
       selected_area_names_csv: "Kitchen,Bedroom",
@@ -360,14 +370,20 @@ describe("buildSupportedModes room ids", () => {
 // the RvcRunMode start handler. Both the start path and the #355 room switches
 // route through it, so these lock the exact HA action produced per integration.
 describe("dispatchRoomClean", () => {
-  function seam() {
+  const mapSelect = (state: string, options?: string[]) => ({
+    state,
+    attributes: options ? { options } : {},
+  });
+
+  function seam(states: Record<string, object>) {
     const calls: HomeAssistantAction[] = [];
     return {
       calls,
       callAction: (a: HomeAssistantAction) => {
         calls.push(a);
       },
-      hasState: (id: string) => id !== "select.dreame_x_selected_map",
+      getState: (id: string) =>
+        states[id] as HomeAssistantEntityState | undefined,
     };
   }
 
@@ -376,8 +392,11 @@ describe("dispatchRoomClean", () => {
     mapping: EntityMappingConfig | undefined,
     entityId: string,
     selectedAreas: number[],
+    states: Record<string, object> = {
+      "select.dreame_l10_selected_map": mapSelect("Other"),
+    },
   ) {
-    const s = seam();
+    const s = seam(states);
     const result = dispatchRoomClean(
       attributes as VacuumDeviceAttributes,
       mapping,
@@ -453,9 +472,9 @@ describe("dispatchRoomClean", () => {
       "vacuum.valetudo_robot",
       [3],
     );
-    expect(action.action).toBe("mqtt.publish");
-    expect(action.target).toBe(false);
-    const data = action.data as { topic: string; payload: string };
+    expect(action?.action).toBe("mqtt.publish");
+    expect(action?.target).toBe(false);
+    const data = action?.data as { topic: string; payload: string };
     expect(data.topic).toBe(
       "valetudo/robot/MapSegmentationCapability/clean/set",
     );
@@ -486,7 +505,7 @@ describe("dispatchRoomClean", () => {
     ]);
   });
 
-  it("dreame: skips the floor pre-select when the map select has no state", () => {
+  it("dreame: one map cleans without a map select", () => {
     const attributes = {
       rooms: { Main: [{ id: 1, name: "Kitchen" }] },
     };
@@ -495,6 +514,69 @@ describe("dispatchRoomClean", () => {
       undefined,
       "vacuum.dreame_x",
       [toAreaId(1)],
+    );
+    expect(action).toEqual({
+      action: "dreame_vacuum.vacuum_clean_segment",
+      data: { segments: 1 },
+    });
+    expect(seamCalls).toEqual([]);
+  });
+
+  const twoMaps = {
+    rooms: {
+      Ground: [{ id: 1, name: "Kitchen" }],
+      Upper: [{ id: 1, name: "Bedroom" }],
+    },
+  };
+
+  it("dreame: several maps without a map select send nothing", () => {
+    const { action, pending, seamCalls } = run(
+      twoMaps,
+      undefined,
+      "vacuum.dreame_x",
+      [toAreaId(1)],
+    );
+    expect(action).toBeUndefined();
+    expect(pending).toEqual([]);
+    expect(seamCalls).toEqual([]);
+  });
+
+  it("dreame: several maps and an unavailable map select send nothing", () => {
+    const { action, seamCalls } = run(
+      twoMaps,
+      undefined,
+      "vacuum.dreame_x",
+      [toAreaId(1)],
+      { "select.dreame_x_selected_map": mapSelect("unavailable") },
+    );
+    expect(action).toBeUndefined();
+    expect(seamCalls).toEqual([]);
+  });
+
+  it("dreame: a map the select does not offer sends nothing", () => {
+    const { action, seamCalls } = run(
+      twoMaps,
+      undefined,
+      "vacuum.dreame_x",
+      [toAreaId(1)],
+      { "select.dreame_x_selected_map": mapSelect("Upper", ["Upper"]) },
+    );
+    expect(action).toBeUndefined();
+    expect(seamCalls).toEqual([]);
+  });
+
+  it("dreame: already on the room's map cleans without a switch", () => {
+    const { action, seamCalls } = run(
+      twoMaps,
+      undefined,
+      "vacuum.dreame_x",
+      [toAreaId(1)],
+      {
+        "select.dreame_x_selected_map": mapSelect("Ground", [
+          "Ground",
+          "Upper",
+        ]),
+      },
     );
     expect(action).toEqual({
       action: "dreame_vacuum.vacuum_clean_segment",
@@ -525,25 +607,67 @@ describe("dispatchRoomClean", () => {
     });
   });
 
-  it("unknown integration with rooms falls back to vacuum.start", () => {
+  it("unknown integration: some rooms send nothing, every room is a whole clean", () => {
     const attributes = { rooms: { "1": "Kitchen", notnum: "Studio" } };
-    const { action, pending } = run(
-      attributes,
+    const some = run(attributes, undefined, "vacuum.mystery", [1]);
+    expect(some.action).toBeUndefined();
+    expect(some.pending).toEqual([]);
+    const every = run(attributes, undefined, "vacuum.mystery", [
+      toAreaId("notnum"),
+      1,
+    ]);
+    expect(every.action).toEqual({ action: "vacuum.start" });
+    // "Room 2" is hidden from controllers, vacuum.start would clean it too
+    const hidden = run(
+      { rooms: { "1": "Kitchen", "2": "Room 2", notnum: "Studio" } },
       undefined,
       "vacuum.mystery",
-      [1],
+      [toAreaId("notnum"), 1],
     );
-    expect(action).toEqual({ action: "vacuum.start" });
-    expect(pending).toEqual([]);
+    expect(hidden.action).toBeUndefined();
   });
 
-  it("no matching area falls back to vacuum.start", () => {
+  it("no matching room sends nothing", () => {
     const { action } = run(
       { rooms: { "16": "Kitchen" } },
       undefined,
       "vacuum.s6",
       [999],
     );
+    expect(action).toBeUndefined();
+  });
+
+  it("a stale room button or HA area id sends nothing, also when the attributes have that room", () => {
+    const buttonMapping: EntityMappingConfig = {
+      entityId: "vacuum.x",
+      roomEntities: ["button.seg_16"],
+    };
+    const areaMapping: EntityMappingConfig = {
+      entityId: "vacuum.x",
+      cleanAreaRooms: [{ areaId: 10, name: "Office", haAreaId: "office" }],
+    };
+    for (const attributes of [
+      {},
+      { rooms: { "16": "Kitchen", "17": "Hall" } },
+    ]) {
+      const buttons = run(attributes, buttonMapping, "vacuum.roborock", [17]);
+      expect(buttons.action).toBeUndefined();
+      const areas = run(attributes, areaMapping, "vacuum.x", [16]);
+      expect(areas.action).toBeUndefined();
+    }
+    const rooms = { rooms: { "16": "Kitchen" } };
+    expect(
+      run(rooms, buttonMapping, "vacuum.roborock", [toAreaId("button.seg_16")])
+        .action,
+    ).toEqual({ action: "button.press", target: "button.seg_16" });
+    expect(run(rooms, areaMapping, "vacuum.x", [10]).action).toEqual({
+      action: "vacuum.clean_area",
+      data: { cleaning_area_id: ["office"] },
+    });
+  });
+
+  it("a vacuum without rooms starts its default Home area", () => {
+    const { action } = run({}, undefined, "vacuum.plain", [1]);
     expect(action).toEqual({ action: "vacuum.start" });
   });
 });
@@ -586,6 +710,121 @@ describe("run mode config start", () => {
   it("starts a plain clean without a ServiceArea behavior", () => {
     expect(start(undefined, agentWith(undefined, {}))).toEqual({
       action: "vacuum.start",
+    });
+  });
+});
+
+describe("run mode config cleanRoom", () => {
+  const { cleanRoom } = (
+    createVacuumRvcRunModeServer({} as VacuumDeviceAttributes)
+      .defaults as unknown as {
+      config: { cleanRoom: (mode: number, agent: Agent) => unknown };
+    }
+  ).config;
+
+  const twoMaps = {
+    rooms: {
+      Ground: [{ id: 1, name: "Kitchen" }],
+      Upper: [{ id: 1, name: "Bedroom" }],
+    },
+  };
+
+  function clean(
+    entityId: string,
+    attributes: object,
+    mode: number,
+    mapping: Partial<EntityMappingConfig> = {},
+    states: Record<string, object> = {},
+  ) {
+    const calls: HomeAssistantAction[] = [];
+    const homeAssistant = {
+      entity: { entity_id: entityId, state: { attributes } },
+      state: { mapping },
+      callAction: (a: HomeAssistantAction) => calls.push(a),
+    };
+    const agent = {
+      get: () => homeAssistant,
+      env: {
+        get: () => ({
+          getState: (id: string) => states[id],
+        }),
+      },
+    } as unknown as Agent;
+    return { action: cleanRoom(mode, agent), calls };
+  }
+
+  it("sends nothing for a room that is gone", () => {
+    const { action, calls } = clean(
+      "vacuum.s6",
+      { rooms: { "16": "Kitchen" } },
+      ROOM_MODE_BASE + 999,
+    );
+    expect(action).toBeUndefined();
+    expect(calls).toEqual([]);
+  });
+
+  it("sends nothing for an integration without a room clean", () => {
+    const { action } = clean(
+      "vacuum.mystery",
+      { rooms: { "1": "Kitchen", notnum: "Studio" } },
+      ROOM_MODE_BASE + toAreaId(1),
+    );
+    expect(action).toBeUndefined();
+  });
+
+  it("sends nothing for a stale HA area or custom area mode", () => {
+    const roborock = { rooms: { "16": "Kitchen" } };
+    const areas = clean("vacuum.s6", roborock, ROOM_MODE_BASE + 16, {
+      cleanAreaRooms: [{ areaId: 10, name: "Office", haAreaId: "office" }],
+    });
+    expect(areas.action).toBeUndefined();
+    const custom = clean("vacuum.s6", roborock, ROOM_MODE_BASE + 16, {
+      customServiceAreas: [{ name: "Zone", service: "script.zone" }],
+    });
+    expect(custom.action).toBeUndefined();
+  });
+
+  it("sends nothing on several maps without a map select", () => {
+    const { action, calls } = clean(
+      "vacuum.dreame_x",
+      twoMaps,
+      ROOM_MODE_BASE + toAreaId(1),
+    );
+    expect(action).toBeUndefined();
+    expect(calls).toEqual([]);
+  });
+
+  it("cleans one map without a map select", () => {
+    const { action, calls } = clean(
+      "vacuum.dreame_x",
+      { rooms: { Main: [{ id: 1, name: "Kitchen" }] } },
+      ROOM_MODE_BASE + toAreaId(1),
+    );
+    expect(action).toEqual({
+      action: "dreame_vacuum.vacuum_clean_segment",
+      data: { segments: 1 },
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it("switches maps through the select found on the device", () => {
+    const { action, calls } = clean(
+      "vacuum.dreame_x",
+      twoMaps,
+      ROOM_MODE_BASE + toAreaId(10001),
+      { selectedMapEntity: "select.robot_selected_map" },
+      { "select.robot_selected_map": { state: "Ground", attributes: {} } },
+    );
+    expect(calls).toEqual([
+      {
+        action: "select.select_option",
+        target: "select.robot_selected_map",
+        data: { option: "Upper" },
+      },
+    ]);
+    expect(action).toEqual({
+      action: "dreame_vacuum.vacuum_clean_segment",
+      data: { segments: 1 },
     });
   });
 });

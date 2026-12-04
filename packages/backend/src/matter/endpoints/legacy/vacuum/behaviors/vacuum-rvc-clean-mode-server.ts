@@ -599,6 +599,67 @@ function readSelectEntity(
   };
 }
 
+/**
+ * Pick the mop intensity or suction option for a mode and switch the
+ * cleaning type to `cleanType` first when one is given.
+ */
+function intensitySelectAction(
+  agent: Agent,
+  kind: "mop" | "fan",
+  entityId: string,
+  name: string,
+  index: number,
+  tag: number | undefined,
+  patterns: Array<{ pattern: RegExp; tag: number }>,
+  cleanType: CleanType | undefined,
+) {
+  const [entityLabel, nameLabel, optionsLabel, settingLabel] =
+    kind === "mop"
+      ? ["Mop intensity entity", "mop intensity", "options", "mop intensity"]
+      : ["Suction entity", "fan speed", "suction options", "suction"];
+  const { state, options, unavailable } = readSelectEntity(entityId, agent);
+  logger.info(
+    `${entityLabel} ${entityId}: ` +
+      `current="${state}", options=${JSON.stringify(options ?? [])}`,
+  );
+  let option = matchTaggedOption(name, options, tag, patterns);
+  // Positional fallback: list names (low/medium/high, Silent/Strong) may
+  // differ from entity options (slightly_dry/moist/wet, quiet/strong).
+  // Use same index.
+  if (!option && options && index < options.length) {
+    option = options[index];
+    logger.info(
+      `Positional match for ${kind} "${name}" -> "${option}" (index ${index})`,
+    );
+  }
+  if (!option) {
+    logger.warn(
+      `No match for ${nameLabel} "${name}" in ${optionsLabel}: ` +
+        `[${(options ?? []).join(", ")}]`,
+    );
+    // Real options without a match: send nothing, not half of it.
+    if (!unavailable && options?.length) return false;
+  }
+
+  // Ensure the cleaning type fits before setting the intensity.
+  const cleanAction =
+    cleanType !== undefined
+      ? buildCleaningModeAction(cleanType, agent)
+      : undefined;
+  if (cleanAction) {
+    agent.get(HomeAssistantEntityBehavior).callAction(cleanAction);
+  }
+  // Dreame hides the select outside its cleaning type, so send only the switch.
+  if (!option) return cleanAction ? undefined : false;
+
+  logger.info(`Setting ${settingLabel} to: ${option} via ${entityId}`);
+  return {
+    action: "select.select_option",
+    data: { option },
+    target: entityId,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Config factory
 // ---------------------------------------------------------------------------
@@ -751,57 +812,19 @@ export function createCleanModeConfig(
           );
           return false;
         }
-        const { state, options, unavailable } = readSelectEntity(
-          mapping.mopIntensityEntity,
+        return intensitySelectAction(
           agent,
-        );
-        logger.info(
-          `Mop intensity entity ${mapping.mopIntensityEntity}: ` +
-            `current="${state}", options=${JSON.stringify(options ?? [])}`,
-        );
-        let option = matchTaggedOption(
+          "mop",
+          mapping.mopIntensityEntity,
           mopName,
-          options,
+          mopIndex,
           getMopIntensityTag(mopName),
           MOP_TAG_PATTERNS,
+          hasCleanTypes
+            ? (mopIntensityCleanType(registered) ??
+                CleanType.SweepingAndMopping)
+            : undefined,
         );
-        // Positional fallback: generic names (low/medium/high) may not
-        // match entity options (slightly_dry/moist/wet). Use same index.
-        if (!option && options && mopIndex < options.length) {
-          option = options[mopIndex];
-          logger.info(
-            `Positional match for mop "${mopName}" -> "${option}" (index ${mopIndex})`,
-          );
-        }
-        if (!option) {
-          logger.warn(
-            `No match for mop intensity "${mopName}" in options: ` +
-              `[${(options ?? []).join(", ")}]`,
-          );
-          // Real options without a match: send nothing, not half of it.
-          if (!unavailable && options?.length) return false;
-        }
-
-        // Ensure cleaning mode is mopping before setting intensity.
-        // Dreame makes the mop entity unavailable while in vacuum mode,
-        // so the cleaning mode must change first.
-        const cleanAction = hasCleanTypes
-          ? buildCleaningModeAction(
-              mopIntensityCleanType(registered) ?? CleanType.SweepingAndMopping,
-              agent,
-            )
-          : undefined;
-        if (cleanAction) homeAssistant.callAction(cleanAction);
-        if (!option) return cleanAction ? undefined : false;
-
-        logger.info(
-          `Setting mop intensity to: ${option} via ${mapping.mopIntensityEntity}`,
-        );
-        return {
-          action: "select.select_option",
-          data: { option },
-          target: mapping.mopIntensityEntity,
-        };
       }
 
       // Fan-speed modes: set suction/fan speed and switch cleaning mode
@@ -815,52 +838,16 @@ export function createCleanModeConfig(
 
         // Use suctionLevelEntity if configured
         if (mapping?.suctionLevelEntity) {
-          const { state, options, unavailable } = readSelectEntity(
-            mapping.suctionLevelEntity,
+          return intensitySelectAction(
             agent,
-          );
-          logger.info(
-            `Suction entity ${mapping.suctionLevelEntity}: ` +
-              `current="${state}", options=${JSON.stringify(options ?? [])}`,
-          );
-          let option = matchTaggedOption(
+            "fan",
+            mapping.suctionLevelEntity,
             fanSpeedName,
-            options,
+            fanSpeedIndex,
             getFanSpeedTag(fanSpeedName, customFanSpeedTags),
             FAN_TAG_PATTERNS,
+            hasCleanTypes ? CleanType.Sweeping : undefined,
           );
-          // Positional fallback: fan_speed_list names (Silent/Strong) may
-          // differ from suction entity options (quiet/strong). Use same index.
-          if (!option && options && fanSpeedIndex < options.length) {
-            option = options[fanSpeedIndex];
-            logger.info(
-              `Positional match for fan "${fanSpeedName}" -> "${option}" (index ${fanSpeedIndex})`,
-            );
-          }
-          if (!option) {
-            logger.warn(
-              `No match for fan speed "${fanSpeedName}" in suction options: ` +
-                `[${(options ?? []).join(", ")}]`,
-            );
-            if (!unavailable && options?.length) return false;
-          }
-
-          // Ensure cleaning mode is sweeping before setting suction.
-          // Dreame makes the suction entity unavailable while in mop mode.
-          const cleanAction = hasCleanTypes
-            ? buildCleaningModeAction(CleanType.Sweeping, agent)
-            : undefined;
-          if (cleanAction) homeAssistant.callAction(cleanAction);
-          if (!option) return cleanAction ? undefined : false;
-
-          logger.info(
-            `Setting suction to: ${option} via ${mapping.suctionLevelEntity}`,
-          );
-          return {
-            action: "select.select_option",
-            data: { option },
-            target: mapping.suctionLevelEntity,
-          };
         }
 
         // Otherwise use vacuum.set_fan_speed with the original name

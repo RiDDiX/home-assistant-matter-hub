@@ -135,31 +135,42 @@ const ROBOROCK_ERRORS: Record<
   audio_error: [ErrorState.UnableToCompleteOperation, "Audio error"],
 };
 
-// Dreame `faults` codes (#568). Warning codes never drive the error state.
+// Dreame `faults` codes (#568).
 const DREAME_ERRORS: Record<
   string,
   readonly [RvcOperationalState.ErrorState, string]
-> = {
-  "116": [ErrorState.WaterTankEmpty, "Clean water tank empty"],
-  "76": [ErrorState.DirtyWaterTankMissing, "Dirty water tank missing"],
-  "11": [ErrorState.DustBinFull, "Dust bin full"],
-  "101": [ErrorState.DustBinFull, "Dust bin full"],
-  "104": [ErrorState.DustBinFull, "Dust bin full"],
-  "80": [ErrorState.Stuck, "Stuck"],
-  "81": [ErrorState.Stuck, "Stuck"],
-  "90": [ErrorState.Stuck, "Stuck"],
-  "91": [ErrorState.Stuck, "Stuck"],
-  "92": [ErrorState.Stuck, "Stuck"],
-  "93": [ErrorState.Stuck, "Stuck"],
-  "94": [ErrorState.Stuck, "Stuck"],
-  "95": [ErrorState.Stuck, "Stuck"],
-  "96": [ErrorState.Stuck, "Stuck"],
-  "97": [ErrorState.Stuck, "Stuck"],
-  "98": [ErrorState.Stuck, "Stuck"],
-  "99": [ErrorState.Stuck, "Stuck"],
-  "200": [ErrorState.Stuck, "Stuck"],
-  "1000": [ErrorState.FailedToFindChargingDock, "Failed to find charging dock"],
-};
+> = Object.fromEntries(
+  (
+    [
+      [[8], ErrorState.DustBinMissing, "Dust bin missing"],
+      [[11, 101, 104], ErrorState.DustBinFull, "Dust bin full"],
+      [[69, 126, 215], ErrorState.MopCleaningPadMissing, "Mop pad missing"],
+      [[76], ErrorState.DirtyWaterTankMissing, "Dirty water tank missing"],
+      [[86, 118], ErrorState.DirtyWaterTankFull, "Dirty water tank full"],
+      [[116], ErrorState.WaterTankEmpty, "Clean water tank empty"],
+      [
+        [80, 81, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 200],
+        ErrorState.Stuck,
+        "Stuck",
+      ],
+      [
+        [1000],
+        ErrorState.FailedToFindChargingDock,
+        "Failed to find charging dock",
+      ],
+    ] as const
+  ).flatMap(([codes, state, label]) =>
+    codes.map((code) => [code, [state, label]] as const),
+  ),
+);
+
+// From dreame-vacuum WARNING_ERROR_CODE.
+const DREAME_WARNINGS = new Set(
+  [
+    9, 10, 20, 47, 51, 56, 68, 70, 71, 72, 75, 82, 85, 107, 114, 117, 121, 122,
+    123, 129, 213, 214,
+  ].map(String),
+);
 
 export function mapVacuumOperationalError(
   state: string,
@@ -187,17 +198,19 @@ export function mapVacuumOperationalError(
       };
 }
 
-// Dreame lists every active fault as {code: text}. Keys come back in ascending
-// numeric order, so the first mapped code wins, not the current fault.
+// Dreame lists every active fault as {code: text} with the triggering one
+// first, but integer keys arrive sorted, so with several non-warning faults the
+// lowest mapped code wins.
 export function mapDreameOperationalError(
   state: string,
   faults: unknown,
 ): RvcOperationalState.ErrorStateStruct {
   if (state !== "error") return { errorStateId: ErrorState.NoError };
-  const entries =
+  const entries = (
     faults && typeof faults === "object" && !Array.isArray(faults)
       ? Object.entries(faults)
-      : [];
+      : []
+  ).filter(([code]) => !DREAME_WARNINGS.has(code));
   if (!entries.length) return mapVacuumOperationalError(state, undefined, true);
   const known = entries.find(([code]) => Object.hasOwn(DREAME_ERRORS, code));
   const [code, text] = known ?? entries[0];

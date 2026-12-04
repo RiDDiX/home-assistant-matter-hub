@@ -444,6 +444,41 @@ describe("vacuum room switches (#355)", () => {
     expect(onOffLater).toBe(false);
   });
 
+  it("a room the vacuum cannot clean fails the command and stays off (#568)", async () => {
+    const ha = makeHa();
+    // two maps and no select.robot_selected_map: the segment id would run
+    // on whichever map is active
+    ha.states[VACUUM].attributes.rooms = {
+      Ground: [{ id: 1, name: "Kitchen" }],
+      Upper: [{ id: 1, name: "Bedroom" }],
+    };
+    const mapping = new FakeMappingStorage();
+    mapping.put("bridge-355", { entityId: VACUUM, vacuumRoomSwitches: true });
+    const manager = await buildManager(ha, mapping);
+    await manager.refreshDevices();
+
+    const kitchen = switchEndpoints(manager).find((s) => s.areaId === 1);
+    expect(kitchen).toBeDefined();
+    await kitchen!.construction.ready;
+
+    // act throws synchronously here, the async wrapper makes it a rejection
+    await expect(
+      (async () =>
+        kitchen!.act((agent) => {
+          // biome-ignore lint/suspicious/noExplicitAny: drive the cluster
+          (agent as any).onOff.on();
+        }))(),
+    ).rejects.toThrow("Kitchen cannot be cleaned right now");
+    expect(calls).toEqual([]);
+
+    let onOff: boolean | undefined;
+    await kitchen!.act((agent) => {
+      // biome-ignore lint/suspicious/noExplicitAny: read state
+      onOff = (agent as any).onOff.state.onOff;
+    });
+    expect(onOff).toBe(false);
+  });
+
   it("without the flag: only the vacuum mounts, no switches", async () => {
     const mapping = new FakeMappingStorage();
     // no mapping entry at all

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { Environment, VariableService } from "@matter/general";
 import { Endpoint, VendorId } from "@matter/main";
 import { ServerNode } from "@matter/main/node";
+import { StatusCode } from "@matter/main/types";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { BridgeDataProvider } from "../../services/bridges/bridge-data-provider.js";
 import {
@@ -146,6 +147,13 @@ describe("mode select endpoint", () => {
     return endpoint;
   }
 
+  function changeToMode(endpoint: Endpoint, newMode: number) {
+    return endpoint.act(async (agent) => {
+      // biome-ignore lint/suspicious/noExplicitAny: drive the controller command
+      await (agent as any).modeSelect.changeToMode({ newMode });
+    });
+  }
+
   it("restarts with the stored mode gone instead of failing the endpoint", async () => {
     const first = await start(["a", "b", "c", "d", "e", "f"], "a");
     // A seeded value is not stored, a runtime change is
@@ -170,11 +178,53 @@ describe("mode select endpoint", () => {
     expect(modeSelect.currentMode).toBe(2);
     expect(modeSelect.supportedModes).toHaveLength(3);
 
-    await endpoint.act(async (agent) => {
-      // biome-ignore lint/suspicious/noExplicitAny: drive the controller command
-      await (agent as any).modeSelect.changeToMode({ newMode: 0 });
+    await expect(changeToMode(endpoint, 0)).rejects.toMatchObject({
+      code: StatusCode.InvalidCommand,
     });
     expect(calls).toEqual([]);
+    expect(modeSelect.currentMode).toBe(2);
+  });
+
+  it("rejects an unknown mode and sends nothing", async () => {
+    const endpoint = await start(["a", "b", "c"], "a");
+    await expect(changeToMode(endpoint, 3)).rejects.toMatchObject({
+      code: StatusCode.InvalidCommand,
+    });
+    expect(calls).toEqual([]);
+    // biome-ignore lint/suspicious/noExplicitAny: read cluster state
+    expect((endpoint.state as any).modeSelect.currentMode).toBe(0);
+  });
+
+  it("sends the option and sets the mode", async () => {
+    const endpoint = await start(["a", "b", "c"], "a");
+    await changeToMode(endpoint, 2);
+    expect(calls).toEqual([
+      {
+        action: "select.select_option",
+        data: { option: "c" },
+      },
+    ]);
+    // biome-ignore lint/suspicious/noExplicitAny: read cluster state
+    expect((endpoint.state as any).modeSelect.currentMode).toBe(2);
+  });
+
+  it("keeps the mode when the call throws", async () => {
+    const endpoint = await start(["a", "b", "c"], "a");
+    env.set(HomeAssistantActions, {
+      call: () => {
+        throw new Error("down");
+      },
+      // biome-ignore lint/suspicious/noExplicitAny: test stub
+    } as any);
+    // Caught inside so the transaction commits instead of rolling back
+    await endpoint.act((agent) => {
+      expect(() =>
+        // biome-ignore lint/suspicious/noExplicitAny: drive the controller command
+        (agent as any).modeSelect.changeToMode({ newMode: 1 }),
+      ).toThrow("down");
+    });
+    // biome-ignore lint/suspicious/noExplicitAny: read cluster state
+    expect((endpoint.state as any).modeSelect.currentMode).toBe(0);
   });
 
   it("follows changed options while the state is unknown", async () => {

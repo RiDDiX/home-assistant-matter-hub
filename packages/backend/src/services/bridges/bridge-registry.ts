@@ -563,6 +563,7 @@ export class BridgeRegistry {
     suctionLevelEntity?: string;
     mopIntensityEntity?: string;
     currentRoomEntity?: string;
+    selectedMapEntity?: string;
   } {
     const entities = this.entitiesOfDevice(deviceId);
     const sameDevice = entities.filter((e) =>
@@ -572,12 +573,18 @@ export class BridgeRegistry {
     let cleaningModeEntity: string | undefined;
     let suctionLevelEntity: string | undefined;
     let mopIntensityEntity: string | undefined;
+    let selectedMapEntity: string | undefined;
 
     for (const entity of sameDevice) {
       const state = this.registry.states[entity.entity_id];
       if (!state) continue;
 
       const id = entity.entity_id.toLowerCase();
+
+      // Dreame multi-floor map, found by device so a renamed vacuum still has it
+      if (!selectedMapEntity && id.endsWith("_selected_map")) {
+        selectedMapEntity = entity.entity_id;
+      }
 
       // Cleaning mode: Dreame/Ecovacs use "cleaning_mode", Valetudo uses
       // plain "_mode" with vacuum-related options (vacuum, mop, etc.).
@@ -640,6 +647,7 @@ export class BridgeRegistry {
       suctionLevelEntity,
       mopIntensityEntity,
       currentRoomEntity,
+      selectedMapEntity,
     };
   }
 

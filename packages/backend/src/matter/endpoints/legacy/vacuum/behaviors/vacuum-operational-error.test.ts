@@ -162,6 +162,46 @@ describe("Dreame operational errors", () => {
       errorStateDetails: "Odd fault",
     }));
 
+  it.each([
+    ["8", ErrorState.DustBinMissing],
+    ["69", ErrorState.MopCleaningPadMissing],
+    ["126", ErrorState.MopCleaningPadMissing],
+    ["215", ErrorState.MopCleaningPadMissing],
+    ["86", ErrorState.DirtyWaterTankFull],
+    ["118", ErrorState.DirtyWaterTankFull],
+  ])("maps code %s to state %s", (code, id) =>
+    expect(mapDreameOperationalError("error", { [code]: "Text" })).toEqual({
+      errorStateId: id,
+      errorStateDetails: "Text",
+    }));
+
+  it("skips a warning in front of an unknown fault", () =>
+    expect(
+      mapDreameOperationalError("error", {
+        "9": "Tankbox",
+        "500": "Some error",
+      }),
+    ).toEqual({
+      errorStateId: ErrorState.UnableToCompleteOperation,
+      errorStateDetails: "Some error",
+    }));
+
+  it("skips a warning in front of a mapped fault", () =>
+    expect(
+      mapDreameOperationalError("error", {
+        "10": "x",
+        "116": "Clean tank level",
+      }),
+    ).toEqual({
+      errorStateId: ErrorState.WaterTankEmpty,
+      errorStateDetails: "Clean tank level",
+    }));
+
+  it("falls back to the generic fault when only warnings are listed", () =>
+    expect(mapDreameOperationalError("error", { "9": "a", "20": "b" })).toEqual(
+      mapVacuumOperationalError("error", undefined, true),
+    ));
+
   it("truncates long text to 64 bytes", () => {
     const result = mapDreameOperationalError("error", {
       "116": "x".repeat(200),
