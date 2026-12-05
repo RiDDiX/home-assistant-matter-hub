@@ -715,6 +715,8 @@ export function EntityMappingDialog({
     domainToDefaultMatterTypes[
       currentDomain as keyof typeof domainToDefaultMatterTypes
     ] || [];
+  const supportWarning =
+    matterDeviceType !== "" && controllerSupportWarning(matterDeviceType);
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
@@ -779,12 +781,11 @@ export function EntityMappingDialog({
               ))}
           </Select>
         </FormControl>
-        {matterDeviceType !== "" &&
-          controllerSupportWarning(matterDeviceType) && (
-            <Alert severity="info" sx={{ mt: 1 }}>
-              {controllerSupportWarning(matterDeviceType)}
-            </Alert>
-          )}
+        {supportWarning && (
+          <Alert severity="info" sx={{ mt: 1 }}>
+            {supportWarning}
+          </Alert>
+        )}
         {currentDomain === "light" &&
           matterDeviceType === "on_off_plugin_unit" && (
             <Alert severity="warning" sx={{ mt: 1 }}>

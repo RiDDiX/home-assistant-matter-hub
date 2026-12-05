@@ -735,6 +735,7 @@ export const matterDeviceTypeControllerSupport: Record<
     alexa: "yes",
     aqara: "yes",
     smartthings: "yes",
+    note: "Shows up as a light on every controller, so voice commands for all lights include it. Switches left on the default type show as a plug/outlet.",
   },
   mounted_on_off_control: {
     apple: "no",
@@ -750,6 +751,7 @@ export const matterDeviceTypeControllerSupport: Record<
     alexa: "yes",
     aqara: "yes",
     smartthings: "yes",
+    note: "Google Home has disabled voice unlock for Matter locks.",
   },
   window_covering: {
     apple: "yes",
@@ -757,6 +759,7 @@ export const matterDeviceTypeControllerSupport: Record<
     alexa: "yes",
     aqara: "yes",
     smartthings: "yes",
+    note: "Google Home can't use covers as actions in its Automations.",
   },
   thermostat: {
     apple: "yes",
@@ -781,10 +784,11 @@ export const matterDeviceTypeControllerSupport: Record<
   },
   robot_vacuum_cleaner: {
     apple: "yes",
-    google: "yes",
+    google: "partial",
     alexa: "yes",
     aqara: "yes",
     smartthings: "yes",
+    note: "Google Home has limited RVC support, basic start/stop works, room selection and cleaning modes may vary.",
   },
   robotic_lawn_mower: {
     apple: "yes",
