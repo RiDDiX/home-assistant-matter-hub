@@ -18,7 +18,7 @@ Rows flagged with a footnote number link to the vendor source that establishes t
 | `light` | ExtendedColorLight | ✅ | ✅ [¹](#sources) | ✅ [²](#sources) | ✅ [⁴](#sources) | ✅ |
 | `switch` | OnOffPlugInUnit | ✅ | ✅ [¹](#sources) | ✅ [²](#sources) | ✅ [⁴](#sources) | ✅ |
 | `switch` | DimmablePlugInUnit | ✅ | ❌ [¹](#sources) | ✅ [²](#sources) | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
-| `lock` | DoorLock | ✅ | ✅ [¹](#sources) | ✅ [²](#sources) | ✅ [⁴](#sources) | ✅ |
+| `lock` | DoorLock | ✅ | ⚠️ [¹](#sources) | ✅ [²](#sources) | ✅ [⁴](#sources) | ✅ |
 | `cover` | WindowCovering | ✅ | ✅ [¹](#sources) | ✅ [²](#sources) | ✅ [⁴](#sources) | ✅ |
 | `climate` | Thermostat | ✅ | ✅ [¹](#sources) | ✅ [²](#sources) | ✅ [⁴](#sources) | ✅ |
 | `fan` | Fan | ✅ | ✅ [¹](#sources) | ✅ [²](#sources) | ✅ [⁴](#sources) | ⚠️ |
@@ -41,7 +41,7 @@ Rows flagged with a footnote number link to the vendor source that establishes t
 | `media_player` | Speaker | ❌ [⁵](#sources) | ✅ [¹](#sources) | ❌ [²](#sources) | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
 | `media_player` | BasicVideoPlayer | ❌ [⁵](#sources) | ❌ [¹](#sources) | ❓ | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
 | `valve` | WaterValve | ❌ [⁵](#sources) | ❌ [¹](#sources) | ❌ [²](#sources) | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
-| `vacuum` | RoboticVacuumCleaner | ✅ [³](#sources)[⁵](#sources) | ✅ [¹](#sources) | ✅* [²](#sources) | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
+| `vacuum` | RoboticVacuumCleaner | ✅ [³](#sources)[⁵](#sources) | ⚠️ [¹](#sources) | ✅* [²](#sources) | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
 | `water_heater` | Thermostat | ✅ | ✅ | ✅ | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
 | `water_heater` (override) | WaterHeater (Matter 1.4) | ❌ | ❌ [¹](#sources) | ❓ | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
 | `alarm_control_panel` | ModeSelect | ❌ [⁵](#sources) | ❓ | ❌** | ❌ [⁴](#sources) | ❓ |

@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.0 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1025 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1026 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -645,6 +645,10 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1026:**
+- **On/Off Switch note** ([#573](https://github.com/RiDDiX/home-assistant-matter-hub/issues/573)): the mapping dialog now shows a note when the Matter device type On/Off Switch is selected. Every controller shows this type as a light, so voice commands for all lights include it. Switches left on the default type show as a plug/outlet.
+- **More controller notes** ([#573](https://github.com/RiDDiX/home-assistant-matter-hub/issues/573)): the mapping dialog also shows a note for door locks (Google Home has disabled voice unlock for Matter locks), covers (Google Home cannot use covers as actions in its Automations) and robot vacuums (Google Home has limited support: start and stop work, room selection and cleaning modes may vary). In the dialog the Google Home dot for robot vacuums now shows partial support, and the [Controller Compatibility](https://riddix.github.io/home-assistant-matter-hub/guides/controller-compatibility) guide marks door locks and robot vacuums as partial for Google Home.
 
 **v2.2.0-alpha.1025:**
 - **More Dreame faults** ([#568](https://github.com/RiDDiX/home-assistant-matter-hub/issues/568)): a missing dust bin, a mop pad that came off or is not installed, and a full dirty water tank now show as their own Matter error instead of "Unable to complete operation". Codes the Dreame integration treats as warnings no longer decide which error is shown. See [Dreame operational errors](https://riddix.github.io/home-assistant-matter-hub/devices/robot-vacuum#dreame-operational-errors).
