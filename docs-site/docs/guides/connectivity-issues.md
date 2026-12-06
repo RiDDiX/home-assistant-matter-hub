@@ -208,9 +208,9 @@ Invoke « 0.operationalCredentials.attestationRequest attestationNonce: ...
 Invoke « 0.generalCommissioning.armFailSafe expiryLengthSeconds: 0 breadcrumb: 0
 ```
 
-`armFailSafe` with `expiryLengthSeconds: 0` is the controller cancelling. Since v2.0.57 HAMH also writes a plain warning when this happens, so you do not have to read the protocol trace.
+`armFailSafe` with `expiryLengthSeconds: 0` is the controller cancelling. Since v2.0.57 HAMH also writes a plain warning when this happens, so you do not have to read the protocol trace. Up to v2.1.0 the warning shows up 30 seconds after the attestation step. Later versions write it at once when the controller cancels with `armFailSafe` like this, and after 30 seconds if the controller just goes quiet.
 
-Known cases: the **Philips Ambiscape** feature on Ambilight TVs ([#465](https://github.com/RiDDiX/home-assistant-matter-hub/issues/465)), which only lists CSA certified bulbs and hubs as compatible. There is no workaround. Pair such a controller with real Matter hardware, for example a Hue bridge, and control the rest through Home Assistant.
+Known cases: the **Philips Ambiscape** feature on Ambilight TVs ([#465](https://github.com/RiDDiX/home-assistant-matter-hub/issues/465), [#575](https://github.com/RiDDiX/home-assistant-matter-hub/issues/575) with a 55PQS8501/12), which only lists CSA certified bulbs and hubs as compatible. There is no workaround. Pair such a controller with real Matter hardware, for example a Hue bridge, and control the rest through Home Assistant.
 
 ### Duplicate / ghost mDNS records after re-pairing
 

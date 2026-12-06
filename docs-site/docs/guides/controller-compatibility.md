@@ -153,7 +153,7 @@ A controller that only accepts CSA certified devices rejects HAMH during the att
 
 | Controller | State | Note |
 |---|---|---|
-| **Philips Ambiscape** (Ambilight TVs) | ❌ | Pairing fails with "Failed", the TV aborts right after `attestationRequest`. Its compatible list is CSA certified bulbs and hubs only ([#465](https://github.com/RiDDiX/home-assistant-matter-hub/issues/465)) |
+| **Philips Ambiscape** (Ambilight TVs) | ❌ | Pairing fails with "Failed", the TV aborts right after `attestationRequest`. Its compatible list is CSA certified bulbs and hubs only ([#465](https://github.com/RiDDiX/home-assistant-matter-hub/issues/465), [#575](https://github.com/RiDDiX/home-assistant-matter-hub/issues/575)) |
 
 See [Connectivity Issues](./connectivity-issues.md#controllers-that-only-pair-with-csa-certified-products) for how to recognise this in the log.
 
