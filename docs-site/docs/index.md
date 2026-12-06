@@ -64,6 +64,8 @@ To check which types are supported, please review the
   device. You need to follow
   [this guide](https://github.com/project-chip/matter.js/blob/main/docs/ECOSYSTEMS.md#google-home-ecosystem)
   to register your hub.
+- Google Home on Android can keep searching after you type the 11-digit manual pairing code, while nothing
+  arrives at the bridge. Scan the QR code shown on the bridge page instead.
 
 ### Network setup
 
