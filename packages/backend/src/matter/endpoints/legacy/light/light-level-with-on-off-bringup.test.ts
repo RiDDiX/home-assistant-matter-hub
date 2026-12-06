@@ -240,6 +240,57 @@ describe("level WithOnOff on a cover shown as a light", () => {
     expect(onOf(endpoint)).toBe(false);
     expect(calls.map((c) => c.action)).toEqual(["cover.close_cover"]);
   });
+
+  it.each([
+    [
+      "moveToLevel",
+      (agent: Agent) =>
+        agent.levelControl.moveToLevel({
+          level: 100,
+          transitionTime: 20,
+          ...noOptions,
+        }),
+      39,
+    ],
+    [
+      "step",
+      (agent: Agent) =>
+        agent.levelControl.step({
+          stepMode: 1,
+          stepSize: 50,
+          transitionTime: 20,
+          ...noOptions,
+        }),
+      80,
+    ],
+  ])("sends no transition to the cover service on %s", async (_name, command, position) => {
+    const entityId = `cover.lw_${counter}`;
+    const s = {
+      entity_id: entityId,
+      state: "open",
+      attributes: {
+        friendly_name: "Cover",
+        supported_features: 15,
+        current_position: 100,
+      },
+      context: { id: "ctx" },
+      last_changed: "2026-01-01T00:00:00",
+      last_updated: "2026-01-01T00:00:00",
+    };
+    const endpoint = await mount(
+      // biome-ignore lint/suspicious/noExplicitAny: test fixture
+      { entity_id: entityId, state: s as any },
+      CoverDevice as typeof LightDevice,
+      { entityId, coverExposeAsDimmableLight: true },
+    );
+    calls.length = 0;
+
+    await act(endpoint, command);
+
+    expect(calls).toEqual([
+      { action: "cover.set_cover_position", data: { position } },
+    ]);
+  });
 });
 
 describe("level WithOnOff on a failed HA call", () => {
