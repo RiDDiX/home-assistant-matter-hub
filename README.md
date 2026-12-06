@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.0 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1027 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1028 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -645,6 +645,9 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1028:**
+- **Attestation warning** ([#575](https://github.com/RiDDiX/home-assistant-matter-hub/issues/575)): when a controller reads the attestation and then cancels pairing with `armFailSafe` 0 before it asks for a CSR, HAMH now writes its attestation warning to the log at once instead of 30 seconds later. Controllers that just go quiet still get the warning after 30 seconds. Philips Ambiscape on Ambilight TVs cancels like this because it only accepts CSA certified devices, and it still cannot pair. See [Connectivity Issues](https://riddix.github.io/home-assistant-matter-hub/guides/connectivity-issues#controllers-that-only-pair-with-csa-certified-products).
 
 **v2.2.0-alpha.1027:**
 - **matter.js 0.18.2 RC1**: updated from 0.18.1 to `0.18.2-alpha.0-20261204-cadd436a9`. It includes the upstream fix for scene recall on color lights: every color light gets its stored color back, with the right transition time.

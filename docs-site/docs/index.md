@@ -648,6 +648,9 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1028:**
+- **Attestation warning** ([#575](https://github.com/RiDDiX/home-assistant-matter-hub/issues/575)): when a controller reads the attestation and then cancels pairing with `armFailSafe` 0 before it asks for a CSR, HAMH now writes its attestation warning to the log at once instead of 30 seconds later. Controllers that just go quiet still get the warning after 30 seconds. Philips Ambiscape on Ambilight TVs cancels like this because it only accepts CSA certified devices, and it still cannot pair. See [Connectivity Issues](./guides/connectivity-issues.md#controllers-that-only-pair-with-csa-certified-products).
+
 **v2.2.0-alpha.1027:**
 - **matter.js 0.18.2 RC1**: updated from 0.18.1 to `0.18.2-alpha.0-20261204-cadd436a9`. It includes the upstream fix for scene recall on color lights: every color light gets its stored color back, with the right transition time.
 - **Light transitions**: the transition time a controller sends is now passed to Home Assistant for brightness steps (Step and StepWithOnOff), color temperature steps, and color changes of only hue or only saturation. Before, these changed the light at once. Move to level, color temperature, hue plus saturation and xy color commands already passed it.
