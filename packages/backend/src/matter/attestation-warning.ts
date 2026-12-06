@@ -57,9 +57,11 @@ export class AttestationWarningServer extends OperationalCredentialsServer {
     request: OperationalCredentials.AttestationRequest,
   ) {
     const response = await super.attestationRequest(request);
+    // the timer outlives this transaction, so keep only the id
+    const bridgeId = this.endpoint.id;
     watchForCsr(watchKey(this), () =>
       logger.warn(
-        `The controller stopped after the attestation step and never sent a CSRRequest. A controller that refuses the device attestation stops exactly here, this bridge serves the matter.js development attestation (test vendor 0xFFF1, Matter Test PAA, certification type "test") and controllers that only pair with CSA certified products reject it. A cancelled pairing looks the same in the log (#465, #575)`,
+        `Bridge ${bridgeId}: The controller stopped after the attestation step and never sent a CSRRequest. A controller that refuses the device attestation stops exactly here, this bridge serves the matter.js development attestation (test vendor 0xFFF1, Matter Test PAA, certification type "test") and controllers that only pair with CSA certified products reject it. A cancelled pairing looks the same in the log (#465, #575)`,
       ),
     );
     return response;

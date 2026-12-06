@@ -252,6 +252,49 @@ describe("root endpoint composition (#465)", () => {
 
     expect(await armFailSafe(0)).toBe(response);
     expect(warnings()).toHaveLength(1);
+    expect(String(warnings()[0][0])).toContain(
+      `Bridge ${server.id}: The controller stopped`,
+    );
+  });
+
+  it("stays quiet on a disarm after the CSR went through the override", async () => {
+    vi.spyOn(
+      OperationalCredentialsServer.prototype,
+      "attestationRequest",
+    ).mockResolvedValue({} as never);
+    const csr = vi
+      .spyOn(OperationalCredentialsServer.prototype, "csrRequest")
+      .mockResolvedValue({} as never);
+    vi.spyOn(
+      GeneralCommissioningServer.prototype,
+      "armFailSafe",
+    ).mockResolvedValue({ errorCode: 0, debugText: "" });
+    const warn = vi.spyOn(Logger.prototype, "warn");
+    server = await mount();
+
+    await server.act((agent) =>
+      // biome-ignore lint/suspicious/noExplicitAny: drive the cluster
+      (agent as any).operationalCredentials.attestationRequest({
+        attestationNonce: new Uint8Array(32),
+      }),
+    );
+    await server.act((agent) =>
+      // biome-ignore lint/suspicious/noExplicitAny: drive the cluster
+      (agent as any).operationalCredentials.csrRequest({
+        csrNonce: new Uint8Array(32),
+      }),
+    );
+    await server.act((agent) =>
+      // biome-ignore lint/suspicious/noExplicitAny: drive the cluster
+      (agent as any).generalCommissioning.armFailSafe({
+        expiryLengthSeconds: 0,
+        breadcrumb: 0,
+      }),
+    );
+    expect(csr).toHaveBeenCalledTimes(1);
+    expect(
+      warn.mock.calls.filter((args) => String(args[0]).includes("CSRRequest")),
+    ).toHaveLength(0);
   });
 
   // The watch must stay invisible to controllers, an added attribute or command
