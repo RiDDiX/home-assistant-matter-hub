@@ -2,16 +2,21 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BridgeData } from "@home-assistant-matter-hub/common";
-import { Environment, VariableService } from "@matter/general";
-import { OperationalCredentialsServer } from "@matter/main/behaviors";
+import { Environment, Logger, VariableService } from "@matter/general";
+import {
+  GeneralCommissioningServer,
+  OperationalCredentialsServer,
+} from "@matter/main/behaviors";
 import { ServerNode } from "@matter/main/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createBridgeServerConfig } from "../utils/json/create-bridge-server-config.js";
 import {
   AttestationWarningServer,
   CSR_GRACE_MS,
+  commissioningAbandoned,
   csrArrived,
   watchForCsr,
+  watchKey,
 } from "./attestation-warning.js";
 import { rootEndpointType } from "./tc-general-commissioning.js";
 
@@ -73,6 +78,55 @@ describe("attestation abort watch (#465)", () => {
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledTimes(1);
   });
+
+  // #575: the TV disarms the failsafe right after the attestation.
+  it("warns at once when the controller disarms the failsafe", () => {
+    const onMissing = vi.fn();
+    watchForCsr("bridge-1", onMissing);
+    commissioningAbandoned("bridge-1");
+    expect(onMissing).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(CSR_GRACE_MS * 2);
+    expect(onMissing).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a disarm without a pending watch", () => {
+    const onMissing = vi.fn();
+    watchForCsr("bridge-1", onMissing);
+    vi.advanceTimersByTime(CSR_GRACE_MS);
+    commissioningAbandoned("bridge-1");
+    commissioningAbandoned("bridge-2");
+    expect(onMissing).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays quiet on a disarm after the CSR arrived", () => {
+    const onMissing = vi.fn();
+    watchForCsr("bridge-1", onMissing);
+    csrArrived("bridge-1");
+    commissioningAbandoned("bridge-1");
+    vi.advanceTimersByTime(CSR_GRACE_MS);
+    expect(onMissing).not.toHaveBeenCalled();
+  });
+
+  it("keeps two controllers apart on a disarm", () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    watchForCsr("bridge-1:100", first);
+    watchForCsr("bridge-1:200", second);
+    commissioningAbandoned("bridge-1:100");
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(CSR_GRACE_MS);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it("keys the watch by endpoint and session", () => {
+    const behavior = (context: object) =>
+      // biome-ignore lint/suspicious/noExplicitAny: minimal behavior shape
+      ({ endpoint: { id: "bridge-1" }, context }) as any;
+    expect(watchKey(behavior({ session: { id: 7 } }))).toBe("bridge-1:7");
+    expect(watchKey(behavior({}))).toBe("bridge-1:local");
+  });
 });
 
 describe("root endpoint composition (#465)", () => {
@@ -84,6 +138,7 @@ describe("root endpoint composition (#465)", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await server?.close().catch(() => {});
     server = undefined;
     rmSync(dir, { recursive: true, force: true });
@@ -137,10 +192,11 @@ describe("root endpoint composition (#465)", () => {
     stock?: boolean;
     store?: string;
     id?: string;
+    flags?: Record<string, unknown>;
   }) {
     const env = new Environment("test", Environment.default);
     env.get(VariableService).set("storage.path", join(dir, opts?.store ?? "a"));
-    const config = createBridgeServerConfig(bridgeData({}));
+    const config = createBridgeServerConfig(bridgeData(opts?.flags ?? {}));
     return ServerNode.create({
       ...config,
       ...(opts?.stock ? { type: ServerNode.RootEndpoint } : {}),
@@ -155,6 +211,47 @@ describe("root endpoint composition (#465)", () => {
   it("still builds a working node", async () => {
     server = await mount();
     expect(server.state.operationalCredentials.supportedFabrics).toBe(254);
+  });
+
+  // Both matter.js commands assert a remote actor, which a local agent cannot
+  // pass, so only the upstream bodies are stubbed and the overrides run as is.
+  it.each([
+    {},
+    { supportTermsAndConditions: true },
+  ])("warns as soon as the controller disarms the failsafe (#575) %o", async (flags) => {
+    vi.spyOn(
+      OperationalCredentialsServer.prototype,
+      "attestationRequest",
+    ).mockResolvedValue({} as never);
+    const response = { errorCode: 0, debugText: "" };
+    vi.spyOn(
+      GeneralCommissioningServer.prototype,
+      "armFailSafe",
+    ).mockResolvedValue(response);
+    const warn = vi.spyOn(Logger.prototype, "warn");
+    const warnings = () =>
+      warn.mock.calls.filter((args) => String(args[0]).includes("CSRRequest"));
+    server = await mount({ flags });
+    const armFailSafe = (expiryLengthSeconds: number) =>
+      server?.act((agent) =>
+        // biome-ignore lint/suspicious/noExplicitAny: drive the cluster
+        (agent as any).generalCommissioning.armFailSafe({
+          expiryLengthSeconds,
+          breadcrumb: 0,
+        }),
+      );
+
+    await server.act((agent) =>
+      // biome-ignore lint/suspicious/noExplicitAny: drive the cluster
+      (agent as any).operationalCredentials.attestationRequest({
+        attestationNonce: new Uint8Array(32),
+      }),
+    );
+    expect(await armFailSafe(60)).toBe(response);
+    expect(warnings()).toHaveLength(0);
+
+    expect(await armFailSafe(0)).toBe(response);
+    expect(warnings()).toHaveLength(1);
   });
 
   // The watch must stay invisible to controllers, an added attribute or command
@@ -173,6 +270,8 @@ describe("root endpoint composition (#465)", () => {
           generatedCommandList: s.generatedCommandList,
           clusterRevision: s.clusterRevision,
           featureMap: s.featureMap,
+          commissioningAttributes: state.generalCommissioning.attributeList,
+          commissioningCommands: state.generalCommissioning.acceptedCommandList,
           // the root cluster list is the fingerprint a controller stores
           serverList: state.descriptor.serverList,
           deviceTypeList: state.descriptor.deviceTypeList,

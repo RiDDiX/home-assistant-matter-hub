@@ -7,7 +7,10 @@ import { ServerNode } from "@matter/main/node";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createBridgeServerConfig } from "../utils/json/create-bridge-server-config.js";
 import { ServerModeServerNode } from "./endpoints/server-mode-server-node.js";
-import { rootEndpointType } from "./tc-general-commissioning.js";
+import {
+  FailsafeWatchCommissioningServer,
+  rootEndpointType,
+} from "./tc-general-commissioning.js";
 
 // #449: Alexa sends SetTcAcknowledgements during pairing and the default
 // GeneralCommissioning server rejects it as unsupported. With the flag on the
@@ -65,7 +68,7 @@ const gc = (node: ServerNode) => (node.state as any).generalCommissioning;
 
 describe("supportTermsAndConditions (#449)", () => {
   it("picks the plain commissioning server with the flag off", () => {
-    const plain = ServerNode.RootEndpoint.behaviors.generalCommissioning;
+    const plain = FailsafeWatchCommissioningServer;
     expect(rootEndpointType({}).behaviors.generalCommissioning).toBe(plain);
     expect(rootEndpointType(undefined).behaviors.generalCommissioning).toBe(
       plain,

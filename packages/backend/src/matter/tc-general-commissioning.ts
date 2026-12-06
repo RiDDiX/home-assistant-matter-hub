@@ -2,13 +2,28 @@ import type { BridgeFeatureFlags } from "@home-assistant-matter-hub/common";
 import { GeneralCommissioningServer } from "@matter/main/behaviors";
 import { GeneralCommissioning } from "@matter/main/clusters";
 import { ServerNode } from "@matter/main/node";
-import { AttestationWarningServer } from "./attestation-warning.js";
+import {
+  AttestationWarningServer,
+  commissioningAbandoned,
+  watchKey,
+} from "./attestation-warning.js";
+
+// #575: a controller that refuses the attestation disarms the failsafe within
+// milliseconds, so the warning goes out then instead of after the CSR grace.
+export class FailsafeWatchCommissioningServer extends GeneralCommissioningServer {
+  override armFailSafe(request: GeneralCommissioning.ArmFailSafeRequest) {
+    if (request.expiryLengthSeconds === 0) {
+      commissioningAbandoned(watchKey(this));
+    }
+    return super.armFailSafe(request);
+  }
+}
 
 // #449: Alexa invokes SetTcAcknowledgements during pairing. matter.js does not
 // implement the TermsAndConditions feature, so the command fails as
 // unsupported and some Echo firmwares stall after attestation. Accept the
 // acknowledgement, enforce nothing.
-const TcBase = GeneralCommissioningServer.with(
+const TcBase = FailsafeWatchCommissioningServer.with(
   GeneralCommissioning.Feature.TermsAndConditions,
 );
 
@@ -38,12 +53,15 @@ export namespace TcGeneralCommissioningServer {
 }
 
 export function rootEndpointType(flags?: BridgeFeatureFlags) {
-  // AttestationWarningServer adds no cluster state, so the node fingerprint is
+  // The attestation watch adds no cluster state, so the node fingerprint is
   // the same with and without it and it can be mounted unconditionally (#465).
   return flags?.supportTermsAndConditions
     ? ServerNode.RootEndpoint.with(
         TcGeneralCommissioningServer,
         AttestationWarningServer,
       )
-    : ServerNode.RootEndpoint.with(AttestationWarningServer);
+    : ServerNode.RootEndpoint.with(
+        FailsafeWatchCommissioningServer,
+        AttestationWarningServer,
+      );
 }

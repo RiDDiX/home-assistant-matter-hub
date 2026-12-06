@@ -1,4 +1,5 @@
 import { Logger } from "@matter/general";
+import type { Behavior } from "@matter/main";
 import { OperationalCredentialsServer } from "@matter/main/behaviors";
 import type { OperationalCredentials } from "@matter/main/clusters";
 
@@ -10,26 +11,39 @@ const logger = Logger.get("AttestationWarning");
 // the user is still looking at the failed pairing.
 export const CSR_GRACE_MS = 30_000;
 
-const pending = new Map<string, NodeJS.Timeout>();
+const pending = new Map<
+  string,
+  { timer: NodeJS.Timeout; onMissing: () => void }
+>();
 
 /** Arm the "no CSRRequest followed" watch for one commissioning attempt. */
 export function watchForCsr(key: string, onMissing: () => void) {
   csrArrived(key);
-  const timer = setTimeout(() => {
-    pending.delete(key);
-    onMissing();
-  }, CSR_GRACE_MS);
+  const timer = setTimeout(() => commissioningAbandoned(key), CSR_GRACE_MS);
   timer.unref?.();
-  pending.set(key, timer);
+  pending.set(key, { timer, onMissing });
 }
 
 /** Commissioning moved on, drop the watch. */
 export function csrArrived(key: string) {
-  const timer = pending.get(key);
-  if (timer) {
-    clearTimeout(timer);
+  const watch = pending.get(key);
+  if (watch) {
+    clearTimeout(watch.timer);
     pending.delete(key);
   }
+  return watch;
+}
+
+/** The controller disarmed the failsafe, so report a pending watch now (#575). */
+export function commissioningAbandoned(key: string) {
+  csrArrived(key)?.onMissing();
+}
+
+// One watch per commissioning attempt, not per bridge: two controllers can
+// sit in the failsafe at once and would otherwise share a timer.
+export function watchKey({ endpoint, context }: Behavior): string {
+  const session = "session" in context ? context.session?.id : undefined;
+  return `${endpoint.id}:${session ?? "local"}`;
 }
 
 /**
@@ -43,24 +57,16 @@ export class AttestationWarningServer extends OperationalCredentialsServer {
     request: OperationalCredentials.AttestationRequest,
   ) {
     const response = await super.attestationRequest(request);
-    watchForCsr(this.watchKey(), () =>
+    watchForCsr(watchKey(this), () =>
       logger.warn(
-        `No CSRRequest arrived within ${CSR_GRACE_MS / 1000}s of the attestation step. A controller that refuses the device attestation stops exactly here, this bridge serves the matter.js development attestation (test vendor 0xFFF1, Matter Test PAA, certification type "test") and controllers that only pair with CSA certified products reject it. A cancelled pairing looks the same in the log (#465)`,
+        `The controller stopped after the attestation step and never sent a CSRRequest. A controller that refuses the device attestation stops exactly here, this bridge serves the matter.js development attestation (test vendor 0xFFF1, Matter Test PAA, certification type "test") and controllers that only pair with CSA certified products reject it. A cancelled pairing looks the same in the log (#465, #575)`,
       ),
     );
     return response;
   }
 
   override async csrRequest(request: OperationalCredentials.CsrRequest) {
-    csrArrived(this.watchKey());
+    csrArrived(watchKey(this));
     return super.csrRequest(request);
-  }
-
-  // One watch per commissioning attempt, not per bridge: two controllers can
-  // sit in the failsafe at once and would otherwise share a timer.
-  private watchKey(): string {
-    const session =
-      "session" in this.context ? this.context.session?.id : undefined;
-    return `${this.endpoint.id}:${session ?? "local"}`;
   }
 }
