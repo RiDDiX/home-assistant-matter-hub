@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.0 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1026 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1027 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -645,6 +645,11 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1027:**
+- **matter.js 0.18.2 RC1**: updated from 0.18.1 to `0.18.2-alpha.0-20261204-cadd436a9`. It includes the upstream fix for scene recall on color lights: every color light gets its stored color back, with the right transition time.
+- **Light transitions**: the transition time a controller sends is now passed to Home Assistant for brightness steps (Step and StepWithOnOff), color temperature steps, and color changes of only hue or only saturation. Before, these changed the light at once. Move to level, color temperature, hue plus saturation and xy color commands already passed it.
+- **Covers as dimmable lights**: when the controller sends a transition time, the cover service call no longer carries a `transition` field. Home Assistant does not accept that field on cover services.
 
 **v2.2.0-alpha.1026:**
 - **On/Off Switch note** ([#573](https://github.com/RiDDiX/home-assistant-matter-hub/issues/573)): the mapping dialog now shows a note when the Matter device type On/Off Switch is selected. Every controller shows this type as a light, so voice commands for all lights include it. Switches left on the default type show as a plug/outlet.

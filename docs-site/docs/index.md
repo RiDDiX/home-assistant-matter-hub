@@ -64,6 +64,8 @@ To check which types are supported, please review the
   device. You need to follow
   [this guide](https://github.com/project-chip/matter.js/blob/main/docs/ECOSYSTEMS.md#google-home-ecosystem)
   to register your hub.
+- Google Home on Android can keep searching after you type the 11-digit manual pairing code, while nothing
+  arrives at the bridge. Scan the QR code shown on the bridge page instead.
 
 ### Network setup
 
@@ -645,6 +647,11 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
+
+**v2.2.0-alpha.1027:**
+- **matter.js 0.18.2 RC1**: updated from 0.18.1 to `0.18.2-alpha.0-20261204-cadd436a9`. It includes the upstream fix for scene recall on color lights: every color light gets its stored color back, with the right transition time.
+- **Light transitions**: the transition time a controller sends is now passed to Home Assistant for brightness steps (Step and StepWithOnOff), color temperature steps, and color changes of only hue or only saturation. Before, these changed the light at once. Move to level, color temperature, hue plus saturation and xy color commands already passed it.
+- **Covers as dimmable lights**: when the controller sends a transition time, the cover service call no longer carries a `transition` field. Home Assistant does not accept that field on cover services.
 
 **v2.2.0-alpha.1026:**
 - **On/Off Switch note** ([#573](https://github.com/RiDDiX/home-assistant-matter-hub/issues/573)): the mapping dialog now shows a note when the Matter device type On/Off Switch is selected. Every controller shows this type as a light, so voice commands for all lights include it. Switches left on the default type show as a plug/outlet.
