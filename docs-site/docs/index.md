@@ -648,6 +648,13 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1030:**
+- **Google "too cold / too warm"** ([#576](https://github.com/RiDDiX/home-assistant-matter-hub/issues/576)): Google Home sends these as a SetpointRaiseLower command without a mode. HAMH now handles it: Heat on a heat-only thermostat, Cool on a cool-only one, the active mode on one that does both, and both setpoints in Auto.
+- **Google brightness and volume** ([#41](https://github.com/RiDDiX/home-assistant-matter-hub/issues/41)): move to level and step commands (and their WithOnOff variants) sent without a transition time are accepted again on lights, media players and plugin dimmable devices. Plain move to level and step were rejected on matter.js 0.18.x.
+
+**v2.2.0-alpha.1029:**
+- **Attestation warning** ([#575](https://github.com/RiDDiX/home-assistant-matter-hub/issues/575)): the warning for a controller that abandons pairing because HAMH is not CSA certified now names the bridge, so logs with several bridges can be told apart.
+
 **v2.2.0-alpha.1028:**
 - **Attestation warning** ([#575](https://github.com/RiDDiX/home-assistant-matter-hub/issues/575)): when a controller reads the attestation and then cancels pairing with `armFailSafe` 0 before it asks for a CSR, HAMH now writes its attestation warning to the log at once instead of 30 seconds later. Controllers that just go quiet still get the warning after 30 seconds. Philips Ambiscape on Ambilight TVs cancels like this because it only accepts CSA certified devices, and it still cannot pair. See [Connectivity Issues](./guides/connectivity-issues.md#controllers-that-only-pair-with-csa-certified-products).
 
