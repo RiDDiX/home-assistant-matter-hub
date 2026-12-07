@@ -8,6 +8,7 @@ import {
   nowEpochS,
   toNullableEpochS,
 } from "./apple-adaptive-temperature.js";
+import { allowOmittedField } from "./utils/allow-omitted-field.js";
 
 const logger = Logger.get("ThermostatServer");
 
@@ -668,6 +669,34 @@ export function targetModeForActiveSystemMode(
   return hasCooling
     ? Thermostat.SetpointRaiseLowerMode.Cool
     : Thermostat.SetpointRaiseLowerMode.Heat;
+}
+
+// Google sends SetpointRaiseLower without mode (#576). Registered on the
+// matter.js class because HAMH's standard and adaptive variants share no
+// other base, water heaters included.
+allowOmittedField(MatterThermostatServer, "setpointRaiseLower", "mode");
+
+function raiseLowerModeFor(
+  systemMode: SystemMode,
+  hasHeating: boolean,
+  hasCooling: boolean,
+): Thermostat.SetpointRaiseLowerMode {
+  if (!hasCooling) {
+    return Thermostat.SetpointRaiseLowerMode.Heat;
+  }
+  if (!hasHeating) {
+    return Thermostat.SetpointRaiseLowerMode.Cool;
+  }
+  switch (systemMode) {
+    case SystemMode.Heat:
+    case SystemMode.EmergencyHeat:
+      return Thermostat.SetpointRaiseLowerMode.Heat;
+    case SystemMode.Cool:
+    case SystemMode.Precooling:
+      return Thermostat.SetpointRaiseLowerMode.Cool;
+    default:
+      return Thermostat.SetpointRaiseLowerMode.Both;
+  }
 }
 
 export function createStandardPresets(
@@ -2182,11 +2211,21 @@ export class ThermostatServerBase extends AdaptiveFullFeaturedBase {
     const config = this.state.config;
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const state = homeAssistant.entity.state;
+    const mode =
+      request.mode ??
+      raiseLowerModeFor(
+        this.state.systemMode,
+        this.features.heating,
+        this.features.cooling,
+      );
 
     let cool = config.getTargetCoolingTemperature(state, this.agent);
     let heat = config.getTargetHeatingTemperature(state, this.agent);
 
     if (!heat && !cool) {
+      logger.debug(
+        `setpointRaiseLower: skipping - no target temperature for ${homeAssistant.entityId}`,
+      );
       return;
     }
     homeAssistant.assertAvailable();
@@ -2211,6 +2250,7 @@ export class ThermostatServerBase extends AdaptiveFullFeaturedBase {
         runtime.lastPresetActivation = { handle: null, at: Date.now() };
         enterAppleHold(this.state, runtime, {
           source: Thermostat.SetpointChangeSource.External,
+          // amount is in 0.1 °C steps, setpointChangeAmount in 0.01 °C
           amount: request.amount * 10,
           tx,
         });
@@ -2225,7 +2265,7 @@ export class ThermostatServerBase extends AdaptiveFullFeaturedBase {
     ) {
       this.agent.asLocalActor(() => {
         resumed = this.autoResumeFromOff(
-          request.mode === Thermostat.SetpointRaiseLowerMode.Cool
+          mode === Thermostat.SetpointRaiseLowerMode.Cool
             ? SystemMode.Cool
             : SystemMode.Heat,
           "setpointRaiseLower",
@@ -2236,7 +2276,7 @@ export class ThermostatServerBase extends AdaptiveFullFeaturedBase {
     // Matter spec: amount is in 0.1°C steps (tenths of a degree).
     // Divide by 10 to convert to °C for the Temperature.plus() method.
     let adjustedCool =
-      request.mode !== Thermostat.SetpointRaiseLowerMode.Heat
+      mode !== Thermostat.SetpointRaiseLowerMode.Heat
         ? this.clampToLimits(
             cool.plus(request.amount / 10, "°C"),
             this.state.minCoolSetpointLimit ?? this.state.minHeatSetpointLimit,
@@ -2245,7 +2285,7 @@ export class ThermostatServerBase extends AdaptiveFullFeaturedBase {
           )
         : cool;
     let adjustedHeat =
-      request.mode !== Thermostat.SetpointRaiseLowerMode.Cool
+      mode !== Thermostat.SetpointRaiseLowerMode.Cool
         ? this.clampToLimits(
             heat.plus(request.amount / 10, "°C"),
             this.state.minHeatSetpointLimit ?? this.state.minCoolSetpointLimit,
@@ -2255,13 +2295,13 @@ export class ThermostatServerBase extends AdaptiveFullFeaturedBase {
         : heat;
     // HA rejects a range with low above high, the moved setpoint drags the other
     if (adjustedHeat.celsius() > adjustedCool.celsius()) {
-      if (request.mode === Thermostat.SetpointRaiseLowerMode.Heat) {
+      if (mode === Thermostat.SetpointRaiseLowerMode.Heat) {
         adjustedCool = adjustedHeat;
-      } else if (request.mode === Thermostat.SetpointRaiseLowerMode.Cool) {
+      } else if (mode === Thermostat.SetpointRaiseLowerMode.Cool) {
         adjustedHeat = adjustedCool;
       }
     }
-    this.setTemperature(adjustedHeat, adjustedCool, request.mode, resumed);
+    this.setTemperature(adjustedHeat, adjustedCool, mode, resumed);
   }
 
   private clampToLimits(

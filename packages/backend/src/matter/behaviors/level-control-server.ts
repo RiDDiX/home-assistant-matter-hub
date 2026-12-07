@@ -9,15 +9,13 @@ import {
 import type { FabricIndex } from "@matter/main";
 // OnOffServer comes from matter.js, not from ./on-off-server.js, because that
 // module already imports this one and the cycle would break at load time.
-import {
-  LevelControlServer as Base,
-  OnOffServer,
-} from "@matter/main/behaviors";
+import { OnOffServer } from "@matter/main/behaviors";
 import { LevelControl } from "@matter/main/clusters/level-control";
 import { FabricManager } from "@matter/main/protocol";
 import { BridgeDataProvider } from "../../services/bridges/bridge-data-provider.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
 import type { FeatureSelection } from "../../utils/feature-selection.js";
+import { DefaultTransitionLevelControlServer as Base } from "./default-transition-level-control-server.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import { setOptimisticOnOff } from "./on-off-server.js";
 import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
@@ -208,39 +206,6 @@ export class LevelControlServerBase extends FeaturedBase {
       maxLevel: maxLevel,
       ...(currentLevel != null ? { currentLevel: currentLevel } : {}),
     });
-  }
-
-  // Fix for Google Home (#41): it sends moveToLevel/moveToLevelWithOnOff/step commands
-  // with transitionTime as null or completely omitted. The TLV schema is patched at startup
-  // (see patch-level-control-tlv.ts) to accept omitted fields. Here we default to 0 (instant).
-  override async moveToLevel(request: LevelControl.MoveToLevelRequest) {
-    if (request.transitionTime == null) {
-      request.transitionTime = 0;
-    }
-    return super.moveToLevel(request);
-  }
-
-  override async moveToLevelWithOnOff(
-    request: LevelControl.MoveToLevelRequest,
-  ) {
-    if (request.transitionTime == null) {
-      request.transitionTime = 0;
-    }
-    return super.moveToLevelWithOnOff(request);
-  }
-
-  override step(request: LevelControl.StepRequest) {
-    if (request.transitionTime == null) {
-      request.transitionTime = 0;
-    }
-    return super.step(request);
-  }
-
-  override stepWithOnOff(request: LevelControl.StepRequest) {
-    if (request.transitionTime == null) {
-      request.transitionTime = 0;
-    }
-    return super.stepWithOnOff(request);
   }
 
   override stepLogic(
