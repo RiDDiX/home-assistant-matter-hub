@@ -154,7 +154,24 @@ function hvacModeFor(
   ) {
     return ClimateHvacMode.auto;
   }
-  return systemModeToHvacMode[systemMode] ?? ClimateHvacMode.off;
+  const mapped = systemModeToHvacMode[systemMode] ?? ClimateHvacMode.off;
+  if (
+    hvacModes.length === 0 ||
+    mapped === ClimateHvacMode.off ||
+    hvacModes.includes(mapped)
+  ) {
+    return mapped;
+  }
+  // computeSystemMode shows HA auto as Heat when there is no heat_cool.
+  if (
+    systemMode === Thermostat.SystemMode.Heat &&
+    hvacModes.includes(ClimateHvacMode.auto) &&
+    !hvacModes.includes(ClimateHvacMode.heat_cool)
+  ) {
+    return ClimateHvacMode.auto;
+  }
+  const active = hvacModes.filter((m) => m !== ClimateHvacMode.off);
+  return active.length === 1 ? active[0] : mapped;
 }
 
 /**

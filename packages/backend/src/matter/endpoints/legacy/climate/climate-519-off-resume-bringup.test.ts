@@ -446,14 +446,34 @@ describe("thermostat off setpoint, #547 fixture", { timeout: 30_000 }, () => {
   });
 
   it("leaves hvac_mode out when the resumed mode is not in hvac_modes", async () => {
-    // Auto-only: the heating resume maps to "heat", which HA would reject.
-    const { endpoint, client } = await mount("off", ["off", "auto"], trv);
+    // No heat and no single fallback: the heating resume maps to "heat",
+    // which HA would reject.
+    const { endpoint, client } = await mount(
+      "off",
+      ["off", "dry", "fan_only"],
+      trv,
+    );
     calls = [];
     await remoteWrite(client, endpoint.number, {
       occupiedHeatingSetpoint: 2100,
     });
     expect(tempCalls()).toEqual([
       { action: "climate.set_temperature", data: { temperature: 21 } },
+    ]);
+  });
+
+  it("resumes with auto when auto is the only mode", async () => {
+    const { endpoint, client } = await mount("off", ["off", "auto"], trv);
+    calls = [];
+    await remoteWrite(client, endpoint.number, {
+      occupiedHeatingSetpoint: 2100,
+    });
+    expect(calls).toEqual([
+      { action: "climate.set_hvac_mode", data: { hvac_mode: "auto" } },
+      {
+        action: "climate.set_temperature",
+        data: { temperature: 21, hvac_mode: "auto" },
+      },
     ]);
   });
 
