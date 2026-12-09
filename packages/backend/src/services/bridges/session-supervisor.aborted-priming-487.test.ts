@@ -237,6 +237,32 @@ describe("older session holding a subscription on a new session", () => {
       expect(fresh.initiateClose).not.toHaveBeenCalled();
     });
   }
+
+  it("keeps a replacement that subscribes during cleanup of the old session", async () => {
+    const older = fakeSession(1);
+    older.timestamp = Time.nowUs;
+    older.subscriptions.size = 1;
+    const sessions = [older];
+    const { handlers, subscribeRequest } = makeBridge(sessions);
+
+    older.subscriptions.size = 0;
+    handlers.subscriptionsChanged?.(older as never);
+    await vi.advanceTimersByTimeAsync(1);
+
+    const fresh = fakeSession(2);
+    sessions.push(fresh);
+    handlers.added?.(fresh as never);
+    subscribeRequest(fresh);
+    fresh.subscriptions.size = 1;
+    handlers.subscriptionsChanged?.(fresh as never);
+
+    expect(older.initiateClose).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(PAST_QUIET_MS);
+    expect(older.initiateClose).toHaveBeenCalledOnce();
+    expect(fresh.initiateClose).not.toHaveBeenCalled();
+    expect(fresh.initiateForceClose).not.toHaveBeenCalled();
+    expect(fresh.subscriptions.size).toBe(1);
+  });
 });
 
 // A 5s fastSessionRecovery stale timer must not cut a SubscribeRequest short.
