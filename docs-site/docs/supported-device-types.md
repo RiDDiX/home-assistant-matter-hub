@@ -9,15 +9,15 @@ All device types Home-Assistant-Matter-Hub supports, with their capabilities, co
 | Home Assistant Domain | Matter Device Type |
 |-----------------------|-------------------|
 | `light` | Light (OnOff / Dimmable / Color Temperature / Extended Color) |
-| `switch`, `input_boolean` | On/Off Plug-in Unit |
+| `switch`, `input_boolean` | On/Off Plug-in Unit (switch overrides: Dishwasher, Laundry Washer, Laundry Dryer, EV Charger, Pump, Water Valve) |
 | `lock` | Door Lock |
 | `cover` | Window Covering |
-| `climate` | Thermostat |
-| `fan` | Fan |
-| `sensor` | Temperature / Humidity / Pressure / Flow / Illuminance / Air Quality |
+| `climate` | Room Air Conditioner (with fan modes), otherwise Thermostat |
+| `fan` | Fan, On/Off Plug-in Unit without speed control |
+| `sensor` | Temperature / Humidity / Pressure / Flow / Illuminance / Air Quality / Electrical Meter / Battery |
 | `weather` | Temperature + Humidity + Pressure (composed) |
 | `binary_sensor` | Contact / Occupancy / Smoke/CO / OnOff Sensor |
-| `media_player` | Speaker |
+| `media_player` | Speaker, Basic Video Player for TVs |
 | `valve` | Water Valve |
 | `vacuum` | Robotic Vacuum Cleaner |
 | `lawn_mower` | Robotic Vacuum Cleaner |
@@ -25,7 +25,9 @@ All device types Home-Assistant-Matter-Hub supports, with their capabilities, co
 | `select`, `input_select` | Mode Select |
 | `alarm_control_panel` | Mode Select |
 | `event` | Generic Switch |
-| `siren` | On/Off Plug-in Unit |
+| `siren`, `remote` | On/Off Plug-in Unit |
+| `button`, `input_button` | On/Off Plug-in Unit, pressed when turned on |
+| `automation`, `script`, `scene` | On/Off Plug-in Unit, triggers when turned on |
 | `humidifier` | Fan (with humidity control) |
 
 > [!NOTE]
@@ -110,14 +112,14 @@ Mapped to **DoorLock** with PIN code support where available.
 
 **Feature Flags:**
 - **PIN Credentials** - Configure PIN codes via Entity Mapping UI
-- **Lock without PIN** - Locking is always allowed, only unlock requires PIN (Alpha)
-- **Unlatch (Unbolting)** - Automatically enabled when HA lock supports `OPEN` feature. Maps to `lock.open` action. Apple Home shows an "Unlatch" button.
+- **Lock without PIN** - Locking is always allowed, only unlock requires PIN
+- **Unlatch (Unbolting)** - Automatically enabled when HA lock supports `OPEN` feature. Maps to `lock.open` action. Apple Home has no Unlatch button, its Unlock opens the latch.
 
 **Controller Notes:**
 - PIN code entry may not be supported by all controllers
 - Some controllers may require additional confirmation for unlock
 - Google Home has disabled voice unlock for Matter locks (Google policy)
-- Apple Home shows an "Unlatch" button when the lock supports the Unbolting feature
+- Apple Home shows no Unlatch button. On a lock with Unbolting, its Unlock pulls the latch (#514)
 
 See [Lock Guide](./devices/lock.md) for PIN credentials, unlatch setup, and troubleshooting.
 
@@ -140,7 +142,7 @@ Mapped to **WindowCovering** supporting position and tilt control.
 |------|-------------|
 | `coverDoNotInvertPercentage` | Skip percentage inversion (not Matter compliant) |
 | `coverUseHomeAssistantPercentage` | Display HA percentages in Matter (Alexa-friendly) |
-| `coverSwapOpenClose` | Swap open/close commands (fixes reversed Alexa commands) |
+| `coverSwapOpenClose` | Swap open/close commands for all covers and report the HA percentage. Per cover in Entity Mapping it swaps only the commands |
 
 **Supported Device Classes:**
 - `blind`
@@ -245,7 +247,7 @@ Various sensor types mapped based on `device_class` and `unit_of_measurement`.
 
 #### Pressure Sensor
 - **Device Class:** `pressure`, `atmospheric_pressure`
-- **Units:** `hPa`, `mbar`, `kPa`, `Pa`
+- **Units:** `hPa`, `mbar`, `kPa`, `Pa`, `bar`, `cbar`, `psi`, `inHg`, `mmHg`
 - **Matter Type:** PressureSensor
 
 #### Flow Sensor
@@ -269,13 +271,13 @@ Various sensor types mapped based on `device_class` and `unit_of_measurement`.
 
 #### Auto Sensor Grouping
 
-HAMH can automatically combine related sensors from the same HA device into a single Matter endpoint:
+HAMH can automatically expose related readings from the same Home Assistant device. Each measurement has its own Matter endpoint.
 
 | Feature Flag | Description |
 |--------------|-------------|
 | `autoBatteryMapping` | Combines battery sensor with the primary sensor (default: disabled) |
-| `autoHumidityMapping` | Combines humidity sensor with temperature sensor (default: enabled) |
-| `autoPressureMapping` | Combines pressure sensor with temperature sensor (default: enabled) |
+| `autoHumidityMapping` | Includes a separate humidity endpoint (default: enabled) |
+| `autoPressureMapping` | Includes a separate pressure endpoint (default: enabled) |
 
 You can also manually assign sensors via **Entity Mapping**:
 - `batteryEntity`, Battery sensor entity ID
@@ -364,18 +366,18 @@ Mapped to **GenericSwitch** device.
 - Controllers can react to button press events
 
 **Doorbell Override (experimental):**
-An `event` entity (typically `device_class: doorbell`) can be switched to the Matter **Doorbell** type (0x148) via the Entity Mapping UI. It carries the same momentary Switch cluster, only the device type changes. Only SmartThings renders 0x148 as a doorbell today; other controllers don't know the type and fall back to the Switch cluster, if they show the device at all. The default stays GenericSwitch, and switching an already-paired entity needs a re-pair.
+An `event` entity (typically `device_class: doorbell`) can be switched to the Matter **Doorbell** type (0x148) via the Entity Mapping UI. It carries the same momentary Switch cluster, only the device type changes. Google Home lists 0x148 as a doorbell; other controllers don't know the type and fall back to the Switch cluster, if they show the device at all. The default stays GenericSwitch, and switching an already-paired entity needs a re-pair.
 
 ---
 
 ### Buttons (`button`, `input_button`)
 
-Mapped to **OnOffPlugInUnit** with auto-off behavior.
+Mapped to **OnOffPlugInUnit**, used as a push button.
 
 **Behavior:**
 1. Controller sends "turn on" command
-2. Button press is triggered in HA
-3. Device automatically turns off after 3 seconds
+2. `button.press` (or `input_button.press`) runs in HA
+3. The device keeps showing "off", a button has no on state
 
 ---
 
@@ -454,7 +456,6 @@ Mapped to **RoboticVacuumCleaner**.
 | Flag | Description |
 |------|-------------|
 | `serverMode` | Expose as standalone device (required for Apple Home/Alexa) |
-| `vacuumIncludeUnnamedRooms` | Include rooms without names in room selection |
 
 **Important Limitations:**
 - **Server Mode recommended** - For full voice command support (Siri, Alexa)
@@ -516,9 +517,8 @@ Mapped to **ModeSelectDevice** (0x0027). Each option in the select entity become
 Mapped to **OnOffPlugInUnit**.
 
 **Behavior:**
-- Turning "on" triggers the automation (runs it once)
-- Turning "off" disables the automation
-- State reflects the automation's enabled/disabled status
+- Turning "on" triggers the automation once (`automation.trigger`)
+- Turning "off" does nothing, the device always shows "off"
 
 ---
 
@@ -550,16 +550,23 @@ Mapped to **OnOffPlugInUnit**.
 
 ---
 
-### Dishwashers (Entity Mapping Override)
+### Dishwashers, Washers and Dryers (Entity Mapping Override)
 
-Available as a **device type override** for `switch` entities via the Entity Mapping UI. Maps to the Matter **Dishwasher** device type with OperationalState and OnOff clusters.
+Available as a **device type override** for `switch` entities via the Entity Mapping UI: **Dishwasher** (0x0075), **Laundry Washer** (0x0073) and **Laundry Dryer** (0x007C). Each has an OperationalState cluster and an OnOff cluster with DeadFrontBehavior, as the spec asks.
+
+Map the appliance's power switch. A power switch only knows on and off, so if the same device also has a state sensor, the state comes from that and a machine that's on but idle shows as stopped. It is found automatically, no setup needed. Found are the enum sensors from Home Connect (`operation_state`), SmartThings (`*_machine_state`), Miele (`status`) and LG ThinQ (`current_state`).
+
+When a cycle ends (running or paused, then stopped or error) the endpoint sends the OperationCompletion event, so a controller can tell you the laundry is done.
 
 **HA State → Matter OperationalState Mapping:**
 | HA State | Matter State |
 |----------|-------------|
-| `off`, `idle`, `standby`, `complete`, `finished` | Stopped |
-| `on`, `running`, `active`, `drying`, `washing` | Running |
-| `paused` | Paused |
+| `off`, `idle`, `standby`, `complete`, `finished`, `inactive`, `ready`, `delayedstart`, `stop`, `programmed`, `waiting_to_start`, `program_ended`, `program_interrupted`, `end`, `running_end`, `done`, `initial`, `power_off`, `reserved` | Stopped |
+| `on`, `running`, `active`, `drying`, `washing`, `run`, `aborting`, `in_use`, `detecting`, `prewash`, `soaking`, `add_drain`, `dispensing`, `rinsing`, `softening`, `steam_softening`, `spinning`, `refreshing`, `cooling`, `cool_down`, `night_dry` | Running |
+| `paused`, `pause`, `actionrequired`, `rinse_hold` | Paused |
+| `error`, `failure`, `power_fail` | Error |
+
+From the power switch, anything else counts as Stopped. From a state sensor, a value not in the table (Miele's `not_connected`, for example) keeps the last state, and `on` counts as Stopped (Miele says `on` when the machine is idle). `unavailable` and `unknown` always keep the last state, so a short outage doesn't end a cycle.
 
 **Supported Commands:**
 - **Start** → `homeassistant.turn_on`
@@ -567,11 +574,14 @@ Available as a **device type override** for `switch` entities via the Entity Map
 - **Resume** → `homeassistant.turn_on`
 - **Pause** → Not supported (returns error)
 
+Start and stop go to the power switch, so they power the machine on or off. Starting a program is not possible over Matter yet.
+
 **Controller Notes:**
-- **Google Home**: Supported
-- **Amazon Alexa**: Supported
-- **Samsung SmartThings**: Supported
-- **Apple Home**: Not supported (Apple does not support the Dishwasher device type)
+- **Google Home**: Dishwasher and Laundry Washer. The dryer is only in Google's developer API so far
+- **Amazon Alexa**: lists the dishwasher, but wants Dishwasher Mode and Temperature Control, which HAMH doesn't expose yet. No washer or dryer
+- **Aqara Home**: all three
+- **Samsung SmartThings**: all three
+- **Apple Home**: iOS 27 lists all three as native types, but it's not confirmed yet that the Home app shows them. iOS 26 and older don't
 
 ---
 
@@ -598,19 +608,20 @@ You can override the default device type mapping per entity using the Entity Map
 - BasicVideoPlayer
 - HumiditySensor, TemperatureSensor, PressureSensor, LightSensor, FlowSensor
 - AirQualitySensor, BatteryStorage, TVOCSensor
+- PM2.5 Sensor, PM10 Sensor, Carbon Dioxide (CO₂) Sensor (Air Quality Sensor endpoints carrying the single concentration cluster, for `sensor` entities that report one pollutant. Google, Aqara and SmartThings show them, Alexa partially; Apple shows the reading for CO, CO₂, PM2.5, PM10, TVOC, NO₂ and ozone, and only the air quality for the others)
 - WaterValve, Pump
 - WaterHeater
-- WaterHeaterManagement — "Water Heater with Boost (Matter 1.4)", the 0x050F device type with the WaterHeaterManagement (Boost / CancelBoost), WaterHeaterMode and heating Thermostat clusters. Opt-in: it is aimed at energy-management controllers, no mainstream controller renders 0x050F yet, and switching an already-paired entity to it needs a re-pair
-- Dishwasher
+- WaterHeaterManagement, "Water Heater with Boost (Matter 1.4)", the 0x050F device type with the WaterHeaterManagement (Boost / CancelBoost), WaterHeaterMode and heating Thermostat clusters. Opt-in: Aqara and SmartThings list 0x050F, the other controllers don't, and switching an already-paired entity to it needs a re-pair
+- Dishwasher, Laundry Washer, Laundry Dryer
 - GenericSwitch
-- Doorbell (experimental 0x148 for `event` entities. Only SmartThings renders it as a doorbell; other controllers don't know the type yet and fall back to the momentary Switch cluster the endpoint also carries. Switching an already-paired entity needs a re-pair)
+- Doorbell (experimental 0x148 for `event` entities. Google Home lists it; other controllers don't know the type yet and fall back to the momentary Switch cluster the endpoint also carries. Switching an already-paired entity needs a re-pair)
 - SmokeCO Alarm, Water Leak Detector, Water Freeze Detector
 
 **Use Cases:**
 - Map a `media_player` to OnOffPlugInUnit for simple on/off switch in Alexa
 - Map a `fan` to Air Purifier type for HEPA filter monitoring
 - Map a `switch` to Pump type
-- Map a `switch` to Dishwasher type for OperationalState support (Google/Alexa/SmartThings)
+- Map an appliance's power `switch` to Dishwasher, Laundry Washer or Laundry Dryer for OperationalState support
 - Force a specific light type
 
 > **Note:** Since v2.0.25, entity mapping changes take effect automatically within ~30 seconds. No bridge restart is required.

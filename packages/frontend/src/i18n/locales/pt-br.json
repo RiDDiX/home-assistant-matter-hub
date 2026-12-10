@@ -132,7 +132,6 @@
     "enterNewPassword": "Digite a nova senha",
     "enableAuth": "Ativar Autenticação",
     "disableAuth": "Desativar Autenticação",
-    "disableAuthMessage": "Tem certeza de que deseja desativar a autenticação?",
     "disableAuthConfirm": "Sim, desativar",
     "usernamePasswordRequired": "Nome de usuário e senha são obrigatórios",
     "authSaveFailed": "Falha ao salvar autenticação",
@@ -171,7 +170,9 @@
     "bridgeStatusRunning": "{{running}} em execução",
     "bridgeStatusFailed": "{{failed}} com falha",
     "devicesFailed": "{{count}} com falha",
-    "uptimeFormat": "{{time}}"
+    "uptimeFormat": "{{time}}",
+    "deviceCount": "{{count}} Dispositivos",
+    "fabricCount": "{{count}} Fabrics"
   },
   "bridge": {
     "name": "Nome",
@@ -389,7 +390,8 @@
     "sortType": "Tipo",
     "sortName": "Nome",
     "deviceCount": "{{count}} dispositivo(s)",
-    "filteredCount": "{{filtered}} de {{total}} dispositivos"
+    "filteredCount": "{{filtered}} de {{total}} dispositivos",
+    "fabricCount": "{{count}} Fabrics"
   },
   "diagnostics": {
     "title": "Eventos em Tempo Real",
@@ -445,7 +447,6 @@
     "namePlaceholder": "Ex: PIN de Visitante",
     "nameHelperText": "Um nome para identificar facilmente esta credencial",
     "entityRequired": "A entidade da fechadura é obrigatória",
-    "pinLength": "O código PIN deve ter no mínimo 4 dígitos",
     "pinDigitsOnly": "O código PIN deve conter apenas números",
     "saveFailed": "Falha ao salvar credencial",
     "loadFailed": "Falha ao carregar credenciais",
@@ -503,7 +504,6 @@
     "configBackupNote": "Nota: Não inclui o estado de pareamento Matter.",
     "fullBackup": "Backup Completo (Snapshot)",
     "fullBackupDesc": "Inclui arquivos de estado Matter, credenciais e todas as configurações",
-    "fullBackupWarning": "Atenção: A restauração de um backup completo sobrescreverá todos os pareamentos ativos.",
     "restoreFromBackup": "Restaurar a partir de Backup",
     "restoreDesc": "Carregue um arquivo de backup para restaurar suas configurações",
     "restoreTitle": "Restaurar Arquivo de Backup",
@@ -533,9 +533,8 @@
     "confirmDeleteMessage": "Tem certeza de que deseja excluir \"{{filename}}\"? Esta ação não pode ser desfeita.",
     "settings": "Configurações",
     "autoBackupLabel": "Backups Automáticos",
-    "autoBackupDesc": "Criar snapshots automáticos periodicamente",
-    "retentionCount": "Limite de Retenção",
-    "retentionCountDesc": "Quantidade máxima de backups automáticos a manter guardados"
+    "autoBackupDesc": "Cria automaticamente um backup completo quando o aplicativo é encerrado ou reiniciado.",
+    "retentionCount": "Limite de Retenção"
   },
   "networkMap": {
     "title": "Mapa de Rede",
@@ -577,13 +576,14 @@
     "stepReview": "Revisão",
     "autoCompose": "Composição Automática",
     "autoForceSyncFlag": "Sincronização Forçada Automática",
-    "invertCover": "Inverter Abertura/Fechamento (Persianas/Cortinas)",
-    "invertCoverDescription": "Inverte a lógica de porcentagem para dispositivos do tipo cortina ou persiana",
+    "invertCover": "Trocar Abrir/Fechar (Persianas/Cortinas)",
+    "invertCoverDescription": "Troca os comandos de abrir e fechar de todas as persianas e cortinas desta bridge e informa as porcentagens do Home Assistant. Se só a porcentagem estiver invertida, use \"Use Home Assistant Percentage for Covers\" nas Feature Flags da bridge.",
     "includeHidden": "Incluir Entidades Ocultas",
     "includeHiddenDescription": "Inclui entidades configuradas como ocultas no Home Assistant",
     "bridgeName": "Nome da Bridge",
     "portLabel": "Porta de Rede",
     "portAutoAssign": "Atribuir Porta Automaticamente",
+    "portInvalid": "Informe uma porta entre 1 e 65535.",
     "nameRequired": "O nome da Bridge é obrigatório",
     "createFailed": "Falha ao criar a Bridge",
     "bridgeInfoDescription": "Defina as informações básicas e identificadores da nova Bridge.",

@@ -11,12 +11,33 @@ import { ElectricalPowerMeasurement } from "@matter/main/clusters";
 import { SolarPowerDevice } from "@matter/main/devices";
 import { EntityStateProvider } from "../../../../../services/bridges/entity-state-provider.js";
 import { applyPatchState } from "../../../../../utils/apply-patch-state.js";
+import {
+  mappedMilli,
+  toMatterMilli,
+} from "../../../../../utils/converters/electrical-unit.js";
+import { numericState } from "../../../../../utils/numeric-state.js";
 import { BasicInformationServer } from "../../../../behaviors/basic-information-server.js";
 import { HomeAssistantEntityBehavior } from "../../../../behaviors/home-assistant-entity-behavior.js";
 import { IdentifyServer } from "../../../../behaviors/identify-server.js";
+import {
+  GridTagDescriptorServer,
+  WiredPowerSourceServer,
+} from "../../../../behaviors/power-source-server.js";
 import { HaPowerTopologyServer } from "../../../../behaviors/power-topology-server.js";
 
 const PowerFeaturedBase = PowerBase.with("AlternatingCurrent");
+
+// undefined while the mapped entity is not loaded yet, null when it is
+// unavailable or unknown.
+function mappedReading(
+  stateProvider: EntityStateProvider,
+  entityId: string,
+  quantity: "power" | "voltage" | "current",
+): number | null | undefined {
+  const value = mappedMilli(stateProvider, entityId, quantity);
+  if (value != null) return value;
+  return stateProvider.getState(entityId) == null ? undefined : null;
+}
 
 // Power server for standalone electrical sensors. The primary entity drives the
 // attribute matching its own device_class; mapped power/voltage/current sensors
@@ -29,14 +50,17 @@ class StandalonePowerServer extends PowerFeaturedBase {
     await super.initialize();
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update, { offline: true });
+    this.reactTo(homeAssistant.onChange, this.update, {
+      offline: true,
+      lock: true,
+    });
   }
 
   private update(entity: HomeAssistantEntityInformation) {
     const patch: {
-      activePower?: number;
-      voltage?: number;
-      activeCurrent?: number;
+      activePower?: number | null;
+      voltage?: number | null;
+      activeCurrent?: number | null;
     } = {};
 
     // Primary sensor: value goes to the attribute for its own device_class.
@@ -45,17 +69,22 @@ class StandalonePowerServer extends PowerFeaturedBase {
       | undefined;
     const dc = attrs?.device_class;
     const primary = entity.state?.state;
-    if (primary != null && !Number.isNaN(+primary)) {
+    const unit = attrs?.unit_of_measurement;
+    if (primary != null) {
+      // unavailable or unknown clears the reading instead of freezing the last one
+      const value = numericState(primary);
+      const reading = (quantity: "power" | "voltage" | "current") =>
+        value == null ? null : toMatterMilli(value, quantity, unit);
       if (dc === SensorDeviceClass.power) {
-        patch.activePower = Math.round(+primary * 1000);
+        patch.activePower = reading("power");
       } else if (dc === SensorDeviceClass.voltage) {
-        patch.voltage = Math.round(+primary * 1000);
+        patch.voltage = reading("voltage");
       } else if (dc === SensorDeviceClass.current) {
-        patch.activeCurrent = Math.round(+primary * 1000);
+        patch.activeCurrent = reading("current");
       }
     }
 
-    // Mapped companions (W*1000 mW, V*1000 mV, A*1000 mA).
+    // Mapped companions, in mW, mV and mA.
     const mapping = this.agent.get(HomeAssistantEntityBehavior).state.mapping;
     if (
       mapping?.powerEntity ||
@@ -64,16 +93,27 @@ class StandalonePowerServer extends PowerFeaturedBase {
     ) {
       const stateProvider = this.agent.env.get(EntityStateProvider);
       if (mapping.powerEntity) {
-        const w = stateProvider.getNumericState(mapping.powerEntity);
-        if (w != null) patch.activePower = Math.round(w * 1000);
+        const mw = mappedReading(stateProvider, mapping.powerEntity, "power");
+        if (mw !== undefined)
+          patch.activePower = mw ?? patch.activePower ?? null;
       }
       if (mapping.voltageEntity) {
-        const v = stateProvider.getNumericState(mapping.voltageEntity);
-        if (v != null) patch.voltage = Math.round(v * 1000);
+        const mv = mappedReading(
+          stateProvider,
+          mapping.voltageEntity,
+          "voltage",
+        );
+        if (mv !== undefined) patch.voltage = mv ?? patch.voltage ?? null;
       }
       if (mapping.currentEntity) {
-        const a = stateProvider.getNumericState(mapping.currentEntity);
-        if (a != null) patch.activeCurrent = Math.round(a * 1000);
+        const ma = mappedReading(
+          stateProvider,
+          mapping.currentEntity,
+          "current",
+        );
+        if (ma !== undefined) {
+          patch.activeCurrent = ma ?? patch.activeCurrent ?? null;
+        }
       }
     }
 
@@ -152,30 +192,35 @@ class StandaloneEnergyServer extends EnergyFeaturedBase {
     await super.initialize();
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update, { offline: true });
+    this.reactTo(homeAssistant.onChange, this.update, {
+      offline: true,
+      lock: true,
+    });
   }
 
   private update(entity: HomeAssistantEntityInformation) {
-    let energyKwh: number | null = null;
+    let energyMwh: number | null = null;
 
     const attrs = entity.state?.attributes as
       | SensorDeviceAttributes
       | undefined;
     if (attrs?.device_class === SensorDeviceClass.energy) {
-      const state = entity.state?.state;
-      if (state != null && !Number.isNaN(+state)) energyKwh = +state;
+      const value = numericState(entity.state?.state);
+      if (value != null) {
+        energyMwh = toMatterMilli(value, "energy", attrs.unit_of_measurement);
+      }
     }
 
     const mapping = this.agent.get(HomeAssistantEntityBehavior).state.mapping;
     if (mapping?.energyEntity) {
       const stateProvider = this.agent.env.get(EntityStateProvider);
-      const mapped = stateProvider.getNumericState(mapping.energyEntity);
-      if (mapped != null) energyKwh = mapped;
+      const mapped = mappedMilli(stateProvider, mapping.energyEntity, "energy");
+      if (mapped != null) energyMwh = mapped;
     }
 
-    if (energyKwh == null) return;
+    if (energyMwh == null) return;
 
-    const energyImported = { energy: Math.round(energyKwh * 1_000_000) };
+    const energyImported = { energy: energyMwh };
     const changed = applyPatchState(this.state, {
       cumulativeEnergyImported: energyImported,
     });
@@ -217,11 +262,17 @@ export const EnergyServer = StandaloneEnergyServer.set({
 
 // SolarPower (0x0017) for generation. Kept for the solar_power / electrical_sensor
 // overrides; consumption sensors default to ElectricalMeter (0x0514) instead.
+// SolarPower requires Voltage, ActiveCurrent and ExportedEnergy plus a wired
+// PowerSource tagged Grid. Unmapped values stay null (cannot be determined).
 export const ElectricalSensorType = SolarPowerDevice.with(
   BasicInformationServer,
   IdentifyServer,
   HomeAssistantEntityBehavior,
   HaPowerTopologyServer,
-  PowerServer,
-  EnergyServer,
+  PowerServer.set({ voltage: null, activeCurrent: null }),
+  EnergyServer.with("CumulativeEnergy", "ImportedEnergy", "ExportedEnergy").set(
+    { cumulativeEnergyExported: null },
+  ),
+  WiredPowerSourceServer,
+  GridTagDescriptorServer,
 );

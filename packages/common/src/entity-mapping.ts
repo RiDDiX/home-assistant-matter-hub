@@ -24,6 +24,8 @@ export type MatterDeviceType =
   | "generic_switch"
   | "humidifier_dehumidifier"
   | "humidity_sensor"
+  | "laundry_dryer"
+  | "laundry_washer"
   | "light_sensor"
   | "mode_select"
   | "motion_sensor"
@@ -35,6 +37,9 @@ export type MatterDeviceType =
   | "mounted_on_off_control"
   | "ozone_sensor"
   | "pm1_sensor"
+  | "pm25_sensor"
+  | "pm10_sensor"
+  | "carbon_dioxide_sensor"
   | "pressure_sensor"
   | "pump"
   | "rain_sensor"
@@ -125,14 +130,14 @@ export interface EntityMappingConfig {
    */
   readonly temperatureEntity?: string;
   /**
-   * Optional: Entity ID of a humidity sensor to combine with a temperature sensor
-   * or a fan/air purifier. Creates a combined device in Matter controllers.
+   * Optional: Entity ID supplying the humidity endpoint associated with a
+   * temperature sensor or the humidity reading on a fan/air purifier.
    * Example: "sensor.h_t_bad_humidity"
    */
   readonly humidityEntity?: string;
   /**
-   * Optional: Entity ID of a pressure sensor to combine with a temperature sensor.
-   * Creates a combined Temperature+Pressure sensor in Matter instead of separate devices.
+   * Optional: Entity ID supplying the pressure endpoint associated with a
+   * temperature sensor.
    * Example: "sensor.h_t_bad_pressure"
    */
   readonly pressureEntity?: string;
@@ -154,9 +159,13 @@ export interface EntityMappingConfig {
   /**
    * Optional: Entity ID of a problem/safety binary sensor on the same device.
    * Drives hardwareFaultAlert on a smoke/CO alarm (#408).
+   * For vacuums, a Roborock vacuum_error enum sensor supplies native RVC
+   * operational-error details. Auto-detected from the same HA device.
    * Example: "binary_sensor.smoke_problem"
    */
   readonly faultEntity?: string;
+  /** Appliance state sensor on the same device, found automatically (#486). */
+  readonly operationalStateEntity?: string;
   /**
    * Optional: Entity ID of a charging-state sensor for a vacuum, so the Matter
    * batChargeState comes from a dedicated sensor (e.g. Xiaomi charging_state)
@@ -164,6 +173,8 @@ export interface EntityMappingConfig {
    * Example: "sensor.vacuum_charging_state"
    */
   readonly chargingStateEntity?: string;
+  /** Opt-in readiness sensor. Enables Matter UpdatingMaps; requires a compatible controller. */
+  readonly readinessEntity?: string;
   /**
    * Optional: Array of button entity IDs for room-based cleaning (Roborock, etc.).
    * Each button entity represents a room/scene in the vacuum app.
@@ -178,6 +189,12 @@ export interface EntityMappingConfig {
    * Default: false (PIN is required if configured)
    */
   readonly disableLockPin?: boolean;
+  /**
+   * Optional: expose the lock without User and PIN features, so controllers
+   * offer no access code setup. For locks without a keypad. Controllers cache
+   * the features at pairing, re-pair after changing it. Default: false.
+   */
+  readonly lockWithoutPin?: boolean;
   /**
    * Optional: HA service that programs a usercode on the physical lock when a
    * controller sets or clears the PIN credential, e.g.
@@ -197,13 +214,15 @@ export interface EntityMappingConfig {
   /** Optional: Override the advertised maximum PIN length (uint8, 1..20). Default 8. */
   readonly lockPinMaxLength?: number;
   /**
-   * Optional: Entity ID of a power sensor (device_class: power, unit: W).
+   * Optional: Entity ID of a power sensor (device_class: power). unit_of_measurement
+   * mW/W/kW/MW is converted, a missing unit is taken as W.
    * Adds ElectricalPowerMeasurement cluster to show real-time power consumption.
    * Example: "sensor.smart_plug_power"
    */
   readonly powerEntity?: string;
   /**
-   * Optional: Entity ID of an energy sensor (device_class: energy, unit: kWh).
+   * Optional: Entity ID of an energy sensor (device_class: energy). unit_of_measurement
+   * Wh/kWh/MWh is converted, a missing unit is taken as kWh.
    * Adds ElectricalEnergyMeasurement cluster to show cumulative energy consumption.
    * Example: "sensor.smart_plug_energy"
    */
@@ -305,11 +324,18 @@ export interface EntityMappingConfig {
    */
   readonly currentRoomEntity?: string;
   /**
+   * Dreame select.*_selected_map found on the vacuum's device, switched to
+   * the room's map before a room clean. Auto-detected only.
+   */
+  readonly selectedMapEntity?: string;
+  /**
    * Optional: Entity ID of a sensor reporting cumulative cleaned area in m2.
    * For batch vacuums that report total area but not the current room, the
    * cleaned area plus per-room sizeSqm advances currentArea/progress (#368).
    */
   readonly cleanedAreaEntity?: string;
+  /** Internal whole-job dependency resolved from Roborock registry metadata, not persisted. */
+  readonly cleaningJobEntity?: string;
   /**
    * Optional: The vacuum cleans rooms in ascending area ID order regardless of
    * the order they were picked in (Roborock batch segment cleaning does this).
@@ -319,11 +345,26 @@ export interface EntityMappingConfig {
    */
   readonly vacuumAscendingRoomOrder?: boolean;
   /**
-   * Optional: Don't expose custom service areas as per-room RvcRunMode modes,
-   * so Apple Home uses the ServiceArea multi-room picker instead of cleaning a
-   * single room. Keep off for Google Home / Alexa, which use the modes (#367).
+   * Opt-in: expose one momentary switch per configured service area, sibling to
+   * the vacuum, so platforms that can't render array commands (SmartThings
+   * routines) can start cleaning one area by turning a switch on (#355).
+   */
+  readonly vacuumRoomSwitches?: boolean;
+  /**
+   * Optional: Don't expose rooms (custom areas, CLEAN_AREA, vacuum attributes)
+   * as per-room RvcRunMode modes, so Apple Home uses the ServiceArea multi-room
+   * picker instead of cleaning a single room. Keep off for Google Home / Alexa,
+   * which use the modes (#367, #511).
    */
   readonly disableCustomAreaRoomModes?: boolean;
+  /**
+   * Optional: advertise the RvcCleanMode DirectModeChange feature, so
+   * controllers let the user change the clean mode (suction) while the vacuum
+   * runs. Only for vacuums that accept a fan speed change mid-clean. A
+   * controller may need the vacuum re-paired to notice the change (#563).
+   * Default: false.
+   */
+  readonly vacuumDirectModeChange?: boolean;
   /**
    * Optional: Valetudo MQTT identifier for segment cleaning.
    * HA lowercases entity IDs, but the MQTT topic needs the exact identifier
@@ -338,6 +379,12 @@ export interface EntityMappingConfig {
    * coverSwapOpenClose feature flag for this entity only.
    */
   readonly coverSwapOpenClose?: boolean;
+  /**
+   * Optional: send open/close as set_cover_position 100/0. Some integrations
+   * (Cover Time Based) only stop on an open/close while moving but reverse on
+   * a position (#512). Covers without set_position keep open/close.
+   */
+  readonly coverOpenCloseAsPosition?: boolean;
   /**
    * Optional: expose this cover as a Dimmable Light instead of a WindowCovering.
    * Level maps to position (100% open), on/off to open/close. Alexa workaround,
@@ -361,6 +408,13 @@ export interface EntityMappingConfig {
    * coverSliderDebounceMs flag. 0 / unset = fall back to bridge / default.
    */
   readonly coverSliderDebounceMs?: number;
+
+  /**
+   * Debounce window in ms for inbound fan speed writes on this entity. Wins over
+   * the bridge fanSliderDebounceMs flag. 0 / unset = no debounce (send every
+   * write immediately, the historic behaviour).
+   */
+  readonly fanSliderDebounceMs?: number;
   /**
    * Optional: throttle Matter updates for this entity to at most one per N ms.
    * Use for chatty sensors (power, energy) that change constantly and otherwise
@@ -390,6 +444,20 @@ export interface EntityMappingConfig {
    * entity reports a real mode again.
    */
   readonly climateKeepModeOnIdle?: boolean;
+  /**
+   * Optional: Send climate.turn_on for every Matter On command, even while HA
+   * already reports the entity as on. IR controlled ACs are one way, so the HA
+   * state can disagree with the real device and the skip leaves it off (#462).
+   */
+  readonly climateForceTurnOn?: boolean;
+  /**
+   * Optional: Refuse Off from Matter controllers for this climate entity, and
+   * skip the OnOff cluster. Apple Home always shows a power button on
+   * thermostats; with this set a tap on it does nothing and the entity keeps
+   * its mode, e.g. a Wiser room stays on its schedule (#527). Off set in HA
+   * itself is still shown.
+   */
+  readonly climateBlockOff?: boolean;
   /**
    * Optional: Expose a second Matter Fan device alongside this climate AC,
    * bound to the same HA entity. Apple Home does not surface a thermostat
@@ -449,6 +517,15 @@ export interface CustomServiceArea {
    * currentArea/progress from a cumulative cleaned-area sensor (#368).
    */
   readonly sizeSqm?: number;
+  /**
+   * Optional: map (floor) this area belongs to, exposed as a Matter map.
+   * Set it on every area or on none (#506).
+   */
+  readonly mapName?: string;
+  /**
+   * Optional: floor number, 0 is the main floor, negative is below ground.
+   */
+  readonly floorNumber?: number;
 }
 
 export interface EntityMappingRequest {
@@ -467,10 +544,13 @@ export interface EntityMappingRequest {
   readonly humidityEntity?: string;
   readonly pressureEntity?: string;
   readonly batteryEntity?: string;
+  readonly faultEntity?: string;
   readonly disableBatteryMapping?: boolean;
   readonly chargingStateEntity?: string;
+  readonly readinessEntity?: string;
   readonly roomEntities?: string[];
   readonly disableLockPin?: boolean;
+  readonly lockWithoutPin?: boolean;
   readonly lockUsercodeService?: string;
   readonly lockUsercodeSlot?: number;
   readonly lockPinMinLength?: number;
@@ -496,18 +576,24 @@ export interface EntityMappingRequest {
   readonly currentRoomEntity?: string;
   readonly cleanedAreaEntity?: string;
   readonly vacuumAscendingRoomOrder?: boolean;
+  readonly vacuumRoomSwitches?: boolean;
   readonly disableCustomAreaRoomModes?: boolean;
+  readonly vacuumDirectModeChange?: boolean;
   readonly valetudoIdentifier?: string;
   readonly coverSwapOpenClose?: boolean;
+  readonly coverOpenCloseAsPosition?: boolean;
   readonly coverExposeAsDimmableLight?: boolean;
   readonly selectExposeAsSwitch?: boolean;
   readonly selectSwitchOnOption?: string;
   readonly selectSwitchOffOption?: string;
   readonly coverSliderDebounceMs?: number;
+  readonly fanSliderDebounceMs?: number;
   readonly updateThrottleMs?: number;
   readonly disableClimateOnOff?: boolean;
   readonly disableClimateFanControl?: boolean;
   readonly climateKeepModeOnIdle?: boolean;
+  readonly climateForceTurnOn?: boolean;
+  readonly climateBlockOff?: boolean;
   readonly climateExposeFan?: boolean;
   readonly climateAutoMode?: ClimateAutoMode;
   readonly composedEntities?: ComposedSubEntity[];
@@ -528,6 +614,8 @@ export const matterDeviceTypeLabels: Record<MatterDeviceType, string> = {
   color_temperature_light: "Color Temperature Light",
   contact_sensor: "Contact Sensor",
   dishwasher: "Dishwasher",
+  laundry_dryer: "Laundry Dryer",
+  laundry_washer: "Laundry Washer",
   dimmable_light: "Dimmable Light",
   dimmable_plugin_unit: "Dimmable Plug-in Unit",
   door_lock: "Door Lock",
@@ -554,6 +642,9 @@ export const matterDeviceTypeLabels: Record<MatterDeviceType, string> = {
   mounted_on_off_control: "Mounted On/Off Control (experimental)",
   ozone_sensor: "Ozone (O\u2083) Sensor",
   pm1_sensor: "PM1 Sensor",
+  pm25_sensor: "PM2.5 Sensor",
+  pm10_sensor: "PM10 Sensor",
+  carbon_dioxide_sensor: "Carbon Dioxide (CO\u2082) Sensor",
   pressure_sensor: "Pressure Sensor",
   pump: "Pump",
   rain_sensor: "Rain Sensor",
@@ -581,108 +672,170 @@ export interface MatterDeviceTypeControllerSupport {
   google: ControllerSupport;
   alexa: ControllerSupport;
   aqara: ControllerSupport;
+  smartthings: ControllerSupport;
   note?: string;
 }
 
 /**
  * Which controllers actually surface each Matter device type, so the override
- * picker can warn before you pick a type your controller ignores. Apple, Google
- * and Alexa verified 2026-06 against their device-support pages; Aqara from its
- * own Matter device list (aqara.com/en/explore/everything-matter, 2026-06), with
- * "unknown" where Aqara does not name the type. Controllers move fast, so treat
- * this as a point-in-time snapshot.
+ * picker can warn before you pick a type your controller ignores. Checked
+ * 2026-09: Apple from its chipplugin-protocol-map plist (#410), Google and Alexa
+ * from their device pages, Aqara from its Supported Matter Device Type List,
+ * SmartThings from the matterGeneric fingerprints of its Edge drivers.
  */
 export const matterDeviceTypeControllerSupport: Record<
   MatterDeviceType,
   MatterDeviceTypeControllerSupport
 > = {
-  on_off_light: { apple: "yes", google: "yes", alexa: "yes", aqara: "yes" },
-  dimmable_light: { apple: "yes", google: "yes", alexa: "yes", aqara: "yes" },
+  on_off_light: {
+    apple: "yes",
+    google: "yes",
+    alexa: "yes",
+    aqara: "yes",
+    smartthings: "yes",
+  },
+  dimmable_light: {
+    apple: "yes",
+    google: "yes",
+    alexa: "yes",
+    aqara: "yes",
+    smartthings: "yes",
+  },
   color_temperature_light: {
     apple: "yes",
     google: "yes",
     alexa: "yes",
     aqara: "yes",
+    smartthings: "yes",
   },
   extended_color_light: {
     apple: "yes",
     google: "yes",
     alexa: "yes",
     aqara: "yes",
+    smartthings: "yes",
   },
   on_off_plugin_unit: {
     apple: "yes",
     google: "yes",
     alexa: "yes",
     aqara: "yes",
+    smartthings: "yes",
   },
   dimmable_plugin_unit: {
     apple: "yes",
     google: "no",
     alexa: "yes",
     aqara: "yes",
+    smartthings: "yes",
   },
   on_off_switch: {
     apple: "yes",
     google: "yes",
     alexa: "yes",
     aqara: "yes",
+    smartthings: "yes",
+    note: "Shows up as a light on every controller, so voice commands for all lights include it. Switches left on the default type show as a plug/outlet.",
   },
   mounted_on_off_control: {
     apple: "no",
     google: "no",
     alexa: "no",
     aqara: "yes",
+    smartthings: "yes",
     note: "Experimental Matter 1.4 type (0x010F). SmartThings and Aqara show it as a switch. Apple, Google and Alexa don't know it yet and are expected to fall back to the advertised plug subset, not verified on real devices (#380).",
   },
-  door_lock: { apple: "yes", google: "partial", alexa: "yes", aqara: "yes" },
-  window_covering: { apple: "yes", google: "yes", alexa: "yes", aqara: "yes" },
-  thermostat: { apple: "yes", google: "yes", alexa: "yes", aqara: "yes" },
-  fan: {
-    apple: "no",
+  door_lock: {
+    apple: "yes",
+    google: "partial",
+    alexa: "yes",
+    aqara: "yes",
+    smartthings: "yes",
+    note: "Google Home has disabled voice unlock for Matter locks.",
+  },
+  window_covering: {
+    apple: "yes",
     google: "yes",
     alexa: "yes",
     aqara: "yes",
-    note: "Apple Home has no standalone fan, it only shows fans inside an AC.",
+    smartthings: "yes",
+    note: "Google Home can't use covers as actions in its Automations.",
+  },
+  thermostat: {
+    apple: "yes",
+    google: "yes",
+    alexa: "yes",
+    aqara: "yes",
+    smartthings: "yes",
+  },
+  fan: {
+    apple: "yes",
+    google: "yes",
+    alexa: "yes",
+    aqara: "yes",
+    smartthings: "partial",
   },
   air_purifier: {
-    apple: "no",
+    apple: "yes",
     google: "yes",
     alexa: "yes",
     aqara: "yes",
-    note: "Apple Home does not list air purifiers.",
+    smartthings: "yes",
   },
   robot_vacuum_cleaner: {
     apple: "yes",
-    google: "yes",
+    google: "partial",
     alexa: "yes",
     aqara: "yes",
+    smartthings: "yes",
+    note: "Google Home has limited RVC support, basic start/stop works, room selection and cleaning modes may vary.",
   },
   robotic_lawn_mower: {
     apple: "yes",
-    google: "unknown",
+    google: "yes",
     alexa: "yes",
-    aqara: "unknown",
+    aqara: "yes",
+    smartthings: "yes",
     note: "Shows up as a robot vacuum, there is no Matter mower type yet.",
   },
   humidifier_dehumidifier: {
-    apple: "unknown",
-    google: "no",
+    apple: "partial",
+    google: "partial",
     alexa: "yes",
-    aqara: "unknown",
+    aqara: "partial",
+    smartthings: "partial",
+    note: "Shows up as a fan, there is no Matter humidifier type.",
   },
   dishwasher: {
-    apple: "no",
+    apple: "unknown",
+    google: "yes",
+    alexa: "partial",
+    aqara: "yes",
+    smartthings: "yes",
+    note: "iOS 27 knows the type, but it's not confirmed that Apple Home shows it. Alexa wants Dishwasher Mode and Temperature Control, which HAMH doesn't expose.",
+  },
+  laundry_washer: {
+    apple: "unknown",
+    google: "yes",
+    alexa: "no",
+    aqara: "yes",
+    smartthings: "yes",
+    note: "iOS 27 knows the type, but it's not confirmed that Apple Home shows it.",
+  },
+  laundry_dryer: {
+    apple: "unknown",
     google: "no",
-    alexa: "unknown",
-    aqara: "unknown",
-    note: "Appliance types have little controller support today.",
+    alexa: "no",
+    aqara: "yes",
+    smartthings: "yes",
+    note: "iOS 27 knows the type, but it's not confirmed that Apple Home shows it. Google only has it in its developer API so far.",
   },
   speaker: {
     apple: "no",
     google: "yes",
     alexa: "no",
     aqara: "yes",
+    smartthings: "yes",
     note: "Apple and Alexa do not show Matter speakers.",
   },
   basic_video_player: {
@@ -690,130 +843,224 @@ export const matterDeviceTypeControllerSupport: Record<
     google: "no",
     alexa: "no",
     aqara: "yes",
-    note: "TV/media types only show in Aqara Home here.",
+    smartthings: "yes",
+    note: "TV/media types only show in Aqara Home and SmartThings.",
   },
   temperature_sensor: {
     apple: "yes",
     google: "yes",
     alexa: "yes",
     aqara: "yes",
+    smartthings: "yes",
   },
-  humidity_sensor: { apple: "yes", google: "yes", alexa: "yes", aqara: "yes" },
-  light_sensor: { apple: "yes", google: "yes", alexa: "yes", aqara: "unknown" },
+  humidity_sensor: {
+    apple: "yes",
+    google: "yes",
+    alexa: "yes",
+    aqara: "yes",
+    smartthings: "yes",
+  },
+  light_sensor: {
+    apple: "yes",
+    google: "yes",
+    alexa: "yes",
+    aqara: "yes",
+    smartthings: "yes",
+  },
   pressure_sensor: {
     apple: "no",
     google: "yes",
     alexa: "no",
     aqara: "yes",
-    note: "Google Home and Aqara show pressure sensors.",
+    smartthings: "yes",
+    note: "Google Home, Aqara and SmartThings show pressure sensors.",
   },
   flow_sensor: {
     apple: "no",
     google: "yes",
     alexa: "no",
-    aqara: "unknown",
-    note: "Only Google Home shows flow sensors.",
+    aqara: "yes",
+    smartthings: "yes",
+    note: "Google Home, Aqara and SmartThings show flow sensors.",
   },
   air_quality_sensor: {
-    apple: "no",
+    apple: "yes",
     google: "yes",
     alexa: "yes",
     aqara: "yes",
-    note: "Apple Home does not show air quality.",
+    smartthings: "yes",
   },
-  tvoc_sensor: { apple: "no", google: "no", alexa: "partial", aqara: "yes" },
-  carbon_monoxide_sensor: {
-    apple: "partial",
-    google: "no",
+  tvoc_sensor: {
+    apple: "yes",
+    google: "yes",
     alexa: "partial",
     aqara: "yes",
-    note: "Apple shows a CO alarm, not a CO level reading.",
+    smartthings: "yes",
+  },
+  carbon_monoxide_sensor: {
+    apple: "yes",
+    google: "yes",
+    alexa: "partial",
+    aqara: "yes",
+    smartthings: "yes",
   },
   nitrogen_dioxide_sensor: {
-    apple: "no",
-    google: "no",
+    apple: "yes",
+    google: "yes",
     alexa: "partial",
     aqara: "yes",
+    smartthings: "yes",
   },
-  ozone_sensor: { apple: "no", google: "no", alexa: "partial", aqara: "yes" },
+  ozone_sensor: {
+    apple: "yes",
+    google: "yes",
+    alexa: "partial",
+    aqara: "yes",
+    smartthings: "yes",
+  },
   formaldehyde_sensor: {
-    apple: "no",
-    google: "no",
+    apple: "partial",
+    google: "yes",
     alexa: "partial",
     aqara: "yes",
+    smartthings: "yes",
+    note: "Apple shows the air quality, not this reading.",
   },
-  radon_sensor: { apple: "no", google: "no", alexa: "partial", aqara: "yes" },
-  pm1_sensor: { apple: "no", google: "no", alexa: "partial", aqara: "yes" },
+  radon_sensor: {
+    apple: "partial",
+    google: "yes",
+    alexa: "partial",
+    aqara: "yes",
+    smartthings: "yes",
+    note: "Apple shows the air quality, not this reading.",
+  },
+  pm1_sensor: {
+    apple: "partial",
+    google: "yes",
+    alexa: "partial",
+    aqara: "yes",
+    smartthings: "yes",
+    note: "Apple shows the air quality, not this reading.",
+  },
+  pm25_sensor: {
+    apple: "yes",
+    google: "yes",
+    alexa: "partial",
+    aqara: "yes",
+    smartthings: "yes",
+  },
+  pm10_sensor: {
+    apple: "yes",
+    google: "yes",
+    alexa: "partial",
+    aqara: "yes",
+    smartthings: "yes",
+  },
+  carbon_dioxide_sensor: {
+    apple: "yes",
+    google: "yes",
+    alexa: "partial",
+    aqara: "yes",
+    smartthings: "yes",
+  },
   electrical_meter: {
     apple: "no",
     google: "yes",
     alexa: "no",
     aqara: "unknown",
-    note: "Google Home and SmartThings show an ElectricalMeter (0x0514); Apple and Alexa do not surface standalone power/energy.",
+    smartthings: "unknown",
+    note: "Google Home shows an ElectricalMeter (0x0514). Apple and Alexa do not show standalone power or energy.",
   },
   electrical_sensor: {
     apple: "no",
     google: "no",
     alexa: "unknown",
-    aqara: "unknown",
+    aqara: "yes",
+    smartthings: "yes",
     note: "Legacy SolarPower (0x0017) alias. Google does not list it; pick Electrical Meter for consumption.",
   },
   electrical_utility_meter: {
     apple: "no",
-    google: "no",
+    google: "yes",
     alexa: "no",
     aqara: "unknown",
-    note: "Matter 1.4 ElectricalUtilityMeter (0x0511) with MeterIdentification, plus the same measurement clusters as Electrical Meter. SmartThings renders energy devices; the other mainstream controllers don't know the type yet.",
+    smartthings: "unknown",
+    note: "Matter 1.4 ElectricalUtilityMeter (0x0511) with MeterIdentification, plus the same measurement clusters as Electrical Meter. Google Home lists it.",
   },
   solar_power: {
     apple: "no",
     google: "no",
     alexa: "unknown",
-    aqara: "unknown",
-    note: "SolarPower (0x0017) for generation. Only SmartThings renders it standalone today.",
+    aqara: "yes",
+    smartthings: "yes",
+    note: "SolarPower (0x0017) for generation. Aqara and SmartThings show it standalone.",
   },
   battery_storage: {
     apple: "no",
     google: "no",
     alexa: "no",
     aqara: "yes",
-    note: "Aqara lists battery storage; others show battery inside a device.",
+    smartthings: "yes",
+    note: "Aqara and SmartThings list battery storage; others show battery inside a device.",
   },
   evse: {
     apple: "no",
     google: "no",
     alexa: "no",
     aqara: "yes",
-    note: "HA and Aqara render EnergyEvse; SmartThings announced support, unconfirmed. Bridged EVSE can break Alexa device recognition, keep it off Alexa bridges.",
+    smartthings: "yes",
+    note: "HA, Aqara and SmartThings render EnergyEvse. Bridged EVSE can break Alexa device recognition, keep it off Alexa bridges.",
   },
-  contact_sensor: { apple: "yes", google: "yes", alexa: "yes", aqara: "yes" },
-  motion_sensor: { apple: "yes", google: "yes", alexa: "yes", aqara: "yes" },
+  contact_sensor: {
+    apple: "yes",
+    google: "yes",
+    alexa: "yes",
+    aqara: "yes",
+    smartthings: "yes",
+  },
+  motion_sensor: {
+    apple: "yes",
+    google: "yes",
+    alexa: "yes",
+    aqara: "yes",
+    smartthings: "yes",
+  },
   occupancy_sensor: {
     apple: "partial",
     google: "yes",
     alexa: "yes",
     aqara: "yes",
+    smartthings: "yes",
   },
   mode_select: {
     apple: "no",
     google: "no",
     alexa: "no",
-    aqara: "unknown",
+    aqara: "no",
+    smartthings: "unknown",
     note: "Google Home does not support Mode Select (issue #356).",
   },
-  water_valve: { apple: "no", google: "no", alexa: "no", aqara: "yes" },
+  water_valve: {
+    apple: "no",
+    google: "no",
+    alexa: "no",
+    aqara: "yes",
+    smartthings: "yes",
+  },
   pump: {
     apple: "no",
     google: "yes",
     alexa: "no",
     aqara: "yes",
-    note: "Google Home and Aqara show pumps.",
+    smartthings: "yes",
+    note: "Google Home, Aqara and SmartThings show pumps.",
   },
   rain_sensor: {
     apple: "no",
     google: "no",
     alexa: "no",
     aqara: "yes",
+    smartthings: "yes",
     note: "Newer Matter detector type with thin support, Alexa may reject it (issue #365).",
   },
   water_freeze_detector: {
@@ -821,42 +1068,54 @@ export const matterDeviceTypeControllerSupport: Record<
     google: "no",
     alexa: "no",
     aqara: "yes",
+    smartthings: "yes",
     note: "Newer Matter detector type with thin support, Alexa may reject it (issue #365).",
   },
   water_leak_detector: {
     apple: "yes",
     google: "no",
-    alexa: "yes",
+    alexa: "no",
     aqara: "yes",
-    note: "Apple added leak sensors in iOS 18.4.",
+    smartthings: "yes",
+    note: "Apple added leak sensors in iOS 18.4. Alexa has no capability for it and the 1.4 type can take the whole bridge offline there (issue #365).",
   },
-  water_heater: { apple: "no", google: "no", alexa: "unknown", aqara: "yes" },
+  water_heater: {
+    apple: "no",
+    google: "no",
+    alexa: "unknown",
+    aqara: "yes",
+    smartthings: "yes",
+  },
   water_heater_management: {
     apple: "no",
     google: "no",
     alexa: "unknown",
-    aqara: "unknown",
-    note: "Matter 1.4 Water Heater (0x050F) with WaterHeaterManagement Boost/CancelBoost. Energy-management controllers only, no mainstream controller renders it yet.",
+    aqara: "yes",
+    smartthings: "yes",
+    note: "Matter 1.4 Water Heater (0x050F) with WaterHeaterManagement Boost/CancelBoost. Aqara and SmartThings list it.",
   },
   generic_switch: {
     apple: "partial",
     google: "no",
     alexa: "yes",
-    aqara: "unknown",
+    aqara: "yes",
+    smartthings: "yes",
     note: "Best for stateless buttons.",
   },
   doorbell: {
     apple: "no",
-    google: "no",
+    google: "yes",
     alexa: "no",
     aqara: "no",
-    note: "Experimental Matter 1.4 Doorbell (0x148). Only SmartThings renders it as a doorbell today; other controllers don't know the type and fall back to the plain Switch cluster, if they show it at all.",
+    smartthings: "unknown",
+    note: "Experimental Matter 1.4 Doorbell (0x148). Google Home lists it; other controllers don't know the type and fall back to the plain Switch cluster, if they show it at all.",
   },
   smoke_co_alarm: {
     apple: "yes",
-    google: "no",
+    google: "yes",
     alexa: "yes",
     aqara: "yes",
+    smartthings: "yes",
     note: "Apple added smoke/CO alarms in iOS 18.4.",
   },
 };
@@ -916,6 +1175,8 @@ export const domainToDefaultMatterTypes: Partial<
     "dimmable_light",
     "extended_color_light",
     "on_off_light",
+    // Apple only shows wattage on outlet tiles (#484)
+    "on_off_plugin_unit",
   ],
   lock: ["door_lock"],
   media_player: ["basic_video_player", "on_off_switch", "speaker"],
@@ -924,6 +1185,7 @@ export const domainToDefaultMatterTypes: Partial<
   sensor: [
     "air_quality_sensor",
     "battery_storage",
+    "carbon_dioxide_sensor",
     "carbon_monoxide_sensor",
     "electrical_meter",
     "electrical_sensor",
@@ -935,6 +1197,8 @@ export const domainToDefaultMatterTypes: Partial<
     "nitrogen_dioxide_sensor",
     "ozone_sensor",
     "pm1_sensor",
+    "pm25_sensor",
+    "pm10_sensor",
     "pressure_sensor",
     "radon_sensor",
     "solar_power",
@@ -946,6 +1210,8 @@ export const domainToDefaultMatterTypes: Partial<
   switch: [
     "dishwasher",
     "evse",
+    "laundry_dryer",
+    "laundry_washer",
     "on_off_plugin_unit",
     "on_off_switch",
     "mounted_on_off_control",

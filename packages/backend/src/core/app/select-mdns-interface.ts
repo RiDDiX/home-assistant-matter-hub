@@ -1,8 +1,6 @@
-// matter.js advertises Matter mDNS on every non-loopback interface and bakes
-// each interface address into the operational records. On Docker hosts that
-// lets controllers latch onto an unreachable Docker-internal address and show
-// devices as offline (#361). This classifies the interfaces so HAMH can warn
-// and suggest the LAN interface; it never decides binding on its own.
+// Classifies the host interfaces so HAMH can warn about addresses controllers
+// cannot reach; it never decides binding on its own. matter.js answers each
+// interface with that interface's addresses only.
 
 export interface MdnsInterfaceAddrs {
   readonly name: string;
@@ -11,21 +9,15 @@ export interface MdnsInterfaceAddrs {
 }
 
 export interface MdnsInterfaceChoice {
-  // The likely LAN interface, when exactly one routable non-Docker interface
-  // exists. Only a suggestion for the warning, never bound automatically.
-  readonly selected?: string;
-  // Routable (non-loopback, non-link-local) external interfaces.
-  readonly external: readonly MdnsInterfaceAddrs[];
-  // Interfaces whose name looks Docker-internal.
-  readonly dockerLike: readonly string[];
-  // True when a Docker-internal interface name or a Docker IPv4 range is seen.
-  readonly suspicious: boolean;
-  // True when an external interface carries a global IPv6 that mDNS would
-  // advertise but a controller may not reach on the LAN (#361).
+  // LAN candidates: external interfaces that are not Docker, Thread or a VPN
+  // tunnel by name; with more than one, those on a Docker IPv4 range drop out
+  // (#482). Falls back to every external interface when nothing else is left.
+  readonly candidates: readonly MdnsInterfaceAddrs[];
+  // True when a LAN candidate carries a global IPv6 that mDNS would advertise
+  // but a controller may not reach on the LAN (#361). matter.js answers each
+  // interface with its own addresses, so Docker, tunnel and Thread links do
+  // not count.
   readonly hasGlobalIpv6: boolean;
-  // True when an OpenThread/OTBR interface (wpan*/otbr*) is present. Its
-  // mesh-local fd:: ULA gets advertised but controllers cannot route to it.
-  readonly hasThreadInterface: boolean;
 }
 
 type RawInterfaces = Record<
@@ -36,14 +28,18 @@ type RawInterfaces = Record<
 
 // docker0/hassio/veth*/cni* are container-internal. br-* is intentionally NOT
 // here: br-lan and friends are common real LAN bridge names.
-const DOCKER_NAME = /^(docker\d*|hassio|veth|cni)/;
+export const DOCKER_NAME = /^(docker\d*|hassio|veth|cni)/;
 
 // wpan0/otbr* are OpenThread border-router interfaces. Their mesh-local fd::
 // ULA is not routable off the host, so mDNS must not advertise it (#388).
 const THREAD_NAME = /^(wpan|otbr)/;
 
+// VPN tunnels carry no LAN multicast, so they are never the LAN interface. Left
+// in, a tunnel beside a 172.x LAN NIC would count as the LAN.
+const TUNNEL_NAME = /^(tailscale|wg|tun|utun|zt)/;
+
 // 172.16.0.0/12 is the default Docker bridge range.
-function inDockerRange(ipv4: string): boolean {
+export function inDockerRange(ipv4: string): boolean {
   const parts = ipv4.split(".");
   const second = Number(parts[1]);
   return parts[0] === "172" && second >= 16 && second <= 31;
@@ -62,16 +58,17 @@ export function isLinkLocalOrUla(address: string): boolean {
   return /^fe[89ab]/.test(a) || /^f[cd]/.test(a);
 }
 
+// "eth0 (192.168.5.161)", so the reader can match it with what they know
+export function describeInterface(i: MdnsInterfaceAddrs): string {
+  return `${i.name} (${i.ipv4[0] ?? i.ipv6[0] ?? "?"})`;
+}
+
 export function selectMdnsInterface(raw: RawInterfaces): MdnsInterfaceChoice {
   const external: MdnsInterfaceAddrs[] = [];
-  const dockerLike: string[] = [];
-  const threadLike: string[] = [];
   for (const [name, addrs] of Object.entries(raw)) {
     if (!addrs) continue;
     const usable = addrs.filter((a) => !a.internal);
     if (usable.length === 0) continue;
-    if (DOCKER_NAME.test(name)) dockerLike.push(name);
-    if (THREAD_NAME.test(name)) threadLike.push(name);
     const ipv4 = usable
       .filter((a) => a.family === "IPv4")
       .map((a) => a.address);
@@ -83,21 +80,36 @@ export function selectMdnsInterface(raw: RawInterfaces): MdnsInterfaceChoice {
     external.push({ name, ipv4, ipv6 });
   }
   const lan = external.filter(
-    (i) => !DOCKER_NAME.test(i.name) && !THREAD_NAME.test(i.name),
+    (i) =>
+      !DOCKER_NAME.test(i.name) &&
+      !THREAD_NAME.test(i.name) &&
+      !TUNNEL_NAME.test(i.name),
   );
-  const selected = lan.length === 1 ? lan[0].name : undefined;
-  const suspicious =
-    dockerLike.length > 0 || external.some((i) => i.ipv4.some(inDockerRange));
-  const hasGlobalIpv6 = external.some((i) =>
+  // a compose bridge is named br-<hash> like a real LAN bridge, its 172.x
+  // address gives it away once there is another candidate (#482)
+  const offDockerRange = lan.filter((i) => !i.ipv4.some(inDockerRange));
+  const candidates =
+    lan.length > 1 && offDockerRange.length > 0
+      ? offDockerRange
+      : lan.length > 0
+        ? lan
+        : external;
+  const hasGlobalIpv6 = candidates.some((i) =>
     i.ipv6.some((a) => !isLinkLocalOrUla(a)),
   );
-  const hasThreadInterface = threadLike.length > 0;
-  return {
-    selected,
-    external,
-    dockerLike,
-    suspicious,
-    hasGlobalIpv6,
-    hasThreadInterface,
-  };
+  return { candidates, hasGlobalIpv6 };
+}
+
+// /proc/net/ipv6_route columns: dest, prefix length, src, src prefix length,
+// next hop, metric, refcount, use, flags, device. OTBR can add fc00::/7 via
+// wpan0, which pulls replies to other ULA VLANs into the mesh (#388).
+export function hasOtbrUlaRoute(ipv6Route: string): boolean {
+  return ipv6Route.split("\n").some((line) => {
+    const col = line.trim().split(/\s+/);
+    return (
+      col[0] === "fc000000000000000000000000000000" &&
+      col[1] === "07" &&
+      THREAD_NAME.test(col[9] ?? "")
+    );
+  });
 }

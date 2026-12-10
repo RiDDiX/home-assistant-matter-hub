@@ -6,17 +6,38 @@ import { ModeBase } from "@matter/main/clusters/mode-base";
 import { RvcCleanMode } from "@matter/main/clusters/rvc-clean-mode";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
+import { clampCurrentMode } from "./utils/clamp-current-mode.js";
 import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
 
 const logger = Logger.get("RvcCleanModeServerBase");
 
+// SupportedModes needs 2 to 255 entries (enforced since matter.js 0.18). A
+// vacuum with nothing to choose still keeps the cluster for Alexa (#183), so
+// it gets this second mode and refuses it. Vacuum builders never use mode 4.
+const PLACEHOLDER_MODE: RvcCleanMode.ModeOption = {
+  label: "Auto",
+  mode: 4,
+  modeTags: [
+    { value: RvcCleanMode.ModeTag.Vacuum },
+    { value: RvcCleanMode.ModeTag.Auto },
+  ],
+};
+
+function withTwoModes(
+  modes: RvcCleanMode.ModeOption[],
+): RvcCleanMode.ModeOption[] {
+  return modes.length > 1 ? modes : [...modes, PLACEHOLDER_MODE];
+}
+
 export interface RvcCleanModeServerConfig {
-  getCurrentMode: ValueGetter<number>;
+  // undefined means the live mode is unknown right now, keep the current one
+  getCurrentMode: ValueGetter<number | undefined>;
   getSupportedModes: ValueGetter<RvcCleanMode.ModeOption[]>;
+  // undefined means nothing to send, false means the change cannot be made
   setCleanMode: (
     value: number,
     agent: Agent,
-  ) => ReturnType<ValueSetter<number>> | undefined;
+  ) => ReturnType<ValueSetter<number>> | undefined | false;
 }
 
 export interface RvcCleanModeServerInitialState {
@@ -27,21 +48,21 @@ export interface RvcCleanModeServerInitialState {
 // biome-ignore lint/correctness/noUnusedVariables: Used by RvcCleanModeServer function
 class RvcCleanModeServerBase extends Base {
   declare state: RvcCleanModeServerBase.State;
+  declare internal: RvcCleanModeServerBase.Internal;
 
-  // Pending mode from a recent changeToMode command.
-  // Prevents stale HA state (from a different entity like select.xxx)
-  // from overwriting the mode before HA has confirmed the change.
-  private pendingMode?: number;
-  private pendingModeTimestamp = 0;
   private static readonly PENDING_MODE_TIMEOUT_MS = 10000;
 
   override async initialize() {
+    clampCurrentMode(this.state, this.state.supportedModes[0]?.mode ?? 0);
     await super.initialize();
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
     // offline: true so reactor writes commit independently and emit
     // subscription reports, matching the sibling RVC behaviors.
-    this.reactTo(homeAssistant.onChange, this.update, { offline: true });
+    this.reactTo(homeAssistant.onChange, this.update, {
+      offline: true,
+      lock: true,
+    });
   }
 
   private update(entity: HomeAssistantEntityInformation) {
@@ -54,27 +75,40 @@ class RvcCleanModeServerBase extends Base {
     );
 
     let currentMode = reportedMode;
-    if (this.pendingMode !== undefined) {
-      const elapsed = Date.now() - this.pendingModeTimestamp;
+    const internal = this.internal;
+    if (internal.pendingMode !== undefined) {
+      const elapsed = Date.now() - internal.pendingModeTimestamp;
       if (
-        reportedMode === this.pendingMode ||
+        reportedMode === internal.pendingMode ||
         elapsed > RvcCleanModeServerBase.PENDING_MODE_TIMEOUT_MS
       ) {
-        this.pendingMode = undefined;
+        internal.pendingMode = undefined;
       } else {
-        currentMode = this.pendingMode;
+        currentMode = internal.pendingMode;
       }
+    }
+    currentMode ??= this.state.currentMode;
+
+    const supportedModes = withTwoModes(
+      this.state.config.getSupportedModes(entity.state, this.agent),
+    );
+    // matter.js throws on a mode outside the list, which fails the endpoint.
+    if (!supportedModes.some((m) => m.mode === currentMode)) {
+      if (internal.unsupportedMode !== currentMode) {
+        internal.unsupportedMode = currentMode;
+        logger.warn(
+          `${entity.entity_id}: mode ${currentMode} is not supported, ` +
+            `using ${supportedModes[0].mode}`,
+        );
+      }
+      currentMode = supportedModes[0].mode;
+    } else {
+      internal.unsupportedMode = undefined;
     }
 
     applyPatchState(
       this.state,
-      {
-        currentMode,
-        supportedModes: this.state.config.getSupportedModes(
-          entity.state,
-          this.agent,
-        ),
-      },
+      { currentMode, supportedModes },
       { force: true },
     );
   }
@@ -97,22 +131,38 @@ class RvcCleanModeServerBase extends Base {
       };
     }
 
+    if (newMode === PLACEHOLDER_MODE.mode) {
+      return {
+        status: ModeBase.ModeChangeStatus.GenericFailure,
+        statusText: "Not supported by this vacuum",
+      };
+    }
+
     const modeLabel = this.state.supportedModes.find((m) => m.mode === newMode);
     logger.info(
       `changeToMode(${newMode}) "${modeLabel?.label ?? "unknown"}" ` +
         `for ${homeAssistant.entityId}`,
     );
 
-    this.pendingMode = newMode;
-    this.pendingModeTimestamp = Date.now();
-    this.state.currentMode = newMode;
-
     const action = this.state.config.setCleanMode(newMode, this.agent);
+    if (action === false) {
+      return {
+        status: ModeBase.ModeChangeStatus.GenericFailure,
+        statusText: "Cleaning mode not available",
+      };
+    }
+
+    this.state.currentMode = newMode;
     if (action) {
+      // Nothing sent means no HA update will confirm it, so do not hold it.
+      this.internal.pendingMode = newMode;
+      this.internal.pendingModeTimestamp = Date.now();
       logger.info(
         `changeToMode: dispatching action ${action.action} → ${action.target ?? homeAssistant.entityId}`,
       );
       homeAssistant.callAction(action);
+    } else {
+      this.internal.pendingMode = undefined;
     }
 
     return {
@@ -123,6 +173,14 @@ class RvcCleanModeServerBase extends Base {
 }
 
 namespace RvcCleanModeServerBase {
+  // Behavior instances are per transaction, so the pending mode lives in
+  // internal state. It keeps stale HA state (for example from a select
+  // entity) from overwriting the mode before HA confirms the change.
+  export class Internal extends Base.Internal {
+    pendingMode?: number;
+    pendingModeTimestamp = 0;
+    unsupportedMode?: number;
+  }
   export class State extends Base.State {
     config!: RvcCleanModeServerConfig;
   }
@@ -146,7 +204,7 @@ export function RvcCleanModeServer(
 
   return RvcCleanModeServerBase.set({
     config,
-    supportedModes: initialState?.supportedModes ?? defaultModes,
+    supportedModes: withTwoModes(initialState?.supportedModes ?? defaultModes),
     currentMode: initialState?.currentMode ?? 0,
   });
 }

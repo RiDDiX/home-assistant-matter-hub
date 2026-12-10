@@ -1,3 +1,4 @@
+import { MutexClosedError } from "@matter/general";
 import { describe, expect, it } from "vitest";
 import {
   isIsolatableError,
@@ -10,6 +11,10 @@ const BRIDGE_ID = "ed5b4f8d042e4599b833f21da4ededba";
 // surfaces as "Error initializing part <bridgeId>.aggregator", with no trailing
 // dot and no cluster segment. That message reached process.exit(1).
 const AGGREGATOR_INIT = `Error initializing part ${BRIDGE_ID}.aggregator`;
+
+// matter.js 0.18 reworded the 0.17 "Invalid intervalMs" timer error.
+const TIMER_INTERVAL_018 =
+  'Invalid interval for timer "Subscription": NaN; it must be finite and not negative';
 
 // Fatals outside the aggregator subtree. Swallowing any of these leaves the
 // process running as a zombie instead of exiting for a supervisor restart.
@@ -40,6 +45,7 @@ describe("shouldSuppressError", () => {
       "Connection lost",
       "Endpoint storage inaccessible",
       "Invalid intervalMs",
+      TIMER_INTERVAL_018,
       "generalDiagnostics",
       "Behaviors have errors",
       "TransactionDestroyedError",
@@ -51,6 +57,10 @@ describe("shouldSuppressError", () => {
     ]) {
       expect(shouldSuppressError(new Error(msg)), msg).toBe(true);
     }
+  });
+
+  it("suppresses the matter.js closed mutex error", () => {
+    expect(shouldSuppressError(new MutexClosedError())).toBe(true);
   });
 
   it("still crashes on an unrelated error", () => {
@@ -80,6 +90,7 @@ describe("isIsolatableError", () => {
   it("keeps isolating the messages it already matched", () => {
     for (const msg of [
       "Invalid intervalMs",
+      TIMER_INTERVAL_018,
       "Behaviors have errors",
       "TransactionDestroyedError",
       "DestroyedDependencyError",

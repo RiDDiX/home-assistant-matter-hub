@@ -4,11 +4,7 @@ import type {
   HomeAssistantEntityState,
   SensorDeviceAttributes,
 } from "@home-assistant-matter-hub/common";
-import {
-  DestroyedDependencyError,
-  Logger,
-  TransactionDestroyedError,
-} from "@matter/general";
+import { Logger } from "@matter/general";
 import { Endpoint, type EndpointType } from "@matter/main";
 import { FixedLabelServer } from "@matter/main/behaviors";
 import {
@@ -20,10 +16,10 @@ import { BridgedNodeEndpoint } from "@matter/main/endpoints";
 import debounce from "debounce";
 import type { BridgeRegistry } from "../../../services/bridges/bridge-registry.js";
 import { EntityStateProvider } from "../../../services/bridges/entity-state-provider.js";
-import { HomeAssistantConfig } from "../../../services/home-assistant/home-assistant-config.js";
 import type { HomeAssistantStates } from "../../../services/home-assistant/home-assistant-registry.js";
 import { convertPressureToHpa } from "../../../utils/converters/pressure.js";
-import { Temperature } from "../../../utils/converters/temperature.js";
+import { numericState } from "../../../utils/numeric-state.js";
+import { trimToLength } from "../../../utils/trim-to-length.js";
 import { BasicInformationServer } from "../../behaviors/basic-information-server.js";
 import { HaElectricalEnergyMeasurementServer } from "../../behaviors/electrical-energy-measurement-server.js";
 import { HaElectricalPowerMeasurementServer } from "../../behaviors/electrical-power-measurement-server.js";
@@ -39,34 +35,24 @@ import {
   type PressureMeasurementConfig,
   PressureMeasurementServer,
 } from "../../behaviors/pressure-measurement-server.js";
+import { TemperatureMeasurementServer } from "../../behaviors/temperature-measurement-server.js";
 import {
-  type TemperatureMeasurementConfig,
-  TemperatureMeasurementServer,
-} from "../../behaviors/temperature-measurement-server.js";
+  createEndpointId,
+  mappedNonSubStateChanged,
+} from "../entity-endpoint.js";
+import { temperatureSensorConfig } from "../legacy/sensor/devices/temperature-sensor.js";
+import {
+  updateEntityState,
+  warnOnFailedUpdate,
+} from "../update-entity-state.js";
 
 const logger = Logger.get("ComposedSensorEndpoint");
 
 // --- Direct configs for sub-endpoints (read from own entity state) ---
 
-const temperatureConfig: TemperatureMeasurementConfig = {
-  getValue(entity, agent) {
-    const fallbackUnit =
-      agent.env.get(HomeAssistantConfig).unitSystem.temperature;
-    const state = entity.state;
-    const attributes = entity.attributes as SensorDeviceAttributes;
-    const temperature = state == null || Number.isNaN(+state) ? null : +state;
-    if (temperature == null) return undefined;
-    return Temperature.withUnit(
-      temperature,
-      attributes.unit_of_measurement ?? fallbackUnit,
-    );
-  },
-};
-
 const humidityConfig: HumidityMeasurementConfig = {
   getValue({ state }: HomeAssistantEntityState) {
-    if (state == null || Number.isNaN(+state)) return null;
-    return +state;
+    return numericState(state);
   },
 };
 
@@ -74,7 +60,7 @@ const pressureConfig: PressureMeasurementConfig = {
   getValue(entity) {
     const state = entity.state;
     const attributes = entity.attributes as SensorDeviceAttributes;
-    const pressure = state == null || Number.isNaN(+state) ? null : +state;
+    const pressure = numericState(state);
     if (pressure == null) return undefined;
     return convertPressureToHpa(pressure, attributes.unit_of_measurement);
   },
@@ -101,7 +87,7 @@ const batteryConfig = {
 const TemperatureSubType = TemperatureSensorDevice.with(
   IdentifyServer,
   HomeAssistantEntityBehavior,
-  TemperatureMeasurementServer(temperatureConfig),
+  TemperatureMeasurementServer(temperatureSensorConfig),
 );
 
 const HumiditySubType = HumiditySensorDevice.with(
@@ -115,13 +101,6 @@ const PressureSubType = PressureSensorDevice.with(
   HomeAssistantEntityBehavior,
   PressureMeasurementServer(pressureConfig),
 );
-
-// --- Helper ---
-
-function createEndpointId(entityId: string, customName?: string): string {
-  const baseName = customName || entityId;
-  return baseName.replace(/\./g, "_").replace(/\s+/g, "_");
-}
 
 // sub-entities may sit outside the bridge filter (#426, like #408); all three
 // accessors must be unfiltered together, the strict deviceOf throws otherwise.
@@ -180,6 +159,7 @@ export class ComposedSensorEndpoint extends Endpoint {
   readonly mappedEntityIds: string[];
   private subEndpoints = new Map<string, Endpoint>();
   private lastStates = new Map<string, string>();
+  private lastMappedStates = new Map<string, string>();
   private debouncedUpdates = new Map<
     string,
     ReturnType<
@@ -227,9 +207,7 @@ export class ComposedSensorEndpoint extends Endpoint {
 
     if (config.areaName) {
       const truncatedName =
-        config.areaName.length > 16
-          ? config.areaName.substring(0, 16)
-          : config.areaName;
+        trimToLength(config.areaName, 16, "") ?? config.areaName;
       parentType = parentType.with(
         FixedLabelServer.set({
           labelList: [{ label: "room", value: truncatedName }],
@@ -297,6 +275,7 @@ export class ComposedSensorEndpoint extends Endpoint {
     // Expose non-primary sub-entity IDs so bridge-endpoint-manager subscribes
     // to their state changes via WebSocket.
     const mappedIds: string[] = [];
+    if (config.batteryEntityId) mappedIds.push(config.batteryEntityId);
     if (config.humidityEntityId) mappedIds.push(config.humidityEntityId);
     if (config.pressureEntityId) mappedIds.push(config.pressureEntityId);
     if (config.powerEntityId) mappedIds.push(config.powerEntityId);
@@ -340,8 +319,17 @@ export class ComposedSensorEndpoint extends Endpoint {
   }
 
   async updateStates(states: HomeAssistantStates): Promise<void> {
+    // battery, power and energy live on the parent and only re-read when the
+    // primary writes
+    const mappedChanged = mappedNonSubStateChanged(
+      this.mappedEntityIds,
+      this.subEndpoints,
+      states,
+      this.lastMappedStates,
+    );
+
     // Update parent (BasicInformationServer reachable state, battery, etc.)
-    this.scheduleUpdate(this, this.entityId, states);
+    this.scheduleUpdate(this, this.entityId, states, mappedChanged);
 
     // Update sub-endpoints with their own entity states
     for (const [entityId, sub] of this.subEndpoints) {
@@ -353,6 +341,7 @@ export class ComposedSensorEndpoint extends Endpoint {
     endpoint: Endpoint,
     entityId: string,
     states: HomeAssistantStates,
+    force = false,
   ) {
     const state = states[entityId];
     if (!state) return;
@@ -366,8 +355,14 @@ export class ComposedSensorEndpoint extends Endpoint {
       s: state.state,
       a: state.attributes,
     });
-    if (this.lastStates.get(key) === stateJson) return;
+    if (!force && this.lastStates.get(key) === stateJson) return;
     this.lastStates.set(key, stateJson);
+
+    // The primary state is unchanged when only a mapped entity moved, so bump
+    // last_updated to force the entity$Changed its clusters react to.
+    const effectiveState = force
+      ? { ...state, last_updated: new Date().toISOString() }
+      : state;
 
     let debouncedFn = this.debouncedUpdates.get(key);
     if (!debouncedFn) {
@@ -377,48 +372,30 @@ export class ComposedSensorEndpoint extends Endpoint {
       );
       this.debouncedUpdates.set(key, debouncedFn);
     }
-    debouncedFn(endpoint, state);
+    debouncedFn(endpoint, effectiveState);
   }
 
-  private async flushUpdate(
-    endpoint: Endpoint,
-    state: HomeAssistantEntityState,
-  ) {
-    try {
-      await endpoint.construction.ready;
-    } catch {
-      return;
-    }
+  private flushUpdate(endpoint: Endpoint, state: HomeAssistantEntityState) {
+    return warnOnFailedUpdate(
+      state.entity_id,
+      updateEntityState(endpoint, state),
+    );
+  }
 
-    try {
-      const current = endpoint.stateOf(HomeAssistantEntityBehavior).entity;
-      await endpoint.setStateOf(HomeAssistantEntityBehavior, {
-        entity: { ...current, state },
-      });
-    } catch (error) {
-      if (
-        error instanceof TransactionDestroyedError ||
-        error instanceof DestroyedDependencyError
-      ) {
-        return;
-      }
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      if (
-        errorMessage.includes(
-          "Endpoint storage inaccessible because endpoint is not a node and is not owned by another endpoint",
-        )
-      ) {
-        return;
-      }
-      throw error;
-    }
+  // a rebuild goes through close(), the queued flush must not outlive it (#461)
+  override async close() {
+    this.clearPendingUpdates();
+    await super.close();
   }
 
   override async delete() {
+    this.clearPendingUpdates();
+    await super.delete();
+  }
+
+  private clearPendingUpdates() {
     for (const fn of this.debouncedUpdates.values()) {
       fn.clear();
     }
-    await super.delete();
   }
 }

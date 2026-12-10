@@ -5,7 +5,7 @@ Alexa, follow this guide to address common problems.
 
 :::tip Start with the built-in diagnostics
 
-Open **Health & Diagnostics** in the HAMH web UI. The **Network Diagnostics** card lists every network interface, shows which one mDNS is bound to, and runs automated checks that flag the most common problems (for example mDNS advertising on Docker-internal or extra interfaces) with a direct hint on what to change. It is the fastest way to see what your bridge is actually advertising before you touch any settings.
+Open **Health & Diagnostics** in the HAMH web UI. The **Network Diagnostics** card lists every network interface, shows which one mDNS is bound to, and runs automated checks that flag the most common problems (for example a configured mDNS interface that does not exist) with a direct hint on what to change. It is the fastest way to see what your bridge is actually advertising before you touch any settings.
 
 HAMH logs the same warnings at startup, so the add-on log is a good second place to look. The **Controller Health** card on the same page shows each connected controller and whether its link has gone stale.
 
@@ -104,23 +104,24 @@ Many routers, access points, and managed switches have features that **filter, t
 | **Ubiquiti UniFi APs** | IGMP Snooping can filter mDNS | Disable IGMP Snooping or enable mDNS Reflector |
 | **Managed Switches** (various) | Multicast filtering enabled by default | Allow mDNS multicast groups |
 | **Mesh Wi-Fi systems** | Some implementations isolate multicast between nodes | Check for multicast/mDNS settings, consider wired backhaul |
+| **Linksys Velop** (and other routers with "Express Forwarding") | Google Home on Android finds the bridge but never connects to port 5540 | Disable Express Forwarding ([#393](https://github.com/RiDDiX/home-assistant-matter-hub/issues/393), [#523](https://github.com/RiDDiX/home-assistant-matter-hub/issues/523)) |
 
 ### mDNS Network Interface Binding
 
-On a host with several network interfaces, Matter advertises its operational records on **all** of them and writes every interface address into those records. A controller can then latch onto an unreachable address and show devices as **"No Response"** (Apple Home) or **"Offline"** (Google Home), even though pairing succeeded. With Google Home this often looks like the device being found during setup but failing at "connecting to device". A power outage or reboot can trigger it by reshuffling interfaces or addresses.
+On a host with several network interfaces, Matter advertises its operational records on **all** of them, and each interface answers with its own addresses only. A controller can still be handed an address on its own network that it cannot use and show devices as **"No Response"** (Apple Home) or **"Offline"** (Google Home), even though pairing succeeded. With Google Home this often looks like the device being found during setup but failing at "connecting to device". A power outage or reboot can trigger it by reshuffling interfaces or addresses.
 
-Interfaces that commonly cause this:
+The address that commonly causes this:
 
-- **Docker bridges** like `docker0`, `hassio`, or `veth*`, and the container's own bridge on a `172.16.x` / `172.30.x` address. Controllers cannot reach these from the LAN.
-- **OpenThread / OTBR interfaces** (`wpan0`, `otbr*`) that appear when you also run the Thread Border Router or the official Matter Server add-on. They carry a Thread mesh-local ULA (an `fd::` address) that is not routable to the rest of your network, so a controller that picks it cannot connect.
 - A **global IPv6 address** (`2000::/3`) on your LAN NIC that a controller cannot reach back on the local network.
 
-HAMH flags this in two places: the **Network Diagnostics** card on the **Health & Diagnostics** page names the extra interfaces and suggests your likely LAN interface, and the startup log prints the same warning. Bind mDNS to your real LAN interface yourself (**not** a Docker or Thread one):
+Docker bridges like `docker0`, `hassio`, or `veth*` and Thread interfaces like `wpan0` or `otbr*` do not cause this on their own: their addresses are only announced on those interfaces, so a controller on the LAN only sees them when an mDNS reflector or a bridged network repeats them. With the Thread Border Router the known problem is a kernel route instead, see [OTBR route trap across ULA VLANs](#otbr-route-trap-across-ula-vlans).
+
+HAMH warns about the global IPv6 and OTBR cases in the startup log, and about a container that only has Docker addresses (no host networking). To limit which interfaces HAMH announces on, bind mDNS to your real LAN interface yourself (**not** a Docker or Thread one):
 
 - **HA OS add-on:** set the `mdns_network_interface` option to the LAN NIC (e.g. `end0`, `eth0`, `enp0s3`), not `docker0`, `hassio`, `veth*`, or `wpan0`.
 - **Plain container:** pass `--mdns-network-interface eth1` (your LAN NIC on `192.168.x`), not the Docker bridge (e.g. `eth0` on `172.16.x`), or run the container with `--network=host` (recommended for Matter).
 
-If your LAN interface also carries a global IPv6 that controllers cannot reach, drop it from what mDNS advertises with `mdns_strip_global_ipv6` (add-on, both channels; stable from the next release) or `--mdns-strip-global-ipv6` (container). This keeps only the link-local and ULA addresses. It does **not** remove a Thread `fd::` address, since that is a ULA; for Thread interfaces, bind the LAN interface instead.
+If your LAN interface also carries a global IPv6 that controllers cannot reach, drop it from what mDNS advertises with `mdns_strip_global_ipv6` (add-on, both channels) or `--mdns-strip-global-ipv6` (container). This drops the global IPv6 addresses and keeps the link-local and ULA ones (when an interface has neither, nothing is dropped); the IPv4 address and the rest of the advertisement stay unchanged. It does **not** remove a Thread `fd::` address, since that is a ULA.
 
 If the advertised IPv4 address is unroutable (for example podman without host networking behind an avahi reflector), force controllers onto IPv6 with `mdns_disable_ipv4` (add-on) or `--mdns-disable-ipv4` (container). This stops mDNS advertising IPv4 so only IPv6 is used. Only reach for it when IPv4 is the problem: an IPv6-only advertisement leaves controllers without IPv6 connectivity (some older Alexa or Google Home hubs) unable to discover the bridge.
 
@@ -128,7 +129,7 @@ Check names and addresses with `ip addr`, or read them straight from the Network
 
 ### OTBR route trap across ULA VLANs
 
-Running the Thread Border Router (OTBR) add-on next to HAMH needs a second fix beyond interface binding. The bridge works until OTBR starts, then goes offline on any controller that sits on a different ULA VLAN. Pinning `mdns_network_interface` to the LAN NIC fixes the mDNS side (the correct routable `fd::` address is advertised again), but pairing still ends in `peer-unresponsive` and the request only travels one way.
+Running the Thread Border Router (OTBR) add-on next to HAMH can need a fix that interface binding does not give. The bridge works until OTBR starts, then goes offline on any controller that sits on a different ULA VLAN. Pinning `mdns_network_interface` to the LAN NIC does not solve it: pairing still ends in `peer-unresponsive` and the request only travels one way.
 
 The cause is a kernel route the OTBR agent injects on the host: an external route for `fc00::/7` via `wpan0` (visible in the OTBR log as it adds an external route `fc00::/7` in kernel). `fc00::/7` covers **every** `fd::` ULA network and is more specific than the `::/0` default, so return packets to a controller on another ULA VLAN (e.g. `fd30::/64`) get routed into the Thread mesh and dropped. The pairing request arrives, the reply never does, and the controller times out.
 
@@ -169,7 +170,13 @@ See [Discussion #388](https://github.com/RiDDiX/home-assistant-matter-hub/discus
 
 ### Alexa
 
-- **IPv6 Address Type (GUA vs ULA)**: Alexa requires a locally reachable IPv6 address. If your Home Assistant host has both a **GUA** (Global Unicast, `2xxx::/3`) and a **ULA** (`fd00::/8`) IPv6 address, mDNS may advertise the GUA which Alexa cannot reach on the local network. Remove the GUA from the interface or ensure ULA is configured, then **reboot HAOS** (not just the add-on) so the mDNS service picks up the correct addresses. See [#283](https://github.com/RiDDiX/home-assistant-matter-hub/issues/283).
+- **Port 5540**: Alexa reliably completes pairing only with a bridge on port `5540`. On another port the pairing usually rolls back about 20 seconds after AddNOC, see [#401](https://github.com/RiDDiX/home-assistant-matter-hub/issues/401); a few setups paired on `5541` or `5542` anyway, so treat the port as the first thing to check, not a guarantee. Keep the bridge Alexa pairs with on `5540`.
+- **Alexa finds the bridge but never connects**: the Alexa app sits at "Looking for your device" while the bridge log shows no pairing attempt at all. In [#478](https://github.com/RiDDiX/home-assistant-matter-hub/issues/478) one setup had a firewall rule blocking UDP `5540`. Check the firewall for UDP `5540` first, then try the 11-digit manual code shown on the bridge page. If the bridge log never shows `PaseServer Received pairing request` while the app is at "Looking for your device", the Echo did not reach the bridge. Accept the "not Matter certified" prompt when it appears. Some Echo models stop about 80 seconds after that prompt, see [Controllers that only pair with CSA certified products](#controllers-that-only-pair-with-csa-certified-products).
+- **Something else on port 80**: two users could only pair Alexa after freeing port 80 on the Home Assistant host, one had moved the HA UI to `80`, the other had Emulated Hue on it ([#449](https://github.com/RiDDiX/home-assistant-matter-hub/issues/449), [#478](https://github.com/RiDDiX/home-assistant-matter-hub/issues/478)). Nobody knows why yet, so it's something to try, not a rule. Check with `ss -tlnp | grep ':80 '`, the Health Dashboard's network check shows it too. Stop whatever holds port 80 while pairing, then turn it back on.
+- **Stale device records**: Alexa keys its records on the Matter unique ID, so a device can keep an old name, room or type after you rebuilt the bridge. Delete it in the Alexa app, set **Unique ID Suffix** in the bridge settings (any short text), restart the whole app (add-on), a bridge restart is not enough, and run discovery again; every bridged device on that bridge then gets a fresh identity (standard bridge mode only, a standalone device in server mode keeps its id) ([#385](https://github.com/RiDDiX/home-assistant-matter-hub/issues/385)). For many stale entries use the [bulk delete guide](./alexa-bulk-delete-devices.md).
+- **GS014 after switching off server mode**: in server mode Alexa knows the bridge node itself as the device, and the suffix never touches the bridge node's id. After a switch to standard bridge mode Alexa can refuse every re-pair with GS014 right after commissioning, the Echo never reads or subscribes. Delete the device in the Alexa app, factory-reset the bridge in HAMH and pair again; since v2.0.60 (v2.1.0-alpha.949) a factory reset gives the bridge node a new id. On older versions delete the bridge and create a new one ([#530](https://github.com/RiDDiX/home-assistant-matter-hub/issues/530)).
+- **IPv6 Address Type (GUA vs ULA)**: Alexa requires a locally reachable IPv6 address. If your Home Assistant host has both a **GUA** (Global Unicast, `2000::/3`, starting with `2` or `3`) and a **ULA** (`fc00::/7`, starting with `fc` or `fd`) IPv6 address, mDNS advertises the GUA as well, which Alexa may not reach on the local network. Set `mdns_strip_global_ipv6` (add-on) or `--mdns-strip-global-ipv6` (container) so only the link-local and ULA addresses are advertised, then restart the add-on. See [#283](https://github.com/RiDDiX/home-assistant-matter-hub/issues/283).
+- **One Echo keeps causing trouble**: older Echos struggle with bridges of more than about 10 to 20 devices, they drop their subscription about every 30 minutes and can make Alexa re-create every device ([#543](https://github.com/RiDDiX/home-assistant-matter-hub/issues/543)). If newer Echos are in the same home, you can let the bridges ignore the old one. This is a workaround on the bridge side, not a fix: the bridges simply stop serving that controller. On the Health Dashboard, each controller of a fabric is listed with its node id and IP address. The block button next to it asks for an optional name, warns when it is the last controller of its fabric that is not ignored, and then closes the controller's sessions on every bridge, so it can neither subscribe nor send commands. The bridge drops the sessions silently, like a firewall. The ignored Echo keeps retrying, and the Alexa app may show devices as offline while it goes through that Echo. The other Echos keep working and Alexa can send its commands through them. Ignoring an Echo does not stop Alexa from re-adding devices. The controller stays listed as "Ignored", and "Stop ignoring" lets it back in. One exception: while a bridge is being paired into a fabric and for 10 minutes after pairing completes, every ignored controller of that fabric is let through on that bridge, so the commissioner can read the devices ([#565](https://github.com/RiDDiX/home-assistant-matter-hub/issues/565)).
 - **Device Limitations**: Alexa cannot pair with a bridge if too many devices (around 80-100) are already attached.
   Remove unused devices to resolve this limitation.
 - **Amazon Device Requirement**: Ensure at least one Amazon device supporting Matter is connected. Third-party
@@ -185,6 +192,25 @@ See [Discussion #388](https://github.com/RiDDiX/home-assistant-matter-hub/discus
 - **Certified Matter Device**: Google Home may reject uncertified Matter devices.
   Follow [this guide](https://github.com/project-chip/matter.js/blob/main/docs/ECOSYSTEMS.md#google-home-ecosystem) to
   register your hub properly with Google Home.
+
+### Controllers that only pair with CSA certified products
+
+Some controllers verify the device attestation against the production Matter trust store and refuse anything else. HAMH cannot pass that check, and no bridge setting changes it.
+
+Every Matter device presents three credentials during pairing: a Device Attestation Certificate (DAC), the Product Attestation Intermediate that signed it, and a Certification Declaration. On a certified product the DAC chains up to a Product Attestation Authority the vendor operates and that is listed in the Distributed Compliance Ledger, and the Certification Declaration is signed by the CSA once the product passes certification. HAMH is a software bridge, it has no CSA certification and no allocated vendor id, so matter.js generates development credentials instead: test vendor `0xFFF1`, product `0x8000`, a chain rooted in the public "Matter Test PAA", and a Certification Declaration of type "test". Apple Home, Google Home and SmartThings are known to accept those, and so do most Echo devices after a "not Matter certified" prompt. Some Echo models and firmware versions show the prompt and then stop about 80 seconds later with GS014 in the app ([#449](https://github.com/RiDDiX/home-assistant-matter-hub/issues/449), seen with other bridges too); nothing on the bridge side changes that. A controller with a certified-only policy does not accept them at all.
+
+You can recognise it in the log. The controller reads the certificate chain, asks for the attestation, and then stops without ever sending `CSRRequest`:
+
+```text
+Invoke « 0.operationalCredentials.certificateChainRequest certificateType: 2
+Invoke « 0.operationalCredentials.certificateChainRequest certificateType: 1
+Invoke « 0.operationalCredentials.attestationRequest attestationNonce: ...
+Invoke « 0.generalCommissioning.armFailSafe expiryLengthSeconds: 0 breadcrumb: 0
+```
+
+`armFailSafe` with `expiryLengthSeconds: 0` is the controller cancelling. Since v2.0.57 HAMH also writes a plain warning when this happens, so you do not have to read the protocol trace. Up to v2.1.0 the warning shows up 30 seconds after the attestation step. Later versions write it at once when the controller cancels with `armFailSafe` like this, and after 30 seconds if the controller just goes quiet.
+
+Known cases: the **Philips Ambiscape** feature on Ambilight TVs ([#465](https://github.com/RiDDiX/home-assistant-matter-hub/issues/465), [#575](https://github.com/RiDDiX/home-assistant-matter-hub/issues/575) with a 55PQS8501/12), which only lists CSA certified bulbs and hubs as compatible. There is no workaround. Pair such a controller with real Matter hardware, for example a Hue bridge, and control the rest through Home Assistant.
 
 ### Duplicate / ghost mDNS records after re-pairing
 

@@ -102,7 +102,6 @@
     "enterNewPassword": "Ingresar nueva contraseña",
     "enableAuth": "Habilitar autenticación",
     "disableAuth": "Deshabilitar autenticación",
-    "disableAuthMessage": "Esto eliminará la protección por contraseña de la interfaz web. Cualquiera en su red podrá acceder y modificar la configuración de su bridge.",
     "disableAuthConfirm": "Deshabilitar autenticación",
     "usernamePasswordRequired": "Se requiere nombre de usuario y contraseña",
     "authSaveFailed": "Error al guardar la configuración de autenticación",
@@ -141,7 +140,9 @@
     "bridgeStatusRunning": "{{running}} en ejecución",
     "bridgeStatusFailed": "{{failed}} fallidos",
     "devicesFailed": "{{count}} fallidos",
-    "uptimeFormat": "{{time}}"
+    "uptimeFormat": "{{time}}",
+    "deviceCount": "{{count}} Dispositivos",
+    "fabricCount": "{{count}} Fabrics"
   },
   "bridge": {
     "name": "Nombre del Bridge",
@@ -352,7 +353,8 @@
     "sortType": "Tipo de dispositivo",
     "sortName": "Nombre",
     "deviceCount": "{{count}} dispositivo(s)",
-    "filteredCount": "{{filtered}} de {{total}} dispositivos"
+    "filteredCount": "{{filtered}} de {{total}} dispositivos",
+    "fabricCount": "{{count}} Fabrics"
   },
   "diagnostics": {
     "title": "Diagnósticos en vivo",
@@ -408,7 +410,6 @@
     "namePlaceholder": "Puerta principal",
     "nameHelperText": "Nombre descriptivo para esta credencial",
     "entityRequired": "El ID de entidad es obligatorio",
-    "pinLength": "El PIN debe tener entre 4 y 8 dígitos",
     "pinDigitsOnly": "El PIN solo debe contener dígitos",
     "saveFailed": "Error al guardar",
     "loadFailed": "Error al cargar credenciales",
@@ -466,7 +467,6 @@
     "configBackupNote": "Los bridges deberán ser puestos en servicio nuevamente después de la restauración.",
     "fullBackup": "Copia de seguridad completa (con identidad)",
     "fullBackupDesc": "Incluye archivos de identidad de Matter (pares de claves, credenciales de fabric).",
-    "fullBackupWarning": "Conserva el estado de puesta en servicio en las restauraciones. ¡NO COMPARTIR!",
     "restoreFromBackup": "Restaurar desde copia de seguridad",
     "restoreDesc": "Sube un archivo de copia de seguridad creado previamente para restaurar bridges y configuraciones.",
     "restoreTitle": "Restaurar copia de seguridad",
@@ -497,8 +497,7 @@
     "settings": "Configuración de copia de seguridad",
     "autoBackupLabel": "Copia de seguridad automática",
     "autoBackupDesc": "Crea automáticamente una copia de seguridad completa cuando la aplicación se apaga o reinicia.",
-    "retentionCount": "Conservar copias de seguridad",
-    "retentionCountDesc": "Número de copias de seguridad a conservar (las más antiguas se eliminan automáticamente)"
+    "retentionCount": "Conservar copias de seguridad"
   },
   "networkMap": {
     "title": "Mapa de red",
@@ -540,13 +539,14 @@
     "stepReview": "Revisar y crear",
     "autoCompose": "Composición automática de dispositivos",
     "autoForceSyncFlag": "Sincronización forzada automática",
-    "invertCover": "Invertir dirección de persiana",
-    "invertCoverDescription": "Intercambia la dirección de abrir/cerrar para persianas. Usa esto si tus persianas muestran la posición incorrecta en los controladores Matter.",
+    "invertCover": "Intercambiar abrir/cerrar en persianas",
+    "invertCoverDescription": "Intercambia los comandos de abrir y cerrar de todas las persianas de este bridge y envía los porcentajes de Home Assistant. Si solo el porcentaje está invertido, usa \"Use Home Assistant Percentage for Covers\" en los Feature Flags del bridge.",
     "includeHidden": "Incluir entidades ocultas",
     "includeHiddenDescription": "También expone entidades que están marcadas como ocultas en Home Assistant.",
     "bridgeName": "Nombre del Bridge",
     "portLabel": "Puerto",
     "portAutoAssign": "Asignado automáticamente al siguiente puerto disponible",
+    "portInvalid": "Introduce un puerto entre 1 y 65535.",
     "nameRequired": "Por favor, introduce un nombre para el bridge",
     "createFailed": "Error al crear el bridge",
     "bridgeInfoDescription": "Dale a tu bridge un nombre y un puerto.",

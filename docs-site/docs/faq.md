@@ -22,9 +22,14 @@ Please follow the [reverse proxy guide](./guides/reverse-proxy.md).
 
 ## Changes on names and labels in Home Assistant have no effect in HAMH
 
-When performing changes on entities, like adding or removing a label or renaming your entity, you need to reload the
-affected bridge for the changes to take effect. This happens automatically every 30 seconds, but you can enforce it by
-editing the bridge (even without making changes), or when restarting the whole addon.
+Renames and other registry changes reach the bridge on the next registry refresh, every 60 seconds by default. Since
+v2.1.0-alpha.885 no bridge reload is needed for a rename; editing the bridge (even without changes) or restarting the
+add-on forces the refresh right away.
+
+What a controller does with the new name is its own choice. Alexa follows it. Apple Home reads the name once when the
+accessory is added and keeps its own copy, so a rename never reaches an accessory that is already in the Home app:
+rename it in the Home app, or the new name shows up on accessories you add after the rename
+([#467](https://github.com/RiDDiX/home-assistant-matter-hub/issues/467)).
 
 ## I added a label to my entities, but HAMH won't find any device
 
@@ -47,6 +52,14 @@ If you just can't get it working with your labels, try to delete your label and 
 3. **Re-pair**, After enabling Server Mode, remove the old accessory and pair the new bridge.
 
 See the [Robot Vacuum Guide](./devices/robot-vacuum.md) for full setup instructions.
+
+## Apple Home shows an old battery percentage
+
+Apple's Matter framework treats `PowerSource.BatPercentRemaining` as changes-omitted
+(`AttributeHasChangesOmittedQuality` in `MTRDevice_Concrete.mm`): subscription updates for it are
+not stored, only the value from pairing or from a read is. The Home app shows that value until it
+asks again. Charge state is not on that list and updates live. The bridge sends every change; a
+loopback subscription test in the repo proves it.
 
 ## How do I access the Health Dashboard?
 
@@ -81,23 +94,58 @@ Currently supported sensor types:
 - Illuminance (Light)
 - Air Quality (AQI, PM2.5, PM10, CO2, TVOC)
 
-See [Temperature & Humidity Sensor](./devices/temperature-humidity-sensor.md) for details on combining temperature, humidity, pressure, and battery into a single device.
+See [Temperature & Humidity Sensor](./devices/temperature-humidity-sensor.md) for how temperature, humidity, pressure, and battery readings of one sensor are exposed.
 
 ## The app keeps crashing or restarting on my HA Yellow / Raspberry Pi / VM
 
-Low-resource devices (1-2 GB RAM) or VMs with limited memory allocation can run out of memory. Since v2.0.25, HAMH dynamically sizes the Node.js heap to 25% of your system RAM (clamped between 256 MB and 1024 MB). The startup log shows the calculated value: `System RAM: 2048MB → Node.js heap: 512MB`. The total process memory (including matter.js cluster definitions, SQLite, and V8 overhead) can reach 400-600 MB even before bridges start.
+Low-resource devices (1-2 GB RAM) or VMs with limited memory allocation can run out of memory. HAMH dynamically sizes the Node.js heap to 50% of the available system memory (clamped between 256 MB and 2048 MB), and the add-on takes a `heap_size_mb` option to override that. The startup log shows the calculated value: `Memory: total=4096MB, available=1024MB, cgroup=noneMB → heap: 512MB`. The total process memory (including matter.js cluster definitions, SQLite, and V8 overhead) can reach 400-600 MB even before bridges start.
 
 The telltale sign of an OOM kill is the log showing `Killed` with no error message or stack trace, this means the Linux kernel terminated the process.
 
 If crashes persist:
 
 1. Reduce the number of devices per bridge
-2. Split large bridges into smaller ones (e.g. per room)
+2. Raise `heap_size_mb` if the machine has the memory or swap for it. Splitting entities across more bridges does not reduce memory, everything runs in one process
 3. Stop other memory-heavy add-ons (Frigate, Whisper, Piper, Music Assistant, Python Matter Server)
 4. For VMs (`qemux86-64`): increase RAM allocation to at least 4 GB
 5. Consider using a device with more RAM
 
 See the [Low-Resource Devices Guide](./guides/low-resource-devices.md) for detailed setup recommendations, and [#190](https://github.com/RiDDiX/home-assistant-matter-hub/issues/190) and [#141](https://github.com/RiDDiX/home-assistant-matter-hub/issues/141) for details.
+
+A crash that ends with `# Fatal error in , line 0`, `# unreachable code` and `Trace/breakpoint trap` is not an OOM kill. The abort happens inside the V8 engine and HAMH cannot catch it; what triggers it is not known yet, and the Alpine-based add-on prints no native stack frames after it. Turn on the add-on's **Watchdog** switch so the Supervisor restarts it automatically, and report it with the log lines from just before the crash, see [#479](https://github.com/RiDDiX/home-assistant-matter-hub/issues/479).
+
+## How do I make the add-on act as its own Home Assistant user?
+
+By default the add-on talks to Home Assistant through the Supervisor, so its actions show up as the user `Supervisor` in the logbook and in `context.user_id`.
+
+Set `access_token` in the add-on configuration to a long-lived access token of the user HAMH should act as. `home_assistant_url` is the address HAMH then uses, default `http://127.0.0.1:8123`. Change it when Home Assistant listens on another port or serves HTTPS itself, then with the host name the certificate is issued for. Leave `access_token` empty to keep the Supervisor connection.
+
+```yaml
+access_token: "your-long-lived-access-token"
+home_assistant_url: "http://127.0.0.1:8123"
+```
+
+An administrator keeps everything working. A normal user (default Users group) works for entities and commands. The `hamh_action` event and the vacuum room segment lookup need an administrator, so HAMH asks Home Assistant once per connection whether the user is one. For a normal user it logs one INFO line, `Home Assistant user "<name>" is not an admin, hamh_action events and the vacuum segment lookup stay off`, and stops sending both. Everything else keeps working. A user in a restricted or read-only group does not work.
+
+Home Assistant counts a wrong or deleted token as a failed login from `127.0.0.1`. If you have set `login_attempts_threshold` in the `http` integration, repeated starts with a bad token can ban `127.0.0.1`, and you then have to remove it from `ip_bans.yaml` by hand.
+
+## How can an integration on the same host reach the add-on API?
+
+Available in the add-on since v2.1.0. In v2.1.0-alpha.990 setting `local_api_password` alone turned this on; since v2.1.0-alpha.991 it needs `allow_local_access`.
+
+By default the add-on API only answers the Supervisor, so the sidebar panel works and everything else gets 403. Set `allow_local_access: true` in the add-on configuration to let clients on the Home Assistant host in, for example a custom integration in Home Assistant Core.
+
+- URL: `http://127.0.0.1:<port>`. The add-on log prints it at start. The port stays the same until the add-on is uninstalled.
+- Use `127.0.0.1`, not `homeassistant.local`. A request to the host name arrives from the LAN address and is refused.
+- Login: `local_api_password` is optional. When set, local clients log in with basic auth, user name `hamh` and this password, and it replaces a password set under **Settings**. When empty, local clients need no login, unless a password is set under **Settings** in the HAMH UI. That one then applies to them.
+- The sidebar panel keeps working without the local password.
+
+```yaml
+allow_local_access: true
+local_api_password: "a-long-random-password"
+```
+
+With local access on, every process on the Home Assistant host can reach the API. Without a password each of them has full control of HAMH: they can create and delete bridges, download backups and install plugins, and a plugin runs code inside the add-on. Set a password unless you trust everything that runs on the host, and give the password only to software you trust that far. A reverse proxy on the same host that forwards to this port makes all of its clients local, so the password is then the only protection.
 
 ## Alexa loses connection after a few hours
 
@@ -117,15 +165,14 @@ If this happens on a bridge with script/scene/automation/input_button/button ent
 
 See [#423](https://github.com/RiDDiX/home-assistant-matter-hub/issues/423).
 
-## My cover / blinds open and close commands are inverted
+## My cover / blinds show the wrong percentage or open and close are inverted
 
-Matter and Home Assistant use different conventions for cover position percentages. Use the bridge feature flags to fix this:
+These are two different problems with two different fixes:
 
-- **`coverSwapOpenClose`**, Swaps open/close commands (fixes reversed Alexa commands)
-- **`coverDoNotInvertPercentage`**, Skips percentage inversion
-- **`coverUseHomeAssistantPercentage`**, Uses HA percentages directly
+- **Percentage reversed** (Home Assistant shows 80%, Alexa shows 20): turn on **Use Home Assistant Percentage for Covers** (`coverUseHomeAssistantPercentage`) in the Feature Flags of the bridge. `coverDoNotInvertPercentage` does the same to the numbers and is kept for older setups. See [Percentage shows wrong value in Alexa](./devices/cover.md#alexa-percentage).
+- **Open and close reversed**: enable `coverSwapOpenClose` on the cover itself in the Entity Mapping dialog. It swaps only the commands. The bridge-wide `coverSwapOpenClose` flag also changes the reported percentage. See [the cover page](./devices/cover.md#cover-swap-406).
 
-Configure these in your Bridge Settings → Feature Flags. See [#107](https://github.com/RiDDiX/home-assistant-matter-hub/issues/107), [#109](https://github.com/RiDDiX/home-assistant-matter-hub/issues/109).
+See [#107](https://github.com/RiDDiX/home-assistant-matter-hub/issues/107), [#109](https://github.com/RiDDiX/home-assistant-matter-hub/issues/109).
 
 ## Battery shows as a separate device instead of being part of the sensor
 
@@ -249,8 +296,8 @@ Keep the custom names and entity mappings too: they are keyed by `entity_id`, an
 
 ## What's the difference between Stable and Alpha?
 
-- **Stable** (v2.0.49): Production-ready, recommended for daily use
-- **Alpha**: Currently level with Stable (v2.0.49); the next pre-release lands here first and may contain bugs
+- **Stable** (v2.1.0): Production-ready, recommended for daily use
+- **Alpha**: Ahead of Stable (v2.1.0); fixes and features land here first and may contain bugs
 
 See the [Alpha Features Guide](./guides/alpha-features.md) for details on alpha features.
 
@@ -266,6 +313,8 @@ To migrate your configuration (bridges, entity mappings, custom names, and Matte
 4. **Restart** the add-on after restoring
 
 The built-in backup includes Matter identity data (keypairs, fabric credentials), so your controllers (Google Home, Apple Home, Alexa) will recognize the devices without re-commissioning. Without this step, all devices will appear as new and need to be set up again.
+
+A full backup also carries the lock PINs, the WebUI login, the entity identities and the plugin settings (VeSync login, camera config). The restore stops every running bridge before it writes them back, then asks for a restart.
 
 ### Why clearing old data matters
 
@@ -304,7 +353,7 @@ Since v2.0.24, thermostats support **auto-resume**, when off and you set a tempe
 
 If not working:
 
-- Update to v2.0.36+ (current stable: v2.0.49)
+- Update to v2.0.36+ (current stable: v2.1.0)
 - Only works for single-temp mode (not range/auto)
 - Thermostat must be in "Off" state
 
@@ -333,13 +382,17 @@ Refreshes every 15 seconds.
 
 ## What is "Auto Composed Devices"?
 
-**Auto Composed Devices** (`autoComposedDevices` feature flag, since v2.0.20) combines related entities from the same HA device into one Matter endpoint:
+**Auto Composed Devices** (`autoComposedDevices`, since v2.0.20) changes the shape of a temperature sensor that has
+humidity or pressure sensors on the same device:
 
-- Temperature + Humidity + Pressure + Battery = one device
-- Switches/Lights with power/energy monitoring show consumption in one device
-- Uses real Matter Composed Devices with sub-endpoints for proper controller display
+- Off: each reading has its own endpoint, so controllers show separate devices. Up to v2.1.0-alpha.1005 and Stable v2.0.60, one endpoint carried all readings and Apple Home showed no humidity on it.
+- On: a parent device with a sub-device per reading, battery on the parent. Apple Home shows humidity; pressure only
+  where the compatibility matrix lists it; SmartThings does not look into sub-devices.
+- On also forces battery, humidity and pressure auto-mapping on and unlocks Composed Sub-Entities and air purifier
+  grouping.
 
-Enable in Bridge Settings → Feature Flags.
+Switch power/energy merging does not depend on it (lights need a manual mapping). Grouped devices show up as new
+devices; existing devices change shape after a bridge restart. The stored key stays `autoComposedDevices`.
 
 ## I changed the device type in Entity Mapping but nothing happened
 

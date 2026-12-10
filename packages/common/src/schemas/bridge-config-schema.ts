@@ -152,7 +152,9 @@ const featureFlagSchema: JSONSchema7 = {
     coverDoNotInvertPercentage: {
       title: "Do not invert Percentages for Covers",
       description:
-        "Do not invert the percentage of covers to match Home Assistant (not Matter compliant)",
+        "Report Home Assistant cover percentages without inversion (not Matter compliant). " +
+        'The numbers come out the same as with "Use Home Assistant Percentage for Covers". ' +
+        "Kept for older setups.",
       type: "boolean",
       default: false,
     },
@@ -160,10 +162,10 @@ const featureFlagSchema: JSONSchema7 = {
     coverUseHomeAssistantPercentage: {
       title: "Use Home Assistant Percentage for Covers (Alexa-friendly)",
       description:
-        "Display cover percentages matching Home Assistant values in Matter controllers like Alexa. " +
-        "This makes the displayed percentage match what you see in Home Assistant, but the semantic meaning differs: " +
-        "in HA, higher percentage = more open; in Alexa, higher percentage is typically interpreted as more closed. " +
-        "Open/Close commands will still work correctly.",
+        "Controllers show and accept the same number as Home Assistant, so 80% in Home Assistant reads 80%. " +
+        "Matter counts 100% as closed, so a controller may still label the number as closed. " +
+        "Open and close commands keep working. " +
+        "A request for exactly 0% opens and exactly 100% closes, because controllers such as Alexa send open and close that way.",
       type: "boolean",
       default: false,
     },
@@ -171,8 +173,8 @@ const featureFlagSchema: JSONSchema7 = {
     coverSwapOpenClose: {
       title: "Swap Open/Close for Covers",
       description:
-        "Swap open/close commands and invert position reporting for covers. Enable this if Alexa voice commands " +
-        "are reversed (saying 'close' opens the blinds and vice versa).",
+        "Swap the open and close commands for every cover on this bridge and report positions without inversion, as Home Assistant numbers. " +
+        "To swap the commands of a single cover and leave its percentage alone, use the per-cover option in the entity mapping.",
       type: "boolean",
       default: false,
     },
@@ -195,6 +197,20 @@ const featureFlagSchema: JSONSchema7 = {
       default: false,
     },
 
+    appleAdaptiveTemperature: {
+      title: "Apple Adaptive Temperature (Server Mode)",
+      description:
+        "Enable Apple Home Adaptive Temperature (iOS 26+) for thermostats on this bridge. " +
+        "Runs the bridge in Server Mode, as a plain Thermostat (no FanControl, no OnOff), with Apple's 0x1349 preset extensions. " +
+        "The bridge identifies itself to controllers as an Aqara Thermostat Hub W200 (vendor id 0x115F, product id 0x4801) and Apple Home may show it under that name. " +
+        "Meant for a bridge paired with Apple Home only, other controllers may treat it differently. " +
+        "Unofficial, it can stop working with any iOS update. " +
+        "Turning it on or off takes effect after restarting the app; then remove the bridge from Apple Home and pair it again, its type and identity change. " +
+        "Best with one thermostat per bridge.",
+      type: "boolean",
+      default: false,
+    },
+
     autoBatteryMapping: {
       title: "Auto Battery Mapping",
       description:
@@ -207,8 +223,7 @@ const featureFlagSchema: JSONSchema7 = {
     autoHumidityMapping: {
       title: "Auto Humidity Mapping",
       description:
-        "Automatically combine humidity sensors with temperature sensors from the same Home Assistant device. " +
-        "When enabled, humidity sensors will be merged into temperature sensors to create combined TemperatureHumiditySensor devices.",
+        "Automatically include a humidity endpoint from the same Home Assistant device as a selected temperature sensor.",
       type: "boolean",
       default: true,
     },
@@ -216,8 +231,7 @@ const featureFlagSchema: JSONSchema7 = {
     autoPressureMapping: {
       title: "Auto Pressure Mapping",
       description:
-        "Automatically combine pressure sensors with temperature sensors from the same Home Assistant device. " +
-        "When enabled, pressure sensors will be merged into temperature sensors to create combined sensor devices.",
+        "Automatically include a pressure endpoint from the same Home Assistant device as a selected temperature sensor.",
       type: "boolean",
       default: true,
     },
@@ -225,8 +239,10 @@ const featureFlagSchema: JSONSchema7 = {
     autoComposedDevices: {
       title: "Auto Composed Devices",
       description:
-        "Master toggle: combine related entities from the same Home Assistant device into a single Matter endpoint. " +
-        "Turns on battery, humidity, pressure, power, and energy auto-mapping at once, a Shelly Plug shows up as one device with power monitoring instead of several siblings.",
+        "A temperature sensor with its humidity and pressure sensors becomes one device with a sub-device per reading, " +
+        "battery on the parent. With this flag off, the readings use separate endpoints. Also forces battery, " +
+        "humidity and pressure auto-mapping on and unlocks Composed Sub-Entities and air purifier grouping. " +
+        "Controllers see new devices; existing ones change shape after a bridge restart.",
       type: "boolean",
       default: false,
     },
@@ -251,6 +267,16 @@ const featureFlagSchema: JSONSchema7 = {
       default: false,
     },
 
+    productNameFromModel: {
+      title: "Product Name from Model",
+      description:
+        "Report the Home Assistant device model (e.g. Smart Lock Pro) as the Matter productName " +
+        "instead of the model_id (e.g. 178). Apple Home shows productName as the model. " +
+        "A per-entity customProductName and productNameFromNodeLabel still take precedence.",
+      type: "boolean",
+      default: false,
+    },
+
     preferEntityRegistryName: {
       title: "Prefer Entity Registry Name (HA 2026.4 workaround)",
       description:
@@ -259,6 +285,17 @@ const featureFlagSchema: JSONSchema7 = {
         "commands that relied on the short entity name. " +
         "Resolution order: customName → registry name → registry original_name → friendly_name → entity_id. " +
         "Matter has no alias concept, this only changes which single name is reported.",
+      type: "boolean",
+      default: false,
+    },
+
+    preferEntityAlias: {
+      title: "Prefer Entity Alias",
+      description:
+        "Use the Home Assistant entity alias (entity settings, Voice assistants, Aliases) as nodeLabel. " +
+        "With several aliases the first one is used. Home Assistant before 2026.4 does not keep alias order, " +
+        "so use a single alias there. A per-entity custom name still takes precedence, " +
+        "entities without an alias keep their normal name.",
       type: "boolean",
       default: false,
     },
@@ -315,6 +352,64 @@ const featureFlagSchema: JSONSchema7 = {
       default: 0,
     },
 
+    fanSliderDebounceMs: {
+      title: "Fan Slider Debounce (ms)",
+      description:
+        "Wait this long after the last inbound fan-speed write before sending it " +
+        "to Home Assistant. Controllers stream percentSetting while the user is " +
+        "still dragging - one Google Home drag was measured emitting nine writes " +
+        "in eight seconds - and on IR or UART bridged air conditioners every write " +
+        "is a device frame that makes the unit beep. 0 (the default) sends every " +
+        "write immediately, matching previous behaviour. Try 1000-2000 ms for " +
+        "bridged ACs. A per-entity override on a single fan or climate wins over " +
+        "this flag.",
+      type: "number",
+      minimum: 0,
+      maximum: 10000,
+      default: 0,
+    },
+
+    advertiseSpecVersion151: {
+      title: "Advertise Matter 1.5.1 (Alexa pairing diagnostic)",
+      description:
+        "Mask the Matter version identifiers as 1.5.1 instead of 1.6.1, in " +
+        "the BasicInformation attributes and the session parameters. The " +
+        "data model itself stays 1.6. Only for diagnosing Alexa pairing " +
+        "failures that stop right after the " +
+        "attestation step (#449): 2.0.49 was the last release to advertise " +
+        "1.5.1 and the last with a confirmed Echo pairing. Every controller " +
+        "on this bridge sees the masked version on its next reconnect, so " +
+        "use a dedicated test bridge, and restart the bridge plus re-pair " +
+        "the Echo after changing it. Default off.",
+      type: "boolean",
+      default: false,
+    },
+
+    supportTermsAndConditions: {
+      title: "Accept Terms and Conditions commands (Alexa pairing diagnostic)",
+      description:
+        "Advertise the Matter 1.4 TermsAndConditions feature and accept the " +
+        "SetTcAcknowledgements command instead of rejecting it as unsupported. " +
+        "No terms are enforced, the bridge accepts any acknowledgement. Alexa " +
+        "sends this command during pairing and some Echo firmwares may stall " +
+        "when it fails (#449). Restart the bridge and re-pair after changing " +
+        "it. Default off.",
+      type: "boolean",
+      default: false,
+    },
+
+    enableMatterTcp: {
+      title: "Matter over TCP (Alexa pairing diagnostic)",
+      description:
+        "Open a Matter TCP listener and advertise TCP support alongside UDP. " +
+        "Some controllers support Matter over TCP and may attempt it, the " +
+        "Echo Dot advertises it (#449). Camera bridges enable this " +
+        "automatically already. Restart the bridge and re-pair after " +
+        "enabling it. Disabling needs a matterhub restart. Default off.",
+      type: "boolean",
+      default: false,
+    },
+
     fastSessionRecovery: {
       title: "Fast Session Recovery (Google offline workaround)",
       description:
@@ -340,14 +435,37 @@ const featureFlagSchema: JSONSchema7 = {
     },
 
     wedgeWatchdog: {
-      title: "Wedge Watchdog (Apple 'Updating' workaround)",
+      title: "Wedge Watchdog (stuck controller workaround)",
       description:
         "Rotate the one session that looks wedged, subscriptions still alive " +
         "but no inbound request from the controller for about 45 minutes, " +
         "earlier than the blind session rotation. Targets Apple Home tiles " +
-        "stuck on 'Updating' where the controller keeps acking but stops " +
-        "consuming data. A false positive only triggers a transparent " +
-        "reconnect, the same as normal rotation. Default off.",
+        "stuck on 'Updating' and Alexa bridges whose devices all go " +
+        "unresponsive while the session keeps acking. A false positive only " +
+        "triggers a transparent reconnect, the same as normal rotation. " +
+        "Not meant for Google Home: Google hubs only subscribe and send no " +
+        "requests in between, so the rule would rotate a healthy session " +
+        "about every 50 minutes. Default off.",
+      type: "boolean",
+      default: false,
+    },
+
+    composedPrimaryOnParent: {
+      title: "Composed Devices: Primary Entity On The Parent Endpoint",
+      description:
+        "For devices you group yourself with Composed Sub-Entities, needs " +
+        "autoComposedDevices on as well. Puts the primary entity on the parent " +
+        "endpoint instead of on an extra sub-endpoint, so the device advertises " +
+        "its own type (light, switch, ...) the way an uncomposed device does. " +
+        "Automatically composed sensors, air purifiers and climate/fan devices " +
+        "are not affected. Apple " +
+        "Home otherwise has no type to read on the parent and labels the whole " +
+        "accessory after one of the grouped entities, for example an outlet " +
+        "icon for a composed light. Takes effect after the bridge restarts, " +
+        "and changes the endpoint layout, so composed devices have to be " +
+        "removed and added again in your controller. Try it on one bridge " +
+        "first: Apple Home has been seen to stop listing the grouped entities " +
+        "once the parent carries its own device type. Default off.",
       type: "boolean",
       default: false,
     },
@@ -366,8 +484,9 @@ export const bridgeConfigSchema: JSONSchema7 = {
     },
     port: {
       title: "Port",
-      type: "number",
+      type: "integer",
       minimum: 1,
+      maximum: 65535,
     },
     icon: {
       title: "Icon",
@@ -402,7 +521,8 @@ export const bridgeConfigSchema: JSONSchema7 = {
       description:
         "An ISO 3166-1 alpha-2 code to represent the country in which the Node is located. Only needed if the commissioning fails due to missing country code.",
       minLength: 2,
-      maxLength: 3,
+      maxLength: 2,
+      pattern: "^[A-Za-z]{2}$",
     },
     priority: {
       title: "Startup Priority",
@@ -429,8 +549,10 @@ export const bridgeConfigSchema: JSONSchema7 = {
         "Mixed into the unique ID of every bridged device on this bridge " +
         "(standard bridge mode). Controllers like Alexa cache device records " +
         "keyed on the unique ID, so setting or changing this can help mint " +
-        "fresh identities. Applies after a bridge restart, then re-discover " +
-        "in the controller. Leave empty for default behavior.",
+        "fresh identities. Applies after a restart of the whole app " +
+        "(add-on), a bridge restart is not enough; a new bridge uses it " +
+        "right away. Then re-discover in the controller. Leave empty for " +
+        "default behavior.",
       maxLength: 16,
     },
     sessionMaxAgeHours: {
@@ -438,9 +560,8 @@ export const bridgeConfigSchema: JSONSchema7 = {
       type: "number",
       description:
         "Rotate matter sessions older than this many hours so controllers " +
-        "re-establish and re-subscribe. Server Mode rotates every 4h by " +
-        "default; standard bridges only rotate when you set a value here. " +
-        "Set 0 to disable. Range 0 to 168. (#287)",
+        "re-establish and re-subscribe. Off unless you set a value here, " +
+        "on every bridge type. Set 0 to disable. Range 0 to 168. (#287)",
       minimum: 0,
       maximum: 168,
     },

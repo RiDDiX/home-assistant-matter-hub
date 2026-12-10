@@ -1,8 +1,7 @@
 import type { HomeAssistantEntityInformation } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
-import { LevelControlServer as Base } from "@matter/main/behaviors";
-import type { LevelControl } from "@matter/main/clusters/level-control";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
+import { DefaultTransitionLevelControlServer as Base } from "./default-transition-level-control-server.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
 
@@ -65,7 +64,14 @@ export class SpeakerLevelControlServerBase extends FeaturedBase {
     await super.initialize();
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update);
+    this.reactTo(homeAssistant.onChange, this.update, { lock: true });
+    this.reactTo(homeAssistant.events.actionFailed, this.dropOptimistic);
+  }
+
+  private dropOptimistic() {
+    optimisticLevelState.delete(
+      this.agent.get(HomeAssistantEntityBehavior).entityId,
+    );
   }
 
   private update(entity: HomeAssistantEntityInformation) {
@@ -118,22 +124,6 @@ export class SpeakerLevelControlServerBase extends FeaturedBase {
       maxLevel: maxLevel,
       ...(currentLevel != null ? { currentLevel: currentLevel } : {}),
     });
-  }
-
-  override async moveToLevel(request: LevelControl.MoveToLevelRequest) {
-    if (request.transitionTime == null) {
-      request.transitionTime = 0;
-    }
-    return super.moveToLevel(request);
-  }
-
-  override async moveToLevelWithOnOff(
-    request: LevelControl.MoveToLevelRequest,
-  ) {
-    if (request.transitionTime == null) {
-      request.transitionTime = 0;
-    }
-    return super.moveToLevelWithOnOff(request);
   }
 
   /**

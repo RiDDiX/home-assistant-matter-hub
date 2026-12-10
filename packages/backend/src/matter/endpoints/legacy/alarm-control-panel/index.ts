@@ -2,11 +2,12 @@ import type { HomeAssistantEntityInformation } from "@home-assistant-matter-hub/
 import type { EndpointType } from "@matter/main";
 import { ModeSelectDevice, OnOffPlugInUnitDevice } from "@matter/main/devices";
 import type { HomeAssistantAction } from "../../../../services/home-assistant/home-assistant-actions.js";
+import { trimToLength } from "../../../../utils/trim-to-length.js";
 import { BasicInformationServer } from "../../../behaviors/basic-information-server.js";
 import { HomeAssistantEntityBehavior } from "../../../behaviors/home-assistant-entity-behavior.js";
 import { IdentifyServer } from "../../../behaviors/identify-server.js";
 import { ModeSelectServer } from "../../../behaviors/mode-select-server.js";
-import { OnOffServer } from "../../../behaviors/on-off-server.js";
+import { PlugOnOffServer } from "../../../behaviors/on-off-server.js";
 
 // Matter has no dedicated alarm/security panel device type.
 // ModeSelect (0x27) is the best fit: each alarm arm mode becomes a selectable
@@ -93,8 +94,8 @@ function getCurrentAlarmOption(
 ): string | undefined {
   const attrs = entity.state.attributes as AlarmPanelAttributes;
   const modes = getAlarmModes(attrs);
-  // Transitional states (arming, pending, triggered) won't match any mode
-  // and ModeSelectServer defaults to index 0 ("Disarmed"), which is acceptable.
+  // Transitional states (arming, pending, triggered) match no mode, so
+  // ModeSelectServer keeps the last mode instead of showing "Disarmed".
   const mode = modes.find((m) => m.haState === entity.state.state);
   return mode?.label;
 }
@@ -120,7 +121,7 @@ const AlarmPanelEndpointType = ModeSelectDevice.with(
 // OnOffPlugInUnit fallback for controllers that don't support ModeSelect
 // (Apple Home, Google Home, SmartThings, Tuya).
 // On = arm (uses first available arm mode), Off = disarm.
-const AlarmOnOffServer = OnOffServer({
+const AlarmOnOffServer = PlugOnOffServer({
   isOn: (entityState, agent) => {
     return (
       agent.get(HomeAssistantEntityBehavior).isAvailable &&
@@ -176,13 +177,16 @@ export function AlarmControlPanelDevice(
     homeAssistantEntity,
     modeSelect: {
       description:
-        homeAssistantEntity.customName ??
-        (
-          homeAssistantEntity.entity.state.attributes as {
-            friendly_name?: string;
-          }
-        ).friendly_name ??
-        "Alarm Panel",
+        trimToLength(
+          homeAssistantEntity.customName ??
+            (
+              homeAssistantEntity.entity.state.attributes as {
+                friendly_name?: string;
+              }
+            ).friendly_name,
+          64,
+          "...",
+        ) ?? "Alarm Panel",
       supportedModes: modes.map((m, index) => ({
         label: m.label,
         mode: index,

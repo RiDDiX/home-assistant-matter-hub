@@ -71,6 +71,11 @@ beforeEach(() => {
     call(action: HomeAssistantAction) {
       calls.push(action);
     },
+    // Credential programming waits for Home Assistant now, so it goes through
+    // callAction instead of the debounced call.
+    async callAction(domain: string, name: string, data: object) {
+      calls.push({ action: `${domain}.${name}`, data } as HomeAssistantAction);
+    },
     // biome-ignore lint/suspicious/noExplicitAny: test stub
   } as any);
   env.set(LockCredentialStorage, new FakeStorage() as never);
@@ -199,6 +204,23 @@ describe("door lock usercode passthrough (#418)", () => {
   it("clears the physical slot on ClearUser", async () => {
     const recorded = await run(passthroughMapping, async (doorLock) => {
       await doorLock.setCredential(setCredentialRequest);
+      await doorLock.clearUser({ userIndex: 1 });
+    });
+    const action = recorded.find(
+      (c) => c.action === "zwave_js.clear_lock_usercode",
+    );
+    expect(action).toEqual({
+      action: "zwave_js.clear_lock_usercode",
+      data: { code_slot: 3 },
+    });
+  });
+
+  it("clears the physical slot on ClearUser of a disabled PIN", async () => {
+    const recorded = await run(passthroughMapping, async (doorLock) => {
+      await doorLock.setCredential(setCredentialRequest);
+      const storage = env.get(LockCredentialStorage) as unknown as FakeStorage;
+      const stored = storage.credentials.get("lock.front_door");
+      if (stored) stored.enabled = false;
       await doorLock.clearUser({ userIndex: 1 });
     });
     const action = recorded.find(

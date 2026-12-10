@@ -1,25 +1,20 @@
 import type {
   EntityMappingConfig,
   HomeAssistantEntityState,
+  MatterDeviceType,
   SensorDeviceAttributes,
-  VacuumDeviceAttributes,
 } from "@home-assistant-matter-hub/common";
 import {
   ClimateDeviceFeature,
   SensorDeviceClass,
 } from "@home-assistant-matter-hub/common";
-import {
-  DestroyedDependencyError,
-  Logger,
-  TransactionDestroyedError,
-} from "@matter/general";
+import { Logger } from "@matter/general";
 import type { EndpointType } from "@matter/main";
 import debounce from "debounce";
 import { isEqual } from "lodash-es";
 import type { BridgeRegistry } from "../../../services/bridges/bridge-registry.js";
 import type { HomeAssistantStates } from "../../../services/home-assistant/home-assistant-registry.js";
 import { throttleLatest } from "../../../utils/throttle-latest.js";
-import { HomeAssistantEntityBehavior } from "../../behaviors/home-assistant-entity-behavior.js";
 import {
   EntityEndpoint,
   getMappedEntityIds,
@@ -29,10 +24,27 @@ import { ComposedClimateFanEndpoint } from "../composed/composed-climate-fan-end
 import { ComposedSensorEndpoint } from "../composed/composed-sensor-endpoint.js";
 import { UserComposedEndpoint } from "../composed/user-composed-endpoint.js";
 import { asStandaloneEndpointType } from "../standalone-endpoint-type.js";
-import { createLegacyEndpointType } from "./create-legacy-endpoint-type.js";
-import { supportsCleaningModes } from "./vacuum/behaviors/vacuum-rvc-clean-mode-server.js";
+import { updateEntityState } from "../update-entity-state.js";
+import {
+  createLegacyEndpointType,
+  resolveCleaningModeOptions,
+} from "./create-legacy-endpoint-type.js";
+import {
+  type VacuumEffectiveConfig,
+  withResolvedRooms,
+} from "./vacuum/behaviors/vacuum-service-area-server.js";
+import { resolveVacuumCompanionMapping } from "./vacuum/utils/resolve-vacuum-companion-mapping.js";
+import { resolveVacuumFaultMapping } from "./vacuum/utils/resolve-vacuum-fault-mapping.js";
+
+import { resolveVacuumJobMapping } from "./vacuum/utils/resolve-vacuum-job-mapping.js";
 
 const logger = Logger.get("LegacyEndpoint");
+
+const applianceTypes = new Set<MatterDeviceType>([
+  "dishwasher",
+  "laundry_washer",
+  "laundry_dryer",
+]);
 
 /**
  * @deprecated
@@ -66,24 +78,6 @@ export class LegacyEndpoint extends EntityEndpoint {
       return;
     }
     if (
-      registry.isAutoHumidityMappingEnabled() &&
-      registry.isHumidityEntityUsed(entityId)
-    ) {
-      logger.debug(
-        `Skipping ${entityId} - already auto-assigned as humidity to a temperature sensor`,
-      );
-      return;
-    }
-    if (
-      registry.isAutoPressureMappingEnabled() &&
-      registry.isPressureEntityUsed(entityId)
-    ) {
-      logger.debug(
-        `Skipping ${entityId} - already auto-assigned as pressure to a temperature sensor`,
-      );
-      return;
-    }
-    if (
       registry.isAutoComposedDevicesEnabled() &&
       registry.isComposedSubEntityUsed(entityId)
     ) {
@@ -93,63 +87,22 @@ export class LegacyEndpoint extends EntityEndpoint {
       return;
     }
 
-    // Auto-assign related entities if not manually set and device has them
-    // Order matters: Humidity first, then Pressure, then Battery - so battery only goes to the
-    // combined sensor, not to both Temperature AND Humidity/Pressure separately
+    const isTemperature =
+      entityId.startsWith("sensor.") &&
+      (state.attributes as SensorDeviceAttributes).device_class ===
+        SensorDeviceClass.temperature;
+    // The registry mounts humidity and pressure as separate endpoints.
+    // Neither source is subscribed through a standalone temperature endpoint.
     let effectiveMapping = mapping;
+    if (isTemperature && (mapping?.humidityEntity || mapping?.pressureEntity)) {
+      effectiveMapping = {
+        ...mapping,
+        humidityEntity: undefined,
+        pressureEntity: undefined,
+      };
+    }
     if (entity.device_id) {
-      // 1. Auto-assign humidity entity to temperature sensors FIRST
-      // Only applies when autoHumidityMapping feature flag is enabled (default: false)
-      if (registry.isAutoHumidityMappingEnabled()) {
-        const attrs = state.attributes as SensorDeviceAttributes;
-        if (
-          !mapping?.humidityEntity &&
-          entityId.startsWith("sensor.") &&
-          attrs.device_class === SensorDeviceClass.temperature
-        ) {
-          const humidityEntityId = registry.findHumidityEntityForDevice(
-            entity.device_id,
-          );
-          if (humidityEntityId && humidityEntityId !== entityId) {
-            effectiveMapping = {
-              ...effectiveMapping,
-              entityId: effectiveMapping?.entityId ?? entityId,
-              humidityEntity: humidityEntityId,
-            };
-            registry.markHumidityEntityUsed(humidityEntityId);
-            logger.debug(
-              `Auto-assigned humidity ${humidityEntityId} to ${entityId}`,
-            );
-          }
-        }
-      }
-
-      // 2. Auto-assign pressure entity to temperature sensors
-      if (registry.isAutoPressureMappingEnabled()) {
-        const attrs = state.attributes as SensorDeviceAttributes;
-        if (
-          !mapping?.pressureEntity &&
-          entityId.startsWith("sensor.") &&
-          attrs.device_class === SensorDeviceClass.temperature
-        ) {
-          const pressureEntityId = registry.findPressureEntityForDevice(
-            entity.device_id,
-          );
-          if (pressureEntityId && pressureEntityId !== entityId) {
-            effectiveMapping = {
-              ...effectiveMapping,
-              entityId: effectiveMapping?.entityId ?? entityId,
-              pressureEntity: pressureEntityId,
-            };
-            registry.markPressureEntityUsed(pressureEntityId);
-            logger.debug(
-              `Auto-assigned pressure ${pressureEntityId} to ${entityId}`,
-            );
-          }
-        }
-      }
-
-      // 3. Auto-assign battery entity AFTER humidity and pressure
+      // Auto-assign battery when it was not mapped explicitly.
       // For most entities: only when autoBatteryMapping feature flag is enabled
       // For vacuum entities: always auto-map because many HA integrations freeze
       // battery_level on the vacuum entity when docked, while the standalone
@@ -158,6 +111,7 @@ export class LegacyEndpoint extends EntityEndpoint {
       const isVacuum = entityId.startsWith("vacuum.");
       if (
         (registry.isAutoBatteryMappingEnabled() || isVacuum) &&
+        !registry.isTemperatureCompanionSharingBattery(entityId) &&
         !mapping?.batteryEntity &&
         !mapping?.disableBatteryMapping
       ) {
@@ -174,6 +128,24 @@ export class LegacyEndpoint extends EntityEndpoint {
           registry.markBatteryEntityUsed(batteryEntityId);
           logger.debug(
             `Auto-assigned battery ${batteryEntityId} to ${entityId}`,
+          );
+        }
+      }
+
+      // A docked vacuum otherwise reports charging whenever it is below full,
+      // so take the device's own charging signal when it has one (#450).
+      if (isVacuum && !mapping?.chargingStateEntity) {
+        const chargingEntityId = registry.findChargingEntityForDevice(
+          entity.device_id,
+        );
+        if (chargingEntityId && chargingEntityId !== entityId) {
+          effectiveMapping = {
+            ...effectiveMapping,
+            entityId: effectiveMapping?.entityId ?? entityId,
+            chargingStateEntity: chargingEntityId,
+          };
+          logger.debug(
+            `Auto-assigned charging state ${chargingEntityId} to ${entityId}`,
           );
         }
       }
@@ -206,6 +178,27 @@ export class LegacyEndpoint extends EntityEndpoint {
         }
       }
 
+      // An appliance's power switch only reports on and off (#486).
+      if (
+        mapping?.matterDeviceType &&
+        applianceTypes.has(mapping.matterDeviceType) &&
+        !mapping.operationalStateEntity
+      ) {
+        const stateEntityId = registry.findOperationalStateEntityForDevice(
+          entity.device_id,
+        );
+        if (stateEntityId && stateEntityId !== entityId) {
+          effectiveMapping = {
+            ...effectiveMapping,
+            entityId: effectiveMapping?.entityId ?? entityId,
+            operationalStateEntity: stateEntityId,
+          };
+          logger.debug(
+            `Auto-assigned operational state ${stateEntityId} to ${entityId}`,
+          );
+        }
+      }
+
       // 4. Auto-assign power entity to switch/plug entities.
       // Not lights: an outlet's indicator light would grab the outlet's power
       // sensor, and electrical clusters on a light endpoint break Aqara (#374).
@@ -214,6 +207,7 @@ export class LegacyEndpoint extends EntityEndpoint {
         if (domain === "switch") {
           const powerEntityId = registry.findPowerEntityForDevice(
             entity.device_id,
+            entityId,
           );
           if (powerEntityId && powerEntityId !== entityId) {
             effectiveMapping = {
@@ -221,7 +215,6 @@ export class LegacyEndpoint extends EntityEndpoint {
               entityId: effectiveMapping?.entityId ?? entityId,
               powerEntity: powerEntityId,
             };
-            registry.markPowerEntityUsed(powerEntityId);
             logger.debug(`Auto-assigned power ${powerEntityId} to ${entityId}`);
           }
         }
@@ -234,6 +227,7 @@ export class LegacyEndpoint extends EntityEndpoint {
         if (domain === "switch") {
           const energyEntityId = registry.findEnergyEntityForDevice(
             entity.device_id,
+            entityId,
           );
           if (energyEntityId && energyEntityId !== entityId) {
             effectiveMapping = {
@@ -241,7 +235,6 @@ export class LegacyEndpoint extends EntityEndpoint {
               entityId: effectiveMapping?.entityId ?? entityId,
               energyEntity: energyEntityId,
             };
-            registry.markEnergyEntityUsed(energyEntityId);
             logger.debug(
               `Auto-assigned energy ${energyEntityId} to ${entityId}`,
             );
@@ -251,128 +244,16 @@ export class LegacyEndpoint extends EntityEndpoint {
 
       // 6. Auto-detect vacuum select entities (cleaning mode, suction, mop intensity)
       if (entityId.startsWith("vacuum.")) {
-        const vacuumEntities = registry.findVacuumSelectEntities(
-          entity.device_id,
-        );
-        if (
-          !effectiveMapping?.cleaningModeEntity &&
-          vacuumEntities.cleaningModeEntity
-        ) {
-          effectiveMapping = {
-            ...effectiveMapping,
-            entityId: effectiveMapping?.entityId ?? entityId,
-            cleaningModeEntity: vacuumEntities.cleaningModeEntity,
-          };
-          logger.info(
-            `Auto-assigned cleaningMode ${vacuumEntities.cleaningModeEntity} to ${entityId}`,
-          );
-        }
-        if (
-          !effectiveMapping?.suctionLevelEntity &&
-          vacuumEntities.suctionLevelEntity
-        ) {
-          effectiveMapping = {
-            ...effectiveMapping,
-            entityId: effectiveMapping?.entityId ?? entityId,
-            suctionLevelEntity: vacuumEntities.suctionLevelEntity,
-          };
-          logger.info(
-            `Auto-assigned suctionLevel ${vacuumEntities.suctionLevelEntity} to ${entityId}`,
-          );
-        }
-        if (
-          !effectiveMapping?.mopIntensityEntity &&
-          vacuumEntities.mopIntensityEntity
-        ) {
-          effectiveMapping = {
-            ...effectiveMapping,
-            entityId: effectiveMapping?.entityId ?? entityId,
-            mopIntensityEntity: vacuumEntities.mopIntensityEntity,
-          };
-          logger.info(
-            `Auto-assigned mopIntensity ${vacuumEntities.mopIntensityEntity} to ${entityId}`,
-          );
-        }
-        if (
-          !effectiveMapping?.currentRoomEntity &&
-          vacuumEntities.currentRoomEntity
-        ) {
-          effectiveMapping = {
-            ...effectiveMapping,
-            entityId: effectiveMapping?.entityId ?? entityId,
-            currentRoomEntity: vacuumEntities.currentRoomEntity,
-          };
-          logger.info(
-            `Auto-assigned currentRoom ${vacuumEntities.currentRoomEntity} to ${entityId}`,
-          );
-        }
-
-        // HA 2026.3 CLEAN_AREA: resolve HA area mapping before vendor-specific room detection
-        const supportedFeatures =
-          (state.attributes as VacuumDeviceAttributes).supported_features ?? 0;
-        const cleanAreaRooms = await registry.resolveCleanAreaRooms(
-          entityId,
-          supportedFeatures,
-        );
-        if (cleanAreaRooms.length > 0) {
-          effectiveMapping = {
-            ...effectiveMapping,
-            entityId: effectiveMapping?.entityId ?? entityId,
-            cleanAreaRooms,
-          };
-          logger.info(
-            `Using ${cleanAreaRooms.length} HA areas via CLEAN_AREA for ${entityId}`,
-          );
-        }
-
-        // Auto-detect rooms when no rooms in attributes and no CLEAN_AREA mapping
-        const vacAttrs = state.attributes as VacuumDeviceAttributes;
-        if (
-          cleanAreaRooms.length === 0 &&
-          !vacAttrs.rooms &&
-          !vacAttrs.segments &&
-          !vacAttrs.room_mapping
-        ) {
-          // Try Valetudo map segments sensor first
-          const valetudoRooms = registry.findValetudoMapSegments(
+        ({ mapping: effectiveMapping, state } =
+          await resolveVacuumCompanionMapping(
+            registry,
+            entityId,
             entity.device_id,
-          );
-          if (valetudoRooms.length > 0) {
-            const roomsObj: Record<string, string> = {};
-            for (const r of valetudoRooms) {
-              roomsObj[String(r.id)] = r.name;
-            }
-            state = {
-              ...state,
-              attributes: {
-                ...state.attributes,
-                rooms: roomsObj,
-              } as typeof state.attributes,
-            };
-            logger.debug(
-              `Auto-detected ${valetudoRooms.length} Valetudo segments for ${entityId}`,
-            );
-          } else {
-            // Try Roborock integration service call
-            const roborockRooms = await registry.resolveRoborockRooms(entityId);
-            if (roborockRooms.length > 0) {
-              const roomsObj: Record<string, string> = {};
-              for (const r of roborockRooms) {
-                roomsObj[String(r.id)] = r.name;
-              }
-              state = {
-                ...state,
-                attributes: {
-                  ...state.attributes,
-                  rooms: roomsObj,
-                } as typeof state.attributes,
-              };
-              logger.debug(
-                `Auto-detected ${roborockRooms.length} Roborock rooms for ${entityId}`,
-              );
-            }
-          }
-        }
+            state,
+            effectiveMapping,
+            logger,
+            (message) => logger.debug(message),
+          ));
       }
     }
 
@@ -418,23 +299,16 @@ export class LegacyEndpoint extends EntityEndpoint {
       );
     }
 
-    // When autoComposedDevices is enabled and this is a temperature sensor
-    // with auto-mapped humidity/pressure, build a real Matter Composed Device
-    // instead of a flat endpoint with extra clusters, Apple Home, Google
-    // Home, and Alexa then render each sub-endpoint with its own device type.
     if (!standalone && registry.isAutoComposedDevicesEnabled()) {
-      const attrs = state.attributes as SensorDeviceAttributes;
-      if (
-        entityId.startsWith("sensor.") &&
-        attrs.device_class === SensorDeviceClass.temperature &&
-        (effectiveMapping?.humidityEntity || effectiveMapping?.pressureEntity)
-      ) {
+      const temperatureCompanions = isTemperature
+        ? registry.composedTemperatureCompanions(entityId)
+        : undefined;
+      if (temperatureCompanions) {
         const composedAreaName = registry.getAreaName(entityId);
         const composed = await ComposedSensorEndpoint.create({
           registry,
           primaryEntityId: entityId,
-          humidityEntityId: effectiveMapping?.humidityEntity,
-          pressureEntityId: effectiveMapping?.pressureEntity,
+          ...temperatureCompanions,
           batteryEntityId: effectiveMapping?.disableBatteryMapping
             ? undefined
             : effectiveMapping?.batteryEntity,
@@ -526,6 +400,14 @@ export class LegacyEndpoint extends EntityEndpoint {
       }
     }
 
+    if (entityId.startsWith("vacuum.")) {
+      effectiveMapping = resolveVacuumFaultMapping(
+        registry,
+        entityId,
+        effectiveMapping,
+      );
+    }
+
     const payload = {
       entity_id: entityId,
       state,
@@ -533,33 +415,19 @@ export class LegacyEndpoint extends EntityEndpoint {
       deviceRegistry,
     };
 
-    // Resolve cleaning mode options for vacuum entities
-    let cleaningModeOptions: string[] | undefined;
     if (entityId.startsWith("vacuum.")) {
-      if (effectiveMapping?.cleaningModeEntity) {
-        const cmState = registry.initialState(
-          effectiveMapping.cleaningModeEntity,
-        );
-        cleaningModeOptions = (
-          cmState?.attributes as { options?: string[] } | undefined
-        )?.options;
-      }
-      // Fallback: if no options from entity (unavailable / not loaded),
-      // use hardcoded defaults so mop modes are still generated.
-      // The runtime getCurrentMode/setCleanMode reads the entity live.
-      if (
-        !cleaningModeOptions &&
-        (effectiveMapping?.cleaningModeEntity ||
-          supportsCleaningModes(state.attributes as VacuumDeviceAttributes))
-      ) {
-        cleaningModeOptions = [
-          "vacuum",
-          "mop",
-          "vacuum_and_mop",
-          "vacuum_then_mop",
-        ];
-      }
+      effectiveMapping = resolveVacuumJobMapping(
+        registry,
+        entityId,
+        effectiveMapping,
+      );
     }
+
+    const cleaningModeOptions = resolveCleaningModeOptions(
+      registry,
+      payload,
+      effectiveMapping,
+    );
 
     const areaName = registry.getAreaName(entityId);
     let type = createLegacyEndpointType(
@@ -568,6 +436,8 @@ export class LegacyEndpoint extends EntityEndpoint {
       areaName,
       {
         vacuumOnOff: registry.isVacuumOnOffEnabled(),
+        appleAdaptiveTemperature:
+          standalone === true && registry.isAppleAdaptiveTemperatureEnabled(),
         cleaningModeOptions,
         pluginDomainMappings,
       },
@@ -582,6 +452,12 @@ export class LegacyEndpoint extends EntityEndpoint {
     }
     const customName = effectiveMapping?.customName;
     const mappedIds = getMappedEntityIds(effectiveMapping);
+    // Snapshot what the vacuum clusters were built from, so the room switches
+    // (#355) enumerate and dispatch against the same mapping/state. A fresh
+    // object per create doubles as the recreation marker for the switches.
+    const vacuumEffective = entityId.startsWith("vacuum.")
+      ? { mapping: effectiveMapping, state }
+      : undefined;
     return new LegacyEndpoint(
       type,
       entityId,
@@ -589,6 +465,7 @@ export class LegacyEndpoint extends EntityEndpoint {
       mappedIds,
       effectiveMapping?.updateThrottleMs,
       endpointId,
+      vacuumEffective,
     );
   }
 
@@ -599,6 +476,7 @@ export class LegacyEndpoint extends EntityEndpoint {
     mappedEntityIds?: string[],
     throttleMs?: number,
     endpointId?: string,
+    readonly vacuumEffective?: VacuumEffectiveConfig,
   ) {
     super(type, entityId, customName, mappedEntityIds, endpointId);
     // Batch rapid HA updates into a single Matter transaction. Home Assistant
@@ -613,15 +491,22 @@ export class LegacyEndpoint extends EntityEndpoint {
   }
 
   private lastState?: HomeAssistantEntityState;
+  private retriedState?: HomeAssistantEntityState;
   private pendingMappedChange = false;
   private readonly flushUpdate: {
     (state: HomeAssistantEntityState): void;
     clear(): void;
   };
-  private eventUpdateChain: Promise<void> = Promise.resolve();
 
+  // delete() ends in close(), and a rebuild or bridge stop only closes, so
+  // the queued flush must not outlive either (#461)
+  override async close() {
+    this.flushUpdate.clear();
+    await super.close();
+  }
+
+  // delete() erases storage before it reaches close(), so clear first here too.
   override async delete() {
-    // Clear any pending debounce timers to prevent callbacks firing after deletion
     this.flushUpdate.clear();
     await super.delete();
   }
@@ -650,7 +535,7 @@ export class LegacyEndpoint extends EntityEndpoint {
     if (mappedChanged) {
       this.pendingMappedChange = true;
       logger.debug(
-        `Mapped entity change detected for ${this.entityId}, forcing update`,
+        `Mapped entity change detected for ${this.entityId} (${this.changedMappedIds.join(", ")}), forcing update`,
       );
     }
     logger.debug(
@@ -661,65 +546,47 @@ export class LegacyEndpoint extends EntityEndpoint {
     // Event entities (buttons, doorbells) fire rapid sequential updates
     // (e.g. press_long then press_long_release 4ms later). The 50ms debounce
     // coalesces them, losing intermediate event_types. Process each update
-    // immediately and sequentially instead.
+    // immediately instead, updateEntityState keeps them in order.
     if (this.entityId.startsWith("event.")) {
-      this.eventUpdateChain = this.eventUpdateChain.then(() =>
-        this.flushPendingUpdate(state),
-      );
+      void this.flushPendingUpdate(state);
       return;
     }
     this.flushUpdate(state);
   }
 
   private async flushPendingUpdate(state: HomeAssistantEntityState) {
-    // Wait for endpoint to finish initializing before attempting state updates.
-    // During startup, factory reset, or device re-pairing, HA may send state
-    // updates while endpoints are still being constructed. Attempting setStateOf
-    // during initialization causes UninitializedDependencyError crashes.
-    try {
-      await this.construction.ready;
-    } catch {
-      // If construction fails, endpoint is unusable, skip the update
-      return;
+    // When only a mapped entity changed (e.g. battery sensor), the primary
+    // entity state is structurally identical. matter.js uses isDeepEqual on
+    // setStateOf, so the entity$Changed event would never fire. Bump
+    // last_updated to force a structural difference.
+    let effectiveState = withResolvedRooms(state, this.vacuumEffective);
+    const mappedChange = this.pendingMappedChange;
+    if (mappedChange) {
+      this.pendingMappedChange = false;
+      effectiveState = {
+        ...effectiveState,
+        last_updated: new Date().toISOString(),
+      };
     }
-
+    // debounce and the event path drop this promise, a rejection would
+    // otherwise surface as an unhandled rejection without the entity id
     try {
-      const current = this.stateOf(HomeAssistantEntityBehavior).entity;
-      // When only a mapped entity changed (e.g. battery sensor), the primary
-      // entity state is structurally identical. matter.js uses isDeepEqual on
-      // setStateOf, so the entity$Changed event would never fire. Bump
-      // last_updated to force a structural difference.
-      let effectiveState = state;
-      if (this.pendingMappedChange) {
-        this.pendingMappedChange = false;
-        effectiveState = { ...state, last_updated: new Date().toISOString() };
-      }
-      await this.setStateOf(HomeAssistantEntityBehavior, {
-        entity: { ...current, state: effectiveState },
-      });
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      // Suppress errors that are expected during normal shutdown:
-      // - TransactionDestroyedError: Transaction context destroyed after shutdown
-      // - DestroyedDependencyError: Endpoint was destroyed/deleted
-      // All other errors (crashes, invalid states, etc.) should propagate
+      await updateEntityState(this, effectiveState);
+      this.retriedState = undefined;
+    } catch (e) {
+      logger.warn(`State update failed for ${this.entityId}:`, e);
+      // the mapped value was not written either, keep its bump for the next flush
+      if (mappedChange) this.pendingMappedChange = true;
+      // let the next replay of this state write once more, events would fire twice
       if (
-        error instanceof TransactionDestroyedError ||
-        error instanceof DestroyedDependencyError
+        this.entityId.startsWith("event.") ||
+        this.retriedState === state ||
+        this.lastState !== state
       ) {
         return;
       }
-      // Suppress transient Matter.js errors that can happen while an endpoint is
-      // still being constructed/attached to a node (or during bridge refresh).
-      if (
-        errorMessage.includes(
-          "Endpoint storage inaccessible because endpoint is not a node and is not owned by another endpoint",
-        )
-      ) {
-        return;
-      }
-      throw error;
+      this.retriedState = state;
+      this.lastState = undefined;
     }
   }
 }

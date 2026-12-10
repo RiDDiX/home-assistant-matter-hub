@@ -5,7 +5,9 @@ import { VendorId } from "@matter/main";
 import { BridgedDeviceBasicInformationServer as Base } from "@matter/main/behaviors";
 import { BridgeDataProvider } from "../../services/bridges/bridge-data-provider.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
+import { resolveNodeLabel } from "../../utils/node-label.js";
 import { sanitizeMatterString } from "../../utils/sanitize-matter-string.js";
+import { serialNumberWithSuffix } from "../../utils/serial-number.js";
 import { trimToLength } from "../../utils/trim-to-length.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 
@@ -21,7 +23,10 @@ export class BasicInformationServer extends Base {
     await super.initialize();
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update, { offline: true });
+    this.reactTo(homeAssistant.onChange, this.update, {
+      offline: true,
+      lock: true,
+    });
   }
 
   private update(entity: HomeAssistantEntityInformation) {
@@ -35,34 +40,26 @@ export class BasicInformationServer extends Base {
     // Frozen identity anchor: read from state (stable across transactions), never
     // an instance field. Falls back to the live entity_id when unset (#404).
     const anchor = homeAssistant.state.identityAnchor ?? entity.entity_id;
-    const registryName = featureFlags?.preferEntityRegistryName
-      ? (entity.registry?.name ?? entity.registry?.original_name)
-      : undefined;
-    const nodeLabel =
-      ellipse(32, homeAssistant.state.customName) ??
-      ellipse(32, registryName) ??
-      ellipse(32, entity.state?.attributes?.friendly_name) ??
-      ellipse(32, entity.entity_id);
+    const nodeLabel = resolveNodeLabel(
+      homeAssistant.state.customName,
+      entity.registry,
+      entity.state?.attributes?.friendly_name,
+      entity.entity_id,
+      featureFlags,
+    );
     const productNameFromNodeLabel =
       featureFlags?.productNameFromNodeLabel === true
-        ? (ellipse(32, sanitizeMatterString(nodeLabel ?? "")) ?? undefined)
+        ? (ellipse(32, sanitizeMatterString(nodeLabel)) ?? undefined)
         : undefined;
-    const serialNumberSuffix =
-      this.env.get(BridgeDataProvider).serialNumberSuffix;
-    // Reserve room for the suffix so it survives the 32-char cap; otherwise
-    // appending and then trimming chops the suffix off (#330).
-    const maxRawLen = 32 - (serialNumberSuffix?.length ?? 0);
-    const registrySerial = featureFlags?.useHaRegistrySerial
-      ? ellipse(maxRawLen, device?.serial_number)
-      : undefined;
-    const rawSerial =
-      ellipse(maxRawLen, mapping?.customSerialNumber) ??
-      registrySerial ??
-      hash(maxRawLen, anchor);
-    const serialNumber =
-      rawSerial && serialNumberSuffix
-        ? `${rawSerial}${serialNumberSuffix}`
-        : rawSerial;
+    const serialNumber = serialNumberWithSuffix(
+      this.env.get(BridgeDataProvider).serialNumberSuffix,
+      (maxRawLen) =>
+        ellipse(maxRawLen, mapping?.customSerialNumber) ??
+        (featureFlags?.useHaRegistrySerial
+          ? ellipse(maxRawLen, device?.serial_number)
+          : undefined) ??
+        hash(maxRawLen, anchor),
+    );
     const customVendorId = mapping?.customVendorId;
     const vendorId = isValidVendorId(customVendorId)
       ? customVendorId
@@ -76,6 +73,9 @@ export class BasicInformationServer extends Base {
       productName:
         ellipse(32, mapping?.customProductName) ??
         productNameFromNodeLabel ??
+        (featureFlags?.productNameFromModel
+          ? ellipse(32, device?.model)
+          : undefined) ??
         ellipse(32, device?.model_id) ??
         ellipse(32, device?.model) ??
         hash(32, basicInformation.productName),

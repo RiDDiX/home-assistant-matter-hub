@@ -2,11 +2,13 @@ import {
   type BridgeFeatureFlags,
   type BridgeIconType,
   type BridgeTemplate,
+  bridgeConfigSchema,
   type ControllerProfile,
   type CreateBridgeRequest,
   controllerProfiles,
   type HomeAssistantMatcher,
   HomeAssistantMatcherType,
+  isServerModeBridge,
 } from "@home-assistant-matter-hub/common";
 import AddIcon from "@mui/icons-material/Add";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
@@ -35,16 +37,20 @@ import Step from "@mui/material/Step";
 import StepLabel from "@mui/material/StepLabel";
 import Stepper from "@mui/material/Stepper";
 import Switch from "@mui/material/Switch";
+import type { Theme } from "@mui/material/styles";
 import TextField from "@mui/material/TextField";
 import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
+import useMediaQuery from "@mui/material/useMediaQuery";
+import type { JSONSchema7 } from "json-schema";
 import { useCallback, useEffect, useState } from "react";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import { createBridge as apiCreateBridge } from "../../api/bridges.js";
 import { fetchLabels, type HomeAssistantLabel } from "../../api/labels.js";
 import { BridgeTemplateSelector } from "./BridgeTemplateSelector.js";
+import { ControllerIcon } from "./ControllerIcon.tsx";
 import { LabelFilterField } from "./LabelFilterField.js";
 import { PreflightPanel } from "./PreflightPanel.js";
 import {
@@ -63,19 +69,11 @@ interface WizardBridge {
   port: number;
   serverMode: boolean;
   icon?: BridgeIconType;
-  featureFlags?: BridgeFeatureFlags;
   filter: {
     include: HomeAssistantMatcher[];
     exclude: HomeAssistantMatcher[];
   };
 }
-
-const controllerIcons: Record<string, string> = {
-  apple_home: "🍏",
-  google_home: "🏠",
-  alexa: "🔵",
-  multi_controller: "🔀",
-};
 
 const stepKeys = [
   "bridgeWizard.stepTemplate",
@@ -88,42 +86,56 @@ const stepKeys = [
 
 interface FlagOption {
   key: keyof BridgeFeatureFlags;
-  label: string;
-  description: string;
+  labelKey: string;
+  descriptionKey: string;
 }
 
 const wizardFlags: FlagOption[] = [
   {
     key: "autoComposedDevices",
-    label: "Auto Compose Devices",
-    description:
-      "Combine related entities (battery, humidity, pressure, power, energy) from the same HA device into a single Matter endpoint.",
+    labelKey: "bridgeWizard.autoCompose",
+    descriptionKey: "bridgeWizard.autoComposeDescription",
   },
   {
     key: "autoForceSync",
-    label: "Auto Force Sync",
-    description:
-      "Periodically push all device states to controllers. Recommended for Google Home and Alexa to prevent devices from going offline.",
+    labelKey: "bridgeWizard.autoForceSyncFlag",
+    descriptionKey: "bridgeWizard.autoForceSyncDescription",
   },
   {
     key: "coverSwapOpenClose",
-    label: "Invert Cover Direction",
-    description:
-      "Swap open/close direction for covers. Use this if your covers show the wrong position in Matter controllers.",
+    labelKey: "bridgeWizard.invertCover",
+    descriptionKey: "bridgeWizard.invertCoverDescription",
   },
   {
     key: "includeHiddenEntities",
-    label: "Include Hidden Entities",
-    description:
-      "Also expose entities that are marked as hidden in Home Assistant.",
+    labelKey: "bridgeWizard.includeHidden",
+    descriptionKey: "bridgeWizard.includeHiddenDescription",
   },
 ];
 
+const flagSchemas = (bridgeConfigSchema.properties?.featureFlags as JSONSchema7)
+  ?.properties;
+
+// Wizard flags have translated labels, the others fall back to the schema title.
+function useFlagLabel() {
+  const { t } = useTranslation();
+  return (key: string) => {
+    const option = wizardFlags.find((f) => f.key === key);
+    if (option) {
+      return t(option.labelKey);
+    }
+    return (flagSchemas?.[key] as JSONSchema7 | undefined)?.title ?? key;
+  };
+}
+
 export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
   const { t } = useTranslation();
+  const flagLabel = useFlagLabel();
+  const fullScreen = useMediaQuery((theme: Theme) =>
+    theme.breakpoints.down("sm"),
+  );
   const [activeStep, setActiveStep] = useState(0);
   const [loading, setLoading] = useState(false);
-  const [nextPort, setNextPort] = useState(5540);
   const [bridges, setBridges] = useState<WizardBridge[]>([]);
   const [selectedTemplate, setSelectedTemplate] = useState<
     BridgeTemplate | undefined
@@ -141,6 +153,23 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
   const [selectedController, setSelectedController] = useState<
     ControllerProfile | undefined
   >();
+  const [userFlags, setUserFlags] = useState<BridgeFeatureFlags>({});
+  // derived so a deselected or switched profile leaves none of its flags behind
+  const featureFlags: BridgeFeatureFlags = {
+    ...selectedTemplate?.featureFlags,
+    ...selectedController?.featureFlags,
+    ...userFlags,
+  };
+  // the stored serverMode stays the user's choice, adaptive adds it on top
+  const serverModeActive = isServerModeBridge({
+    ...featureFlags,
+    serverMode: currentBridge.serverMode,
+  });
+  // same bounds as the bridge config schema, an emptied field is NaN
+  const portValid =
+    Number.isInteger(currentBridge.port) &&
+    currentBridge.port >= 1 &&
+    currentBridge.port <= 65535;
   const [filterType, setFilterType] = useState<WizardFilterType>("pattern");
   const [labelValues, setLabelValues] = useState<string[]>([]);
   const [labels, setLabels] = useState<HomeAssistantLabel[]>([]);
@@ -179,7 +208,6 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
       const res = await fetch("api/matter/next-port");
       if (res.ok) {
         const data = (await res.json()) as { port: number };
-        setNextPort(data.port);
         setCurrentBridge((prev) => ({ ...prev, port: data.port }));
       }
     } catch {
@@ -193,41 +221,42 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
       setActiveStep(0);
       setBridges([]);
       setSelectedTemplate(undefined);
-      setCurrentBridge({
+      setCurrentBridge((prev) => ({
         name: "",
-        port: nextPort,
+        port: Number.isNaN(prev.port) ? 5540 : prev.port,
         serverMode: false,
         filter: { include: [], exclude: [] },
-      });
+      }));
       setUseWildcard(true);
       setEntityPattern("*");
       setExcludePattern("");
       setError(null);
       setSelectedController(undefined);
+      setUserFlags({});
       setFilterType("pattern");
       setLabelValues([]);
       setLabels([]);
       setLabelsLoaded(false);
       setLabelsLoading(false);
     }
-  }, [open, fetchNextPort, nextPort]);
+  }, [open, fetchNextPort]);
 
   const applyTemplate = useCallback((template: BridgeTemplate | null) => {
     setSelectedTemplate(template ?? undefined);
+    setUserFlags({});
     if (template) {
       setCurrentBridge((prev) => ({
         ...prev,
         name: template.name,
         serverMode: template.featureFlags?.serverMode ?? false,
         icon: template.icon,
-        featureFlags: template.featureFlags,
         filter: { ...template.filter },
       }));
       // Pre-fill entity pattern from template filter
       const includes = template.filter.include;
       if (includes.length > 0) {
         setUseWildcard(false);
-        if (template.featureFlags?.serverMode) {
+        if (isServerModeBridge(template.featureFlags)) {
           const patterns = includes.map((m) =>
             m.type === HomeAssistantMatcherType.Domain
               ? `${m.value}.*`
@@ -246,26 +275,18 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
         name: "",
         serverMode: false,
         icon: undefined,
-        featureFlags: undefined,
         filter: { include: [], exclude: [] },
       }));
       setUseWildcard(true);
       setEntityPattern("*");
       setExcludePattern("");
+      setFilterType("pattern");
+      setLabelValues([]);
     }
   }, []);
 
   const applyController = useCallback((profile: ControllerProfile | null) => {
     setSelectedController(profile ?? undefined);
-    if (profile) {
-      setCurrentBridge((prev) => ({
-        ...prev,
-        featureFlags: {
-          ...prev.featureFlags,
-          ...profile.featureFlags,
-        },
-      }));
-    }
   }, []);
 
   const handleNext = () => {
@@ -283,19 +304,20 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
         return;
       }
       setError(null);
+      if (!portValid) return;
     }
     if (activeStep === 3) {
       let includeMatchers: HomeAssistantMatcher[];
       let excludeMatchers: HomeAssistantMatcher[];
 
-      if (selectedTemplate && !currentBridge.serverMode) {
+      if (selectedTemplate && !serverModeActive) {
         // Use template filters directly
         includeMatchers = [...selectedTemplate.filter.include];
         excludeMatchers = [...selectedTemplate.filter.exclude];
       } else {
         // Server mode always filters by entity id, so it stays on pattern.
         includeMatchers = buildIncludeMatchers({
-          filterType: currentBridge.serverMode ? "pattern" : filterType,
+          filterType: serverModeActive ? "pattern" : filterType,
           useWildcard,
           entityPattern,
           labelValues,
@@ -313,8 +335,8 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
         if (includeMatchers.length === 0) {
           setError(
             filterType === "label"
-              ? "Select at least one label, or switch the filter type."
-              : "Enter at least one value for the filter.",
+              ? t("bridgeWizard.labelRequired")
+              : t("bridgeWizard.filterRequired"),
           );
           return;
         }
@@ -337,17 +359,21 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
   };
 
   const handleAddAnother = async () => {
-    await createBridgeAsync();
-    const newPort = nextPort + bridges.length + 1;
+    // stay on the review step so the error stays visible
+    if (!(await createBridgeAsync())) {
+      return;
+    }
     setBridges((prev) => [...prev, currentBridge]);
     setSelectedTemplate(undefined);
     setSelectedController(undefined);
-    setCurrentBridge({
+    setUserFlags({});
+    setCurrentBridge((prev) => ({
       name: "",
-      port: newPort,
+      port: prev.port,
       serverMode: false,
       filter: { include: [], exclude: [] },
-    });
+    }));
+    fetchNextPort();
     setActiveStep(0);
     setUseWildcard(true);
     setEntityPattern("*");
@@ -360,16 +386,16 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
     setLoading(true);
     setError(null);
     try {
-      const featureFlags: BridgeFeatureFlags = {
-        ...currentBridge.featureFlags,
+      const flags: BridgeFeatureFlags = {
+        ...featureFlags,
         ...(currentBridge.serverMode ? { serverMode: true } : {}),
       };
-      const hasFlags = Object.keys(featureFlags).length > 0;
+      const hasFlags = Object.keys(flags).length > 0;
       const request: CreateBridgeRequest = {
         name: currentBridge.name,
         port: currentBridge.port,
         filter: currentBridge.filter,
-        featureFlags: hasFlags ? featureFlags : undefined,
+        featureFlags: hasFlags ? flags : undefined,
         icon: currentBridge.icon,
       };
       await apiCreateBridge(request);
@@ -425,6 +451,7 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
               >
                 <CardActionArea
                   onClick={() => applyController(isSelected ? null : profile)}
+                  aria-pressed={isSelected}
                   sx={{
                     p: 0,
                     display: "flex",
@@ -437,9 +464,7 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
                     sx={{ p: 1.5, "&:last-child": { pb: 1.5 }, width: "100%" }}
                   >
                     <Box display="flex" alignItems="center" gap={1} mb={0.5}>
-                      <Typography fontSize={20}>
-                        {controllerIcons[profile.id] ?? "\uD83C\uDFE0"}
-                      </Typography>
+                      <ControllerIcon id={profile.id} />
                       <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
                         {profile.name}
                       </Typography>
@@ -460,13 +485,9 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
                           .map(([k]) => (
                             <Chip
                               key={k}
-                              label={k
-                                .replace(/^auto/, "")
-                                .replace(/([A-Z])/g, " $1")
-                                .trim()}
+                              label={flagLabel(k)}
                               size="small"
                               variant="outlined"
-                              sx={{ fontSize: "0.6rem", height: 18 }}
                             />
                           ))}
                       </Box>
@@ -503,7 +524,7 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
           setCurrentBridge((prev) => ({ ...prev, name: e.target.value }))
         }
         margin="normal"
-        placeholder="e.g., Living Room, Kitchen, All Lights"
+        placeholder={t("bridgeWizard.namePlaceholder")}
         error={!!error}
         helperText={error}
       />
@@ -511,44 +532,42 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
         fullWidth
         label={t("bridgeWizard.portLabel")}
         type="number"
-        value={currentBridge.port}
+        value={Number.isNaN(currentBridge.port) ? "" : currentBridge.port}
         onChange={(e) =>
           setCurrentBridge((prev) => ({
             ...prev,
-            port: parseInt(e.target.value, 10) || 5540,
+            port: parseInt(e.target.value, 10),
           }))
         }
         margin="normal"
-        helperText={t("bridgeWizard.portAutoAssign")}
+        error={!portValid}
+        helperText={
+          portValid
+            ? t("bridgeWizard.portAutoAssign")
+            : t("bridgeWizard.portInvalid")
+        }
       />
-      <Tooltip
-        title="Exposes the entity as a standalone Matter device, e.g. so robot vacuums work with Apple Home (Siri) and Alexa. The first entity is the primary; more than one device per node is experimental."
-        placement="right"
-      >
+      <Tooltip title={t("bridgeWizard.serverModeTooltip")} placement="right">
         <FormControlLabel
           control={
             <Checkbox
-              checked={currentBridge.serverMode}
+              checked={serverModeActive}
+              disabled={featureFlags.appleAdaptiveTemperature === true}
               onChange={(e) =>
                 setCurrentBridge((prev) => ({
                   ...prev,
                   serverMode: e.target.checked,
                 }))
               }
-              icon={<SmartToyIcon />}
-              checkedIcon={<SmartToyIcon color="primary" />}
             />
           }
           label={t("bridgeWizard.serverModeLabel")}
           sx={{ mt: 1 }}
         />
       </Tooltip>
-      {currentBridge.serverMode && (
+      {serverModeActive && (
         <Alert severity="info" sx={{ mt: 1 }}>
-          <strong>Server Mode enabled:</strong> This bridge exposes devices
-          standalone instead of bridged, required for Apple Home Siri commands
-          and Alexa discovery. The first entity is the primary and names the
-          node; more than one device per node is experimental.
+          <Trans i18nKey="bridgeWizard.serverModeEnabledInfo" />
         </Alert>
       )}
       {bridges.length > 0 && (
@@ -579,14 +598,15 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
             })
           : t("bridgeWizard.entityFilterDescription")}
       </Typography>
-      {currentBridge.serverMode && (
+      {serverModeActive && (
         <Alert severity="warning" sx={{ mt: 1, mb: 1 }}>
-          Server Mode requires exactly <strong>one</strong> entity. Change the
-          filter to match only your device (e.g., <code>vacuum.my_vacuum</code>
-          ).
+          <Trans
+            i18nKey="bridgeWizard.serverModeFilterWarning"
+            components={{ code: <code /> }}
+          />
         </Alert>
       )}
-      {!selectedTemplate && !currentBridge.serverMode && (
+      {!selectedTemplate && !serverModeActive && (
         <ToggleButtonGroup
           exclusive
           size="small"
@@ -595,27 +615,32 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
           onChange={(_, next) => next && handleFilterTypeChange(next)}
           sx={{ mt: 1, mb: 0.5, flexWrap: "wrap" }}
         >
-          <ToggleButton value="pattern">Pattern</ToggleButton>
-          <ToggleButton value="domain">Domain</ToggleButton>
-          <ToggleButton value="area">Area</ToggleButton>
-          <ToggleButton value="label">Label</ToggleButton>
+          <ToggleButton value="pattern">
+            {t("bridgeWizard.filterTypePattern")}
+          </ToggleButton>
+          <ToggleButton value="domain">
+            {t("bridgeWizard.filterTypeDomain")}
+          </ToggleButton>
+          <ToggleButton value="area">
+            {t("bridgeWizard.filterTypeArea")}
+          </ToggleButton>
+          <ToggleButton value="label">
+            {t("bridgeWizard.filterTypeLabel")}
+          </ToggleButton>
         </ToggleButtonGroup>
       )}
-      {!selectedTemplate &&
-        (currentBridge.serverMode || filterType === "pattern") && (
-          <FormControlLabel
-            control={
-              <Switch
-                checked={useWildcard}
-                onChange={(e) => setUseWildcard(e.target.checked)}
-              />
-            }
-            label={t("bridgeWizard.includeAll")}
-          />
-        )}
-      {!selectedTemplate &&
-      !currentBridge.serverMode &&
-      filterType === "label" ? (
+      {!selectedTemplate && (serverModeActive || filterType === "pattern") && (
+        <FormControlLabel
+          control={
+            <Switch
+              checked={useWildcard}
+              onChange={(e) => setUseWildcard(e.target.checked)}
+            />
+          }
+          label={t("bridgeWizard.includeAll")}
+        />
+      )}
+      {!selectedTemplate && !serverModeActive && filterType === "label" ? (
         <LabelFilterField
           labels={labels}
           loading={labelsLoading}
@@ -627,18 +652,18 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
         <TextField
           fullWidth
           label={
-            currentBridge.serverMode
-              ? "Entity ID"
+            serverModeActive
+              ? t("bridgeWizard.entityId")
               : filterType === "domain"
-                ? "Domains"
+                ? t("labels.domains")
                 : filterType === "area"
-                  ? "Areas"
+                  ? t("labels.areasSection")
                   : useWildcard && !selectedTemplate
-                    ? "Include Pattern"
-                    : "Entity Filters"
+                    ? t("bridgeWizard.includePattern")
+                    : t("bridgeWizard.entityFilters")
           }
           value={
-            selectedTemplate && !currentBridge.serverMode
+            selectedTemplate && !serverModeActive
               ? selectedTemplate.filter.include
                   .map((m) => `${m.type}:${m.value}`)
                   .join(", ")
@@ -656,19 +681,19 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
                   : "light.living_room, switch.kitchen"
           }
           helperText={
-            currentBridge.serverMode
-              ? "Enter exact entity IDs (e.g., vacuum.my_vacuum). The first one is the primary device of the node."
+            serverModeActive
+              ? t("bridgeWizard.serverModeEntityHint")
               : selectedTemplate
-                ? "Pre-configured by template. Edit in the full editor after creation."
+                ? t("bridgeWizard.templatePreConfigured")
                 : filterType === "domain"
-                  ? "Comma separated Home Assistant domains, e.g. light, switch, sensor."
+                  ? t("bridgeWizard.domainHint")
                   : filterType === "area"
-                    ? "Comma separated Home Assistant area IDs. Find them under Settings > Areas."
+                    ? t("bridgeWizard.areaHint")
                     : useWildcard
-                      ? "Use * for all, or patterns like light.*, switch.*"
-                      : "Enter specific entity IDs separated by commas"
+                      ? t("bridgeWizard.wildcardHint")
+                      : t("bridgeWizard.commaHint")
           }
-          disabled={!!selectedTemplate && !currentBridge.serverMode}
+          disabled={!!selectedTemplate && !serverModeActive}
         />
       )}
       {!selectedTemplate && (
@@ -698,19 +723,16 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
           <FormControlLabel
             control={
               <Switch
-                checked={currentBridge.featureFlags?.[flag.key] === true}
+                checked={featureFlags[flag.key] === true}
                 onChange={(e) =>
-                  setCurrentBridge((prev) => ({
+                  setUserFlags((prev) => ({
                     ...prev,
-                    featureFlags: {
-                      ...prev.featureFlags,
-                      [flag.key]: e.target.checked,
-                    },
+                    [flag.key]: e.target.checked,
                   }))
                 }
               />
             }
-            label={flag.label}
+            label={t(flag.labelKey)}
           />
           <Typography
             variant="caption"
@@ -718,7 +740,7 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
             display="block"
             sx={{ ml: 7, mt: -0.5 }}
           >
-            {flag.description}
+            {t(flag.descriptionKey)}
           </Typography>
         </Box>
       ))}
@@ -726,7 +748,7 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
   );
 
   const renderStep2 = () => {
-    const flagEntries = Object.entries(currentBridge.featureFlags ?? {}).filter(
+    const flagEntries = Object.entries(featureFlags).filter(
       ([, v]) => v === true,
     );
     return (
@@ -745,17 +767,19 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
             </Typography>
             {selectedTemplate && (
               <Chip
-                label={`Template: ${selectedTemplate.name}`}
+                label={t("bridgeWizard.reviewTemplate", {
+                  name: selectedTemplate.name,
+                })}
                 size="small"
                 color="info"
                 variant="outlined"
                 sx={{ mt: 1, mr: 0.5 }}
               />
             )}
-            {currentBridge.serverMode && (
+            {serverModeActive && (
               <Chip
                 icon={<SmartToyIcon />}
-                label="Server Mode"
+                label={t("bridge.serverMode")}
                 color="primary"
                 size="small"
                 sx={{ mt: 1 }}
@@ -768,21 +792,22 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
                   .map(([key]) => (
                     <Chip
                       key={key}
-                      label={key}
+                      label={flagLabel(key)}
                       size="small"
                       variant="outlined"
-                      sx={{ fontSize: "0.7rem", height: 22 }}
                     />
                   ))}
               </Box>
             )}
             <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-              Include:{" "}
-              {currentBridge.filter.include.length > 0
-                ? currentBridge.filter.include
-                    .map((m) => `${m.type}:${m.value}`)
-                    .join(", ")
-                : entityPattern || "*"}
+              {t("bridgeWizard.reviewInclude", {
+                value:
+                  currentBridge.filter.include.length > 0
+                    ? currentBridge.filter.include
+                        .map((m) => `${m.type}:${m.value}`)
+                        .join(", ")
+                    : entityPattern || "*",
+              })}
             </Typography>
             {error && (
               <Typography variant="body2" color="error" sx={{ mt: 1 }}>
@@ -791,15 +816,22 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
             )}
             {(excludePattern || currentBridge.filter.exclude.length > 0) && (
               <Typography variant="body2" color="text.secondary">
-                Exclude:{" "}
-                {currentBridge.filter.exclude.length > 0
-                  ? currentBridge.filter.exclude.map((m) => m.value).join(", ")
-                  : excludePattern}
+                {t("bridgeWizard.reviewExclude", {
+                  value:
+                    currentBridge.filter.exclude.length > 0
+                      ? currentBridge.filter.exclude
+                          .map((m) => m.value)
+                          .join(", ")
+                      : excludePattern,
+                })}
               </Typography>
             )}
           </CardContent>
         </Card>
-        <PreflightPanel port={currentBridge.port} />
+        <PreflightPanel
+          port={currentBridge.port}
+          controller={selectedController?.id}
+        />
         {bridges.length > 0 && (
           <Box sx={{ mt: 2 }}>
             <Typography variant="subtitle2">
@@ -812,7 +844,16 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
   };
 
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
+    <Dialog
+      open={open}
+      onClose={(_, reason) => {
+        // a stray click outside must not throw away the entered setup
+        if (reason !== "backdropClick" && !loading) onClose();
+      }}
+      maxWidth="md"
+      fullWidth
+      fullScreen={fullScreen}
+    >
       <DialogTitle>
         <Box display="flex" alignItems="center" gap={1}>
           <SettingsIcon />
@@ -820,7 +861,16 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
         </Box>
       </DialogTitle>
       <DialogContent>
-        <Stepper activeStep={activeStep} sx={{ mt: 1 }}>
+        <Stepper
+          activeStep={activeStep}
+          alternativeLabel
+          sx={{
+            mt: 1,
+            "& .MuiStepLabel-label:not(.Mui-active)": {
+              display: { xs: "none", sm: "block" },
+            },
+          }}
+        >
           {stepKeys.map((key) => (
             <Step key={key}>
               <StepLabel>{t(key)}</StepLabel>
@@ -834,7 +884,10 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
         {activeStep === 4 && renderFeatureFlagsStep()}
         {activeStep === 5 && renderStep2()}
       </DialogContent>
-      <DialogActions sx={{ px: 3, pb: 2 }}>
+      <DialogActions
+        disableSpacing
+        sx={{ px: 3, pb: 2, flexWrap: "wrap", gap: 1 }}
+      >
         <Button onClick={onClose} disabled={loading}>
           {t("common.cancel")}
         </Button>

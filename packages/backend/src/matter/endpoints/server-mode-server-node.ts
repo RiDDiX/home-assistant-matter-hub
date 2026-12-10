@@ -9,9 +9,15 @@ import type { Environment } from "@matter/main";
 import { RoboticVacuumCleanerDevice } from "@matter/main/devices";
 import { type Endpoint, ServerNode } from "@matter/main/node";
 import { DeviceTypeId, VendorId } from "@matter/main/types";
+import { CAMERA_TCP_CONFIG } from "../../plugins/builtin/camera/camera-tcp-requirement.js";
+import { countryCodeLocation } from "../../utils/json/create-bridge-server-config.js";
 import { sanitizeMatterString } from "../../utils/sanitize-matter-string.js";
+import { serialNumberWithSuffix } from "../../utils/serial-number.js";
 import { trimToLength } from "../../utils/trim-to-length.js";
+import { legacySpecBasicInformation } from "../legacy-spec-version.js";
 import { matterSubscriptionOptions } from "../subscription-options.js";
+import { rootEndpointType } from "../tc-general-commissioning.js";
+import { eraseNode, factoryResetNode } from "./bridge-server-node.js";
 
 const logger = Logger.get("ServerModeServerNode");
 
@@ -33,7 +39,20 @@ export class ServerModeServerNode extends ServerNode {
   private readonly serialNumberSuffix?: string;
 
   constructor(env: Environment, bridgeData: BridgeData) {
+    // Apple Home (iOS 26+) gates Adaptive Temperature on an internal allowlist
+    // of Matter VID/PIDs. When opted in, advertise Aqara Thermostat Hub W200
+    // (0x115F / 0x4801) on Endpoint 0 BasicInformation.
+    const adaptiveTemp =
+      bridgeData.featureFlags?.appleAdaptiveTemperature === true;
+    const effectiveVendorId = adaptiveTemp
+      ? 0x115f
+      : bridgeData.basicInformation.vendorId;
+    const effectiveProductId = adaptiveTemp
+      ? 0x4801
+      : bridgeData.basicInformation.productId;
+
     super({
+      type: rootEndpointType(bridgeData.featureFlags),
       id: bridgeData.id,
       environment: env,
       network: {
@@ -42,17 +61,21 @@ export class ServerModeServerNode extends ServerNode {
         // iOS does not show a stale "Updating" tile (#287), no jitter so the
         // keepalive stays inside a controller's ceiling (#386).
         subscriptionOptions: matterSubscriptionOptions(),
+        ...(bridgeData.featureFlags?.enableMatterTcp
+          ? { tcp: CAMERA_TCP_CONFIG }
+          : {}),
       },
       productDescription: {
         name: bridgeData.name,
         deviceType: DeviceTypeId(RoboticVacuumCleanerDevice.deviceType),
       },
       basicInformation: {
+        ...legacySpecBasicInformation(bridgeData.featureFlags),
         uniqueId: bridgeData.id,
         nodeLabel: trimToLength(bridgeData.name, 32, "..."),
-        vendorId: VendorId(bridgeData.basicInformation.vendorId),
+        vendorId: VendorId(effectiveVendorId),
         vendorName: bridgeData.basicInformation.vendorName,
-        productId: bridgeData.basicInformation.productId,
+        productId: effectiveProductId,
         productName: bridgeData.basicInformation.productName,
         productLabel: bridgeData.basicInformation.productLabel,
         serialNumber: `server-${bridgeData.id}`.substring(0, 32),
@@ -63,7 +86,7 @@ export class ServerModeServerNode extends ServerNode {
         softwareVersionString:
           bridgeData.basicInformation.softwareVersionString ??
           String(bridgeData.basicInformation.softwareVersion),
-        ...(bridgeData.countryCode ? { location: bridgeData.countryCode } : {}),
+        ...countryCodeLocation(bridgeData.id, bridgeData.countryCode),
       },
       subscriptions: {
         persistenceEnabled: false,
@@ -71,6 +94,11 @@ export class ServerModeServerNode extends ServerNode {
     });
     this.featureFlags = bridgeData.featureFlags;
     this.serialNumberSuffix = bridgeData.serialNumberSuffix;
+    if (adaptiveTemp) {
+      logger.info(
+        `[${bridgeData.id}] Apple Adaptive Temperature identity active: vendorId=0x${effectiveVendorId.toString(16)} (${effectiveVendorId}), productId=0x${effectiveProductId.toString(16)} (${effectiveProductId})`,
+      );
+    }
   }
 
   /** Number of device endpoints currently attached. */
@@ -86,8 +114,8 @@ export class ServerModeServerNode extends ServerNode {
     if (this.deviceEndpoints.has(endpoint.id)) {
       return;
     }
-    this.deviceEndpoints.set(endpoint.id, endpoint);
     await this.add(endpoint);
+    this.deviceEndpoints.set(endpoint.id, endpoint);
   }
 
   /**
@@ -113,29 +141,21 @@ export class ServerModeServerNode extends ServerNode {
     entityId: string,
     device: HomeAssistantDeviceRegistry | undefined,
     mapping: EntityMappingConfig | undefined,
-    friendlyName: string | undefined,
-  ): Promise<void> {
-    const nodeLabel =
-      trimToLength(mapping?.customName, 32, "...") ??
-      trimToLength(friendlyName, 32, "...") ??
-      trimToLength(entityId, 32, "...");
+    nodeLabel: string,
+  ): Promise<boolean> {
     const productNameFromNodeLabel =
       this.featureFlags?.productNameFromNodeLabel === true
-        ? (trimToLength(sanitizeMatterString(nodeLabel ?? ""), 32, "...") ??
+        ? (trimToLength(sanitizeMatterString(nodeLabel), 32, "...") ??
           undefined)
         : undefined;
-    // Reserve room for the suffix so it survives the 32-char cap (#330).
-    const maxRawLen = 32 - (this.serialNumberSuffix?.length ?? 0);
-    const registrySerial = this.featureFlags?.useHaRegistrySerial
-      ? trimToLength(device?.serial_number, maxRawLen, "...")
-      : undefined;
-    const rawSerial =
-      trimToLength(mapping?.customSerialNumber, maxRawLen, "...") ??
-      registrySerial;
-    const serialNumber =
-      rawSerial && this.serialNumberSuffix
-        ? `${rawSerial}${this.serialNumberSuffix}`
-        : rawSerial;
+    const serialNumber = serialNumberWithSuffix(
+      this.serialNumberSuffix,
+      (maxRawLen) =>
+        trimToLength(mapping?.customSerialNumber, maxRawLen, "...") ??
+        (this.featureFlags?.useHaRegistrySerial
+          ? trimToLength(device?.serial_number, maxRawLen, "...")
+          : undefined),
+    );
     const basicInformation = dropUndefined({
       vendorName:
         trimToLength(mapping?.customVendorName, 32, "...") ??
@@ -143,40 +163,56 @@ export class ServerModeServerNode extends ServerNode {
       productName:
         trimToLength(mapping?.customProductName, 32, "...") ??
         productNameFromNodeLabel ??
+        (this.featureFlags?.productNameFromModel
+          ? trimToLength(device?.model, 32, "...")
+          : undefined) ??
         trimToLength(device?.model_id, 32, "...") ??
         trimToLength(device?.model, 32, "..."),
-      productLabel: trimToLength(device?.model, 64, "..."),
+      productLabel:
+        trimToLength(mapping?.customProductName, 64, "...") ??
+        trimToLength(device?.model, 64, "..."),
       nodeLabel,
       serialNumber,
       hardwareVersionString: trimToLength(device?.hw_version, 64, "..."),
       softwareVersionString: trimToLength(device?.sw_version, 64, "..."),
     });
     if (Object.keys(basicInformation).length === 0) {
-      return;
+      return true;
     }
     try {
       await this.set({ basicInformation });
+      return true;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       logger.warn(
         `Failed to apply server-mode identity for ${entityId}: ${msg}`,
       );
+      // Reported, not thrown: the caller keeps running but must not remember
+      // this identity as delivered, or it never retries (#467).
+      return false;
     }
   }
 
   // align the pairing device-type hint with the real device (default is vacuum)
-  async updateAdvertisedDeviceType(deviceType: DeviceTypeId): Promise<void> {
+  async updateAdvertisedDeviceType(deviceType: DeviceTypeId): Promise<boolean> {
     try {
       await this.set({ productDescription: { deviceType } });
+      return true;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       logger.warn(`Failed to set server-mode device type: ${msg}`);
+      return false;
     }
   }
 
+  eraseOnline?: () => Promise<void>;
+
+  override async erase() {
+    await eraseNode(this, () => super.erase());
+  }
+
   async factoryReset(): Promise<void> {
-    await this.cancel();
-    await this.erase();
+    await factoryResetNode(this);
   }
 }
 

@@ -15,6 +15,11 @@ export interface SessionInfo {
   id: number;
   peerNodeId: string;
   fabricIndex: number | null;
+  // Compressed fabric id as matter.js logs it, the key an ignore list entry
+  // uses together with peerNodeId (#565), and the IP the peer last sent from,
+  // to tell controllers apart in the UI.
+  compressedFabricId: string | null;
+  peerAddress: string | null;
   subscriptionCount: number;
   // Scope of each active subscription on the session (whole-node wildcard vs
   // endpoint-specific), so the health view can show what the controller watches.
@@ -45,6 +50,16 @@ export interface FabricSessionSummary {
   subscriptions: number;
 }
 
+// An ignored controller this bridge turned away (#565). Its sessions close
+// right away, so it never shows up in sessions.
+export interface IgnoredPeerInfo {
+  peerNodeId: string;
+  fabricIndex: number | null;
+  compressedFabricId: string;
+  peerAddress: string | null;
+  lastSeenMsAgo: number;
+}
+
 export interface BridgeHealthInfo {
   id: string;
   name: string;
@@ -72,6 +87,7 @@ export interface BridgeHealthInfo {
     totalSubscriptions: number;
     sessions: SessionInfo[];
     fabricSummary: FabricSessionSummary[];
+    ignoredPeers: IgnoredPeerInfo[];
   };
 }
 
@@ -190,6 +206,7 @@ export function healthApi(
           totalSubscriptions: sessionInfo.totalSubscriptions,
           sessions: sessionInfo.sessions,
           fabricSummary: sessionInfo.fabrics,
+          ignoredPeers: sessionInfo.ignoredPeers,
         },
       };
     });

@@ -2,8 +2,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { OnOffLightDevice } from "@matter/main/devices";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { PLUGIN_API_VERSION, PluginManager } from "./plugin-manager.js";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import {
+  PLUGIN_API_VERSION,
+  PluginManager,
+  resolvePluginEntry,
+} from "./plugin-manager.js";
 import type { MatterHubPlugin, PluginContext, PluginDevice } from "./types.js";
 
 function createMockPlugin(
@@ -21,7 +25,10 @@ function createMockPlugin(
 }
 
 describe("PluginManager", () => {
-  const storageDir = `/tmp/hamh-test-plugins-${Date.now()}`;
+  const storageDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), "hamh-test-plugins-"),
+  );
+  afterAll(() => fs.rmSync(storageDir, { recursive: true, force: true }));
 
   describe("registerBuiltIn", () => {
     it("should register a built-in plugin", async () => {
@@ -269,6 +276,37 @@ describe("PluginManager", () => {
       await pm.startAll();
       expect(registeredDevices).toHaveLength(0);
     });
+
+    it("drops a device whose first mount failed, keeps one that is mounted", async () => {
+      const pm = new PluginManager("bridge-1", storageDir);
+      let mount = false;
+      pm.onDeviceRegistered = async () => mount;
+      let ctx: PluginContext | undefined;
+      await pm.registerBuiltIn(
+        createMockPlugin({
+          name: "mount-plugin",
+          onStart: async (c) => {
+            ctx = c;
+          },
+        }),
+      );
+      await pm.startAll();
+      const device = {
+        id: "dev-1",
+        name: "Device",
+        deviceType: "on_off_light",
+        clusters: [],
+      };
+
+      await ctx!.registerDevice(device);
+      expect(pm.getDevices("mount-plugin")).toHaveLength(0);
+
+      mount = true;
+      await ctx!.registerDevice(device);
+      mount = false;
+      await ctx!.registerDevice({ ...device, name: "Renamed" });
+      expect(pm.getDevices("mount-plugin")).toHaveLength(1);
+    });
   });
 
   describe("state updates", () => {
@@ -350,11 +388,478 @@ describe("PluginManager", () => {
       const pm = new PluginManager("bridge-1", storageDir);
       await pm.registerBuiltIn(createMockPlugin());
 
-      pm.disablePlugin("test-plugin");
+      await pm.disablePlugin("test-plugin");
       expect(pm.getMetadata()[0].enabled).toBe(false);
 
-      pm.enablePlugin("test-plugin");
+      await pm.enablePlugin("test-plugin");
       expect(pm.getMetadata()[0].enabled).toBe(true);
+    });
+
+    it("starts the plugin when its open circuit breaker is reset", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-reset-"));
+      try {
+        let fail = true;
+        const onStart = vi.fn(async () => {
+          if (fail) throw new Error("boom");
+        });
+        const pm = new PluginManager("bridge-r", dir);
+        await pm.registerBuiltIn(createMockPlugin({ onStart }));
+        for (let i = 0; i < 3; i++) await pm.startAll();
+        expect(pm.getCircuitBreakerStates().get("test-plugin")?.disabled).toBe(
+          true,
+        );
+        expect(pm.getMetadata()[0].enabled).toBe(false);
+
+        fail = false;
+        onStart.mockClear();
+        const metadata = await pm.resetPlugin("test-plugin");
+
+        expect(onStart).toHaveBeenCalledTimes(1);
+        expect(metadata?.enabled).toBe(true);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("enabled persistence (#439)", () => {
+    function makeDevicePlugin() {
+      const onStart = vi.fn(async (ctx: PluginContext) => {
+        await ctx.registerDevice({
+          id: "dev-1",
+          name: "Device",
+          deviceType: "on_off_light",
+          clusters: [{ clusterId: "onOff", attributes: { onOff: false } }],
+        });
+      });
+      return {
+        plugin: createMockPlugin({ name: "persist-plugin", onStart }),
+        onStart,
+      };
+    }
+
+    it("keeps a disabled plugin disabled for the next manager on the same storage", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-disable-"));
+      try {
+        const first = makeDevicePlugin();
+        const pm1 = new PluginManager("bridge-p", dir);
+        await pm1.registerBuiltIn(first.plugin);
+        await pm1.startAll();
+        expect(pm1.getDevices("persist-plugin")).toHaveLength(1);
+        await pm1.disablePlugin("persist-plugin");
+
+        // The restart: a new manager over the same storage dir.
+        const second = makeDevicePlugin();
+        const pm2 = new PluginManager("bridge-p", dir);
+        await pm2.registerBuiltIn(second.plugin);
+        await pm2.startAll();
+        expect(pm2.getMetadata()[0].enabled).toBe(false);
+        expect(second.onStart).not.toHaveBeenCalled();
+        expect(pm2.getDevices("persist-plugin")).toHaveLength(0);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("persists a re-enable the same way", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-enable-"));
+      try {
+        const first = makeDevicePlugin();
+        const pm1 = new PluginManager("bridge-p", dir);
+        await pm1.registerBuiltIn(first.plugin);
+        await pm1.startAll();
+        await pm1.disablePlugin("persist-plugin");
+        await pm1.enablePlugin("persist-plugin");
+
+        const second = makeDevicePlugin();
+        const pm2 = new PluginManager("bridge-p", dir);
+        await pm2.registerBuiltIn(second.plugin);
+        await pm2.startAll();
+        expect(pm2.getMetadata()[0].enabled).toBe(true);
+        expect(pm2.getDevices("persist-plugin")).toHaveLength(1);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("unregisters the devices on disable and registers them again on enable", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-toggle-"));
+      try {
+        const { plugin } = makeDevicePlugin();
+        const pm = new PluginManager("bridge-p", dir);
+        const unregistered: string[] = [];
+        pm.onDeviceUnregistered = async (_name, deviceId) => {
+          unregistered.push(deviceId);
+        };
+        await pm.registerBuiltIn(plugin);
+        await pm.startAll();
+        expect(pm.getDevices("persist-plugin")).toHaveLength(1);
+
+        await pm.disablePlugin("persist-plugin");
+        expect(unregistered).toEqual(["dev-1"]);
+        expect(pm.getDevices("persist-plugin")).toHaveLength(0);
+
+        await pm.enablePlugin("persist-plugin");
+        expect(pm.getDevices("persist-plugin")).toHaveLength(1);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("holds a config save while disabled and applies it on enable", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-pending-"));
+      try {
+        const onConfigChanged = vi.fn(async () => {});
+        const { onStart } = makeDevicePlugin();
+        const plugin = createMockPlugin({
+          name: "persist-plugin",
+          onStart,
+          onConfigChanged,
+        });
+        const pm = new PluginManager("bridge-p", dir);
+        await pm.registerBuiltIn(plugin);
+        await pm.startAll();
+        await pm.disablePlugin("persist-plugin");
+
+        await pm.updateConfig("persist-plugin", { interval: 7 });
+        // A save on a disabled plugin must not reach it and remount devices.
+        expect(onConfigChanged).not.toHaveBeenCalled();
+        expect(pm.getDevices("persist-plugin")).toHaveLength(0);
+
+        await pm.enablePlugin("persist-plugin");
+        // The parked save lands in storage before the start, so onStart
+        // reads it as the persisted config; no separate callback fires.
+        expect(onConfigChanged).not.toHaveBeenCalled();
+        const file = path.join(dir, "plugin-bridge-p-persist-plugin.json");
+        expect(JSON.parse(fs.readFileSync(file, "utf-8")).config).toEqual({
+          interval: 7,
+        });
+        expect(pm.getMetadata()[0].config).toEqual({ interval: 7 });
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("keeps a config saved while disabled across a restart", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-parked-"));
+      try {
+        const makePlugin = () =>
+          createMockPlugin({
+            name: "persist-plugin",
+            onConfigChanged: async () => {},
+          });
+        const pm1 = new PluginManager("bridge-p", dir);
+        await pm1.registerBuiltIn(makePlugin());
+        await pm1.startAll();
+        await pm1.disablePlugin("persist-plugin");
+        await pm1.updateConfig("persist-plugin", { interval: 7 });
+
+        const pm2 = new PluginManager("bridge-p", dir);
+        await pm2.registerBuiltIn(makePlugin());
+        expect(pm2.getMetadata()[0].config).toEqual({ interval: 7 });
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("lists the stored config of a plugin that boots disabled", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-bootoff-"));
+      try {
+        const pm1 = new PluginManager("bridge-p", dir);
+        await pm1.registerBuiltIn(makeDevicePlugin().plugin);
+        await pm1.startAll();
+        await pm1.disablePlugin("persist-plugin");
+        const stored = { email: "a@x", password: "pw", expose_1: true };
+        fs.writeFileSync(
+          path.join(dir, "plugin-bridge-p-persist-plugin.json"),
+          JSON.stringify({ config: stored }),
+        );
+
+        // The listing feeds the config dialog, an empty one saves over it.
+        const pm2 = new PluginManager("bridge-p", dir);
+        await pm2.registerBuiltIn(makeDevicePlugin().plugin);
+        await pm2.startAll();
+        expect(pm2.getMetadata()[0].config).toEqual(stored);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("disable with the breaker open (#439 review)", () => {
+    function breakerPlugin() {
+      const onShutdown = vi.fn(async () => {});
+      const onConfigChanged = vi.fn(async () => {
+        throw new Error("boom");
+      });
+      return {
+        plugin: createMockPlugin({ onShutdown, onConfigChanged }),
+        onShutdown,
+      };
+    }
+
+    async function openBreaker(pm: PluginManager) {
+      for (let i = 0; i < 3; i++) {
+        await pm.updateConfig("test-plugin", { attempt: i });
+      }
+      expect(pm.getCircuitBreakerStates().get("test-plugin")?.disabled).toBe(
+        true,
+      );
+    }
+
+    it("still runs onShutdown on disablePlugin", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-breaker-"));
+      try {
+        const { plugin, onShutdown } = breakerPlugin();
+        const pm = new PluginManager("bridge-b", dir);
+        await pm.registerBuiltIn(plugin);
+        await pm.startAll();
+        await openBreaker(pm);
+
+        await pm.disablePlugin("test-plugin");
+        expect(onShutdown).toHaveBeenCalledTimes(1);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("still runs onShutdown on shutdownAll", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-breaker2-"));
+      try {
+        const { plugin, onShutdown } = breakerPlugin();
+        const pm = new PluginManager("bridge-b", dir);
+        await pm.registerBuiltIn(plugin);
+        await pm.startAll();
+        await openBreaker(pm);
+
+        await pm.shutdownAll("stop");
+        expect(onShutdown).toHaveBeenCalledWith("stop");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("transition serialization (#439 review)", () => {
+    const lightDevice = (id: string) => ({
+      id,
+      name: "Device",
+      deviceType: "on_off_light",
+      clusters: [{ clusterId: "onOff", attributes: { onOff: false } }],
+    });
+
+    it("a disable during a hung start leaves no devices mounted", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-serial-"));
+      try {
+        let release!: () => void;
+        const gate = new Promise<void>((r) => {
+          release = r;
+        });
+        const pm = new PluginManager("bridge-q", dir);
+        await pm.registerBuiltIn(
+          createMockPlugin({
+            onStart: async (ctx: PluginContext) => {
+              await gate;
+              await ctx.registerDevice(lightDevice("late-1"));
+            },
+          }),
+        );
+
+        const start = pm.startAll();
+        const disable = pm.disablePlugin("test-plugin");
+        // Give the disable room to run ahead of the hung start.
+        await new Promise((r) => setTimeout(r, 20));
+        release();
+        await Promise.all([start, disable]);
+
+        expect(pm.getDevices("test-plugin")).toHaveLength(0);
+        expect(pm.getMetadata()[0].enabled).toBe(false);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("drops a device registration arriving after a disable", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-gate-"));
+      try {
+        let saved!: PluginContext;
+        const registered: string[] = [];
+        const pm = new PluginManager("bridge-q", dir);
+        pm.onDeviceRegistered = async (_n, d) => {
+          registered.push(d.id);
+        };
+        await pm.registerBuiltIn(
+          createMockPlugin({
+            onStart: async (ctx: PluginContext) => {
+              saved = ctx;
+            },
+          }),
+        );
+        await pm.startAll();
+        await pm.disablePlugin("test-plugin");
+
+        // A late async callback inside the plugin fires after the disable.
+        await saved.registerDevice(lightDevice("zombie-1"));
+
+        expect(pm.getDevices("test-plugin")).toHaveLength(0);
+        expect(registered).toEqual([]);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("drops a registration from a superseded start after re-enable", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-epoch-"));
+      try {
+        const ctxs: PluginContext[] = [];
+        const pm = new PluginManager("bridge-q", dir);
+        await pm.registerBuiltIn(
+          createMockPlugin({
+            onStart: async (ctx: PluginContext) => {
+              ctxs.push(ctx);
+            },
+          }),
+        );
+        await pm.startAll();
+        await pm.disablePlugin("test-plugin");
+        await pm.enablePlugin("test-plugin");
+        expect(ctxs).toHaveLength(2);
+
+        await ctxs[0].registerDevice(lightDevice("stale-1"));
+        expect(pm.getDevices("test-plugin")).toHaveLength(0);
+
+        await ctxs[1].registerDevice(lightDevice("fresh-1"));
+        expect(pm.getDevices("test-plugin").map((d) => d.id)).toEqual([
+          "fresh-1",
+        ]);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("parked config on enable (#439 review)", () => {
+    it("persists the parked config before onStart so the start reads it", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-parked-"));
+      try {
+        const seen: unknown[] = [];
+        const pm = new PluginManager("bridge-p", dir);
+        await pm.registerBuiltIn(
+          createMockPlugin({
+            name: "persist-plugin",
+            onStart: async (ctx: PluginContext) => {
+              seen.push(await ctx.storage.get("config"));
+            },
+            onConfigChanged: async () => {},
+          }),
+        );
+        await pm.startAll();
+        await pm.disablePlugin("persist-plugin");
+        await pm.updateConfig("persist-plugin", { interval: 9 });
+        await pm.enablePlugin("persist-plugin");
+
+        expect(seen).toHaveLength(2);
+        expect(seen[1]).toEqual({ interval: 9 });
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("keeps the parked config durable when the enable start fails", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-durable-"));
+      try {
+        const pm = new PluginManager("bridge-p", dir);
+        await pm.registerBuiltIn(
+          createMockPlugin({
+            name: "persist-plugin",
+            onStart: async () => {
+              throw new Error("start crash");
+            },
+            onConfigChanged: async () => {},
+          }),
+        );
+        await pm.startAll();
+        await pm.disablePlugin("persist-plugin");
+        await pm.updateConfig("persist-plugin", { mode: "x" });
+        await pm.enablePlugin("persist-plugin");
+
+        const file = path.join(dir, "plugin-bridge-p-persist-plugin.json");
+        expect(JSON.parse(fs.readFileSync(file, "utf-8")).config).toEqual({
+          mode: "x",
+        });
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("plugin-owned __enabled key (#439 review)", () => {
+    it("leaves a plugin's own __enabled value untouched across toggles", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-own-"));
+      try {
+        const file = path.join(dir, "plugin-bridge-p-persist-plugin.json");
+        fs.writeFileSync(file, JSON.stringify({ __enabled: "plugin-owned" }));
+        const pm = new PluginManager("bridge-p", dir);
+        await pm.registerBuiltIn(createMockPlugin({ name: "persist-plugin" }));
+        await pm.startAll();
+        // A non-boolean value is plugin data, not the manager's flag.
+        expect(pm.getMetadata()[0].enabled).toBe(true);
+
+        await pm.disablePlugin("persist-plugin");
+        await pm.enablePlugin("persist-plugin");
+        expect(JSON.parse(fs.readFileSync(file, "utf-8")).__enabled).toBe(
+          "plugin-owned",
+        );
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("migrates a legacy boolean __enabled into the manager state file", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-migrate-"));
+      try {
+        const file = path.join(dir, "plugin-bridge-p-persist-plugin.json");
+        fs.writeFileSync(file, JSON.stringify({ __enabled: false, own: 1 }));
+        const pm1 = new PluginManager("bridge-p", dir);
+        await pm1.registerBuiltIn(createMockPlugin({ name: "persist-plugin" }));
+        expect(pm1.getMetadata()[0].enabled).toBe(false);
+
+        // The key goes back to the plugin, the choice moves to the manager.
+        const migrated = JSON.parse(fs.readFileSync(file, "utf-8"));
+        expect(migrated.__enabled).toBeUndefined();
+        expect(migrated.own).toBe(1);
+
+        const onStart = vi.fn(async () => {});
+        const pm2 = new PluginManager("bridge-p", dir);
+        await pm2.registerBuiltIn(
+          createMockPlugin({ name: "persist-plugin", onStart }),
+        );
+        await pm2.startAll();
+        expect(pm2.getMetadata()[0].enabled).toBe(false);
+        expect(onStart).not.toHaveBeenCalled();
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("enable/disable results (#439 review)", () => {
+    it("returns the resulting metadata and undefined for unknown names", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-result-"));
+      try {
+        const pm = new PluginManager("bridge-1", dir);
+        await pm.registerBuiltIn(createMockPlugin());
+
+        const off = await pm.disablePlugin("test-plugin");
+        expect(off?.enabled).toBe(false);
+        const on = await pm.enablePlugin("test-plugin");
+        expect(on?.enabled).toBe(true);
+
+        expect(await pm.disablePlugin("missing")).toBeUndefined();
+        expect(await pm.enablePlugin("missing")).toBeUndefined();
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     });
   });
 
@@ -422,6 +927,129 @@ export default class TestPlugin {
       expect(pm.getMetadata()[0].source).toBe(pluginDir);
     });
 
+    it("should load the manifest main entry instead of importing the package directory", async () => {
+      const pluginDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), "hamh-test-plugin-main-"),
+      );
+      tempDirs.push(pluginDir);
+      fs.mkdirSync(path.join(pluginDir, "dist"));
+      fs.writeFileSync(
+        path.join(pluginDir, "package.json"),
+        JSON.stringify({
+          name: "nested-main-plugin",
+          version: "0.1.0",
+          main: "dist/plugin.js",
+          type: "module",
+        }),
+      );
+      fs.writeFileSync(
+        path.join(pluginDir, "dist", "plugin.js"),
+        `export default class NestedMainPlugin {
+  name = "nested-main-plugin";
+  version = "0.1.0";
+  async onStart() {}
+}`,
+      );
+
+      const pm = new PluginManager("bridge-1", storageDir);
+      await pm.loadExternal(pluginDir, {});
+
+      expect(pm.getMetadata()[0].name).toBe("nested-main-plugin");
+    });
+
+    it("should reject a manifest main entry outside the package directory", async () => {
+      const pluginDir = createTempPlugin(
+        "export default class X {}",
+        "escaping-main-plugin",
+      );
+      const manifestPath = path.join(pluginDir, "package.json");
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
+      manifest.main = "../outside.js";
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+
+      const pm = new PluginManager("bridge-1", storageDir);
+      await expect(pm.loadExternal(pluginDir, {})).rejects.toThrow(
+        "must stay inside the package directory",
+      );
+    });
+
+    it("resolves the manifest main to a real file path", () => {
+      const pluginDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), "hamh-test-plugin-resolve-"),
+      );
+      tempDirs.push(pluginDir);
+      fs.mkdirSync(path.join(pluginDir, "dist"));
+      fs.writeFileSync(path.join(pluginDir, "dist", "plugin.js"), "export {};");
+
+      expect(
+        resolvePluginEntry(pluginDir, {
+          name: "resolve-plugin",
+          main: "dist/plugin.js",
+        }),
+      ).toBe(path.join(fs.realpathSync(pluginDir), "dist", "plugin.js"));
+    });
+
+    it("should reject a main entry that symlinks out of the package", async () => {
+      const base = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-symlink-"));
+      tempDirs.push(base);
+      const pluginDir = path.join(base, "pkg");
+      fs.mkdirSync(path.join(pluginDir, "dist"), { recursive: true });
+      fs.writeFileSync(
+        path.join(base, "outside.js"),
+        "export default class Outside {}",
+      );
+      fs.writeFileSync(
+        path.join(pluginDir, "package.json"),
+        JSON.stringify({
+          name: "symlink-plugin",
+          version: "0.1.0",
+          main: "dist/plugin.js",
+          type: "module",
+        }),
+      );
+      fs.symlinkSync(
+        path.join(base, "outside.js"),
+        path.join(pluginDir, "dist", "plugin.js"),
+      );
+
+      const pm = new PluginManager("bridge-1", storageDir);
+      await expect(pm.loadExternal(pluginDir, {})).rejects.toThrow(
+        "must stay inside the package directory",
+      );
+    });
+
+    it("should reject a main entry reached through a symlinked directory", async () => {
+      const base = fs.mkdtempSync(
+        path.join(os.tmpdir(), "hamh-test-symlinkdir-"),
+      );
+      tempDirs.push(base);
+      const pluginDir = path.join(base, "pkg");
+      fs.mkdirSync(pluginDir, { recursive: true });
+      fs.mkdirSync(path.join(base, "elsewhere"));
+      fs.writeFileSync(
+        path.join(base, "elsewhere", "plugin.js"),
+        "export default class Outside {}",
+      );
+      fs.writeFileSync(
+        path.join(pluginDir, "package.json"),
+        JSON.stringify({
+          name: "symlinkdir-plugin",
+          version: "0.1.0",
+          main: "dist/plugin.js",
+          type: "module",
+        }),
+      );
+      fs.symlinkSync(
+        path.join(base, "elsewhere"),
+        path.join(pluginDir, "dist"),
+      );
+
+      const pm = new PluginManager("bridge-1", storageDir);
+      await expect(pm.loadExternal(pluginDir, {})).rejects.toThrow(
+        "must stay inside the package directory",
+      );
+    });
+
     it("should reject plugin without package.json", async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hamh-test-nopkg-"));
       tempDirs.push(dir);
@@ -449,7 +1077,8 @@ export default class TestPlugin {
   });
 
   describe("shutdown safety", () => {
-    it("should not call onShutdown on plugins that failed to start", async () => {
+    // A crashed onStart may have opened timers or sockets before it threw.
+    it("calls onShutdown on a plugin whose onStart threw", async () => {
       const pm = new PluginManager("bridge-1", storageDir);
       const onShutdown = vi.fn(async () => {});
 
@@ -465,7 +1094,84 @@ export default class TestPlugin {
       await pm.startAll();
       await pm.shutdownAll("test");
 
-      expect(onShutdown).not.toHaveBeenCalled();
+      expect(onShutdown).toHaveBeenCalledTimes(1);
+    });
+
+    it("calls onShutdown on a plugin whose onStart never settled", async () => {
+      vi.useFakeTimers();
+      try {
+        const pm = new PluginManager("bridge-1", storageDir);
+        const onShutdown = vi.fn(async () => {});
+        await pm.registerBuiltIn(
+          createMockPlugin({
+            onStart: () => new Promise(() => {}),
+            onShutdown,
+          }),
+        );
+
+        const start = pm.startAll();
+        await vi.advanceTimersByTimeAsync(10_000);
+        await start;
+        await pm.shutdownAll("test");
+
+        expect(onShutdown).toHaveBeenCalledWith("test");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("shuts a failed start down before enable starts it again", async () => {
+      const pm = new PluginManager("bridge-1", storageDir);
+      const calls: string[] = [];
+      await pm.registerBuiltIn(
+        createMockPlugin({
+          name: "restart-plugin",
+          onStart: async () => {
+            calls.push("start");
+            if (calls.length === 1) throw new Error("startup crash");
+          },
+          onShutdown: async () => {
+            calls.push("shutdown");
+          },
+        }),
+      );
+
+      await pm.startAll();
+      await pm.enablePlugin("restart-plugin");
+      await pm.shutdownAll("test");
+
+      expect(calls).toEqual(["start", "shutdown", "start", "shutdown"]);
+    });
+
+    it("unmounts what a failed start registered before enable starts it again", async () => {
+      const pm = new PluginManager("bridge-1", storageDir);
+      const events: string[] = [];
+      pm.onDeviceUnregistered = async (_name, deviceId) => {
+        events.push(`unregister ${deviceId}`);
+      };
+      let starts = 0;
+      await pm.registerBuiltIn(
+        createMockPlugin({
+          name: "restart-plugin",
+          onStart: async (ctx: PluginContext) => {
+            await ctx.registerDevice({
+              id: "dev-1",
+              name: "Device",
+              deviceType: "on_off_light",
+              clusters: [{ clusterId: "onOff", attributes: { onOff: false } }],
+            });
+            events.push("start");
+            if (++starts === 1) throw new Error("startup crash");
+          },
+          onShutdown: async () => {},
+        }),
+      );
+
+      await pm.startAll();
+      await pm.enablePlugin("restart-plugin");
+
+      expect(events).toEqual(["start", "unregister dev-1", "start"]);
+      expect(pm.getDevices("restart-plugin")).toHaveLength(1);
     });
   });
 
@@ -656,6 +1362,28 @@ export default class TestPlugin {
       await pm.startAll();
 
       expect(startOrder).toEqual(["first", "crashing", "third"]);
+    });
+
+    it("survives a plugin whose getCurrentConfig or getConfigSchema throws", async () => {
+      const pm = new PluginManager("bridge-1", storageDir);
+      const onConfigChanged = vi.fn(async () => {});
+      await pm.registerBuiltIn({
+        ...createMockPlugin({ name: "bad-config", onConfigChanged }),
+        getCurrentConfig: () => {
+          throw new Error("boom");
+        },
+        getConfigSchema: () => {
+          throw new Error("boom");
+        },
+      });
+      const onStart = vi.fn(async () => {});
+      await pm.registerBuiltIn(createMockPlugin({ name: "after", onStart }));
+
+      await pm.startAll();
+      expect(onStart).toHaveBeenCalledTimes(1);
+      expect(pm.getConfigSchema("bad-config")).toBeUndefined();
+      await expect(pm.updateConfig("bad-config", { a: 1 })).resolves.toBe(true);
+      expect(onConfigChanged).toHaveBeenCalledWith({ a: 1 });
     });
   });
 });

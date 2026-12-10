@@ -2,6 +2,7 @@ import type { HomeAssistantEntityInformation } from "@home-assistant-matter-hub/
 import { CarbonMonoxideConcentrationMeasurementServer as Base } from "@matter/main/behaviors";
 import { ConcentrationMeasurement } from "@matter/main/clusters";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
+import { numericState } from "../../utils/numeric-state.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 
 const CarbonMonoxideConcentrationMeasurementServerBase = Base.with(
@@ -33,7 +34,10 @@ export class CarbonMonoxideConcentrationMeasurementServer extends CarbonMonoxide
     await super.initialize();
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update, { offline: true });
+    this.reactTo(homeAssistant.onChange, this.update, {
+      offline: true,
+      lock: true,
+    });
   }
 
   private update(entity: HomeAssistantEntityInformation) {
@@ -41,11 +45,7 @@ export class CarbonMonoxideConcentrationMeasurementServer extends CarbonMonoxide
       return;
     }
     const state = entity.state.state;
-    let measuredValue: number | null = null;
-
-    if (state != null && !Number.isNaN(+state)) {
-      measuredValue = +state;
-    }
+    const measuredValue = numericState(state);
 
     applyPatchState(this.state, { measuredValue });
   }

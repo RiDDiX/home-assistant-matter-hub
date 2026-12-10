@@ -2,8 +2,8 @@ import {
   type SensorDeviceAttributes,
   SensorDeviceClass,
 } from "@home-assistant-matter-hub/common";
+import { Logger } from "@matter/general";
 import type { EndpointType } from "@matter/main";
-import { DeviceTypeId } from "@matter/main/types";
 import { diagnosticEventBus } from "../../../../services/diagnostics/diagnostic-event-bus.js";
 import type { HomeAssistantEntityBehavior } from "../../../behaviors/home-assistant-entity-behavior.js";
 import { AirQualitySensorType } from "./devices/air-quality-sensor.js";
@@ -23,27 +23,26 @@ import { Pm25SensorType } from "./devices/pm25-sensor.js";
 import { PressureSensorType } from "./devices/pressure-sensor.js";
 import { RadonSensorType } from "./devices/radon-sensor.js";
 import {
-  TemperatureHumidityPressureSensorType,
-  TemperatureHumidityPressureSensorWithBatteryType,
-  TemperatureHumiditySensorType,
-  TemperatureHumiditySensorWithBatteryType,
-} from "./devices/temperature-humidity-sensor.js";
-import {
-  TemperaturePressureSensorType,
-  TemperaturePressureSensorWithBatteryType,
-} from "./devices/temperature-pressure-sensor.js";
-import {
   TemperatureSensorType,
   TemperatureSensorWithBatteryType,
 } from "./devices/temperature-sensor.js";
 import { TvocSensorType } from "./devices/tvoc-sensor.js";
 
-// Device type entries for the descriptor's deviceTypeList.
-// Flat endpoints with multiple sensor clusters need all device types listed
-// so controllers like SmartThings properly display each measurement (#214).
-const tempDt = { deviceType: DeviceTypeId(0x0302), revision: 2 };
-const humidityDt = { deviceType: DeviceTypeId(0x0307), revision: 2 };
-const pressureDt = { deviceType: DeviceTypeId(0x0305), revision: 2 };
+const logger = Logger.get("SensorDevice");
+
+// Every refresh retries a skipped entity, so say why only once per process.
+const reportedSkips = new Set<string>();
+
+function reportSkipped(
+  entityId: string,
+  message: string,
+  details: Record<string, unknown>,
+) {
+  if (reportedSkips.has(entityId)) return;
+  reportedSkips.add(entityId);
+  logger.debug(message);
+  diagnosticEventBus.emit("entity_warning", message, { entityId, details });
+}
 
 export function SensorDevice(
   homeAssistantEntity: HomeAssistantEntityBehavior.State,
@@ -54,47 +53,7 @@ export function SensorDevice(
   const mapping = homeAssistantEntity.mapping;
 
   if (deviceClass === SensorDeviceClass.temperature) {
-    const hasHumidity = !!mapping?.humidityEntity;
-    const hasPressure = !!mapping?.pressureEntity;
-    const hasBattery = !!mapping?.batteryEntity;
-
-    if (hasHumidity && hasPressure && hasBattery) {
-      return TemperatureHumidityPressureSensorWithBatteryType.set({
-        homeAssistantEntity,
-        descriptor: { deviceTypeList: [tempDt, humidityDt, pressureDt] },
-      });
-    }
-    if (hasHumidity && hasPressure) {
-      return TemperatureHumidityPressureSensorType.set({
-        homeAssistantEntity,
-        descriptor: { deviceTypeList: [tempDt, humidityDt, pressureDt] },
-      });
-    }
-    if (hasHumidity && hasBattery) {
-      return TemperatureHumiditySensorWithBatteryType.set({
-        homeAssistantEntity,
-        descriptor: { deviceTypeList: [tempDt, humidityDt] },
-      });
-    }
-    if (hasHumidity) {
-      return TemperatureHumiditySensorType.set({
-        homeAssistantEntity,
-        descriptor: { deviceTypeList: [tempDt, humidityDt] },
-      });
-    }
-    if (hasPressure && hasBattery) {
-      return TemperaturePressureSensorWithBatteryType.set({
-        homeAssistantEntity,
-        descriptor: { deviceTypeList: [tempDt, pressureDt] },
-      });
-    }
-    if (hasPressure) {
-      return TemperaturePressureSensorType.set({
-        homeAssistantEntity,
-        descriptor: { deviceTypeList: [tempDt, pressureDt] },
-      });
-    }
-    if (hasBattery) {
+    if (mapping?.batteryEntity) {
       return TemperatureSensorWithBatteryType.set({ homeAssistantEntity });
     }
     return TemperatureSensorType.set({ homeAssistantEntity });
@@ -160,8 +119,8 @@ export function SensorDevice(
     deviceClass === SensorDeviceClass.voltage ||
     deviceClass === SensorDeviceClass.current
   ) {
-    // Consumption sensors default to ElectricalMeter (0x0514), which Google and
-    // SmartThings render. SolarPower (0x0017) stays behind the solar_power /
+    // Consumption sensors default to ElectricalMeter (0x0514), which Google
+    // renders. SolarPower (0x0017) needs the solar_power /
     // electrical_sensor overrides for generation.
     return ElectricalMeterType.set({ homeAssistantEntity });
   }
@@ -173,14 +132,19 @@ export function SensorDevice(
     }
     return BatterySensorType.set({ homeAssistantEntity });
   }
+  const entityId = homeAssistantEntity.entity.entity_id;
   if (deviceClass) {
-    diagnosticEventBus.emit(
-      "entity_warning",
-      `Sensor "${homeAssistantEntity.entity.entity_id}" has unsupported device_class "${deviceClass}", skipped`,
-      {
-        entityId: homeAssistantEntity.entity.entity_id,
-        details: { device_class: deviceClass },
-      },
+    reportSkipped(
+      entityId,
+      `Sensor "${entityId}" has unsupported device_class "${deviceClass}", skipped`,
+      { device_class: deviceClass },
+    );
+  } else {
+    const unit = attributes.unit_of_measurement;
+    reportSkipped(
+      entityId,
+      `Sensor "${entityId}" has no device_class${unit ? ` (unit "${unit}")` : ""}, skipped. Set a device class in Home Assistant or pick a Matter device type for it in the bridge's entity mapping`,
+      { unit_of_measurement: unit },
     );
   }
   return undefined;

@@ -24,12 +24,32 @@ export const MATTER_TRAFFIC_FACILITIES = new Set([
   "MessageExchange",
   "MessageChannel",
   "ServerSubscription",
-  "IncomingInteractionServerMessenger",
+  "InteractionMessenger",
   "ExchangeManager",
   // Rejected invokes (UnsupportedEndpoint and friends) log here at INFO; a
   // controller aiming at a stale endpoint number is invisible without it (#423).
   "CommandInvokeResponse",
+  // Pairing and session setup, so the export shows whether a controller ever
+  // tried (#477, #478). Commissioning stays out, it logs the passcode.
+  "CaseServer",
+  "PaseServer",
+  "FailsafeContext",
+  // Camera plugin, so the export shows WebRTC offers and stream setup (#539).
+  "CameraPlugin",
+  "CameraWebRtc",
+  "CameraWebRtcRequestor",
 ]);
+
+// ProtocolService logs invoke arguments at INFO, PINs and keys included.
+const secretFieldPattern =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: ansi escapes around keys and values
+  /(?<=^|[^A-Za-z0-9]|\x1b\[[0-9;]*m)(pinCode|credentialData|epochKey[012]|ipkValue|pakePasscodeVerifier)((?:\x1b\[[0-9;]*m)*: (?:\x1b\[[0-9;]*m)*)(?:[0-9a-f]{2})+(?![0-9A-Za-z])/g;
+
+export function maskSecrets(text: string): string {
+  return text.replace(secretFieldPattern, "$1$2[redacted]");
+}
+
+const maskedWrite = Symbol("hamh.maskedWrite");
 
 export function categoryFor(facility: string): string | undefined {
   return MATTER_TRAFFIC_FACILITIES.has(facility) ? "matter-traffic" : undefined;
@@ -76,6 +96,7 @@ export interface LoggerServiceProps {
 
 export class LoggerService {
   private readonly _level: LogLevel = MatterLogLevel.INFO;
+  private readonly _protocolLevel: LogLevel;
   private readonly _jsonOutput: boolean;
   private readonly customLogLevelMapping: Record<
     CustomLogLevel,
@@ -92,6 +113,7 @@ export class LoggerService {
       (this._level as MatterLogLevel);
     // quiet matter.js packet-payload facilities unless explicitly asked for
     const protocolLevel = logLevelFromString(options.protocolLevel ?? "info");
+    this._protocolLevel = protocolLevel;
     const resolvedProtocolLevel =
       this.customLogLevelMapping[protocolLevel as CustomLogLevel] ??
       (protocolLevel as MatterLogLevel);
@@ -124,6 +146,26 @@ export class LoggerService {
         });
       },
     });
+    for (const name in Logger.destinations) {
+      const dest = Logger.destinations[name];
+      const write = dest.write as LogDestination["write"] & {
+        [maskedWrite]?: true;
+      };
+      if (write[maskedWrite]) continue;
+      dest.write = Object.assign(
+        (text: string, message: Parameters<typeof write>[1]) =>
+          write.call(dest, maskSecrets(text), message),
+        { [maskedWrite]: true as const },
+      );
+    }
+  }
+
+  get level(): string {
+    return logLevelToString(this._level);
+  }
+
+  get protocolLevel(): string {
+    return logLevelToString(this._protocolLevel);
   }
 
   get(name: string): BetterLogger;

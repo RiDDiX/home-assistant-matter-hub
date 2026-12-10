@@ -30,7 +30,7 @@ You can access the bridge configuration by opening the web UI:
 > See [this guide](../guides/connect-multiple-fabrics.md) for details how to set this up.
 
 > [!WARNING]
-> Alexa only completes pairing on port `5540`. On any other port the pairing rolls back about 20 seconds after AddNOC (#401), so only the bridge currently on `5540` can complete Alexa pairing.
+> Alexa reliably completes pairing only on port `5540`. On another port the pairing usually rolls back about 20 seconds after AddNOC (#401); a few setups paired on other ports, so treat `5540` as the safe choice for the bridge Alexa uses.
 >
 > Recommended multi-bridge setup: keep one bridge on `5540`, widen its filters to cover every entity Alexa should see, and pair Alexa with it. Other controllers are not limited to `5540`, so they can pair the other bridges or join the `5540` bridge as an extra fabric (see [this guide](../guides/connect-multiple-fabrics.md)).
 >
@@ -94,6 +94,7 @@ A include- or exclude-item is an object having a `type` and a `value` property.
 **Regex** uses full JavaScript regular expressions:
 - More powerful for complex patterns
 - Example: `^(light|switch)\.kitchen_.*` matches kitchen lights and switches
+- Every regex rule is evaluated with a 2 second budget. The filter preview rejects a pattern that takes longer. A running bridge keeps its devices and logs an error, a bridge that starts with such a filter shows as Failed with the reason.
 
 ### Any Field Regex
 
@@ -296,20 +297,27 @@ Feature flags control advanced behavior of the bridge. Configure them in the **B
 
 | Feature Flag | Description | Default |
 |--------------|-------------|---------|
-| `autoComposedDevices` | Master toggle: combines related entities (battery, humidity, pressure, power, energy) into single Matter endpoints. **WARNING: Breaking change - see above.** | `false` |
-| `autoBatteryMapping` | Automatically combines battery sensors with their parent device | `false` |
-| `autoHumidityMapping` | Automatically combines humidity sensors with temperature sensors | `true` |
-| `autoPressureMapping` | Automatically combines pressure sensors with temperature sensors | `true` |
+| `autoComposedDevices` | A temperature sensor with its humidity and pressure sensors becomes one device with a sub-device per reading, battery on the parent. With the flag off, the measurements use separate endpoints. Forces battery, humidity and pressure auto-mapping on, unlocks Composed Sub-Entities and air purifier grouping. **WARNING: Breaking change - see above.** | `false` |
+| `autoBatteryMapping` | Automatically combines battery sensors with their parent device. With several battery sensors on one device, the first one that has a value is mapped and kept, even while it is unavailable, until it is removed or disabled; set the battery entity in the entity mapping to choose another | `false` |
+| `autoHumidityMapping` | Automatically includes a humidity sensor from the same Home Assistant device as a selected temperature sensor | `true` |
+| `autoPressureMapping` | Automatically includes a pressure sensor from the same Home Assistant device as a selected temperature sensor | `true` |
 | `autoForceSync` | Periodically push all device states to controllers every 90 seconds. Enable if devices get out of sync. | `false` |
-| `coverSwapOpenClose` | Swap open/close commands for covers (fixes reversed Alexa commands) | `false` |
-| `coverDoNotInvertPercentage` | Skip percentage inversion for covers (not Matter-compliant) | `false` |
-| `coverUseHomeAssistantPercentage` | Use HA percentages directly (Alexa-friendly) | `false` |
+| `coverSwapOpenClose` | Swap open and close commands for all covers on the bridge and report the HA percentage. To swap only the commands, set it per cover in Entity Mapping instead | `false` |
+| `coverDoNotInvertPercentage` | Same effect on the numbers as `coverUseHomeAssistantPercentage`, kept for older setups (not Matter-compliant) | `false` |
+| `coverUseHomeAssistantPercentage` | Controllers show the same percentage as HA. Exactly 0% and 100% act as open and close. Use this for Alexa (not Matter-compliant) | `false` |
 | `includeHiddenEntities` | Include entities marked as hidden in Home Assistant | `false` |
+| `stableIdentity` | Stable Device Identity: anchors each device to its Home Assistant entity registry id instead of the entity id, so renaming an entity does not re-add it in your controller. Enabling it later does not re-add existing devices. Since v2.2.0-alpha.1018 an entity that was gone from Home Assistant for longer than the 5 minute removal grace comes back on its old endpoint number | `false` |
 | `serverMode` | Expose device as standalone Matter device (required for Robot Vacuums with Apple Home/Alexa). Only ONE device per bridge! | `false` |
+| `appleAdaptiveTemperature` | Enable Apple Home Adaptive Temperature (iOS 26+) on standalone thermostats. Runs the bridge in server mode without changing your `serverMode` setting, exposes a plain `Thermostat` (`0x0301`, no `FanControl` and `OnOff`) with Apple `0x1349` extensions. The bridge identifies itself to controllers as an Aqara Thermostat Hub W200 (vendor id `0x115F`, product id `0x4801`) and Apple Home may show it under that name. Meant for a bridge paired with Apple Home only, other controllers may treat it differently; unofficial, it can stop working with any iOS update. A change takes effect after an app restart, then remove the bridge from Apple Home and pair it again. Turning it off again changes the bridge type back after a restart, so remove and re-pair the bridge in that case too. A bridge saved while the option still wrote Server Mode itself keeps Server Mode until you turn it off by hand. See [Climate](../devices/climate.md#apple-adaptive-temperature-ios-26-opt-in) | `false` |
 | `productNameFromNodeLabel` | Report the node label (custom name / friendly name / entity id) as Matter `productName`. Useful for Aqara controllers that show productName as the device name. A per-entity `customProductName` still wins. | `false` |
+| `productNameFromModel` | Report the Home Assistant device model (e.g. `Smart Lock Pro`) as Matter `productName` instead of the `model_id` (e.g. `178`). Apple Home shows `productName` as Model. `customProductName` and `productNameFromNodeLabel` still win ([#507](https://github.com/RiDDiX/home-assistant-matter-hub/discussions/507)) | `false` |
 | `preferEntityRegistryName` | Use the entity registry name (or `original_name`) as `nodeLabel` instead of the composed `friendly_name`. HA 2026.4 prefixes `friendly_name` with the device name, breaking voice commands that relied on the short entity name. `customName` still wins. | `false` |
+| `preferEntityAlias` | Use the Home Assistant entity alias (entity settings, Voice assistants, Aliases) as `nodeLabel`. With several aliases the first one is used. Home Assistant before 2026.4 does not keep alias order, so use a single alias there. `customName` still wins, the alias ranks above `preferEntityRegistryName`, entities without an alias keep their normal name ([#555](https://github.com/RiDDiX/home-assistant-matter-hub/issues/555)) | `false` |
 | `vacuumOnOff` | Add OnOff cluster to vacuum endpoints. Some Alexa setups need this for the vacuum to be discovered. Disabled by default in both Bridge Mode and Server Mode. | `false` |
-| `vacuumIncludeUnnamedRooms` | Include rooms without names in vacuum room selection | `false` |
+| `advertiseSpecVersion151` | Alexa pairing diagnostic: mask the Matter version identifiers as 1.5.1 in BasicInformation and the session parameters; the data model stays 1.6. Use on a dedicated test bridge, restart and re-pair after changing ([#449](https://github.com/RiDDiX/home-assistant-matter-hub/issues/449)) | `false` |
+| `supportTermsAndConditions` | Alexa pairing diagnostic: advertise the Matter 1.4 TermsAndConditions feature and accept `SetTcAcknowledgements` instead of rejecting it. No terms are enforced. Restart and re-pair after changing ([#449](https://github.com/RiDDiX/home-assistant-matter-hub/issues/449)) | `false` |
+| `enableMatterTcp` | Alexa pairing diagnostic: open a Matter TCP listener and advertise TCP next to UDP. Camera bridges do this automatically. Restart and re-pair after enabling, disabling needs a matterhub restart ([#449](https://github.com/RiDDiX/home-assistant-matter-hub/issues/449)) | `false` |
+| `composedPrimaryOnParent` | Applies to devices you group yourself with **Composed Sub-Entities** in the entity mapping, and needs `autoComposedDevices` on as well. Puts the primary entity on the parent endpoint instead of on an extra sub-endpoint, so the accessory announces its own device type. Without it the parent is a bare bridged node and Apple Home takes the accessory icon from one of the grouped entities, for example an outlet for a composed light. Automatically composed sensors, air purifiers and climate/fan devices are not affected. Changes the endpoint layout, so restart and re-add the grouped devices in your controller, and try it on one bridge first: Apple Home has been seen to stop listing the grouped entities once the parent carries its own device type ([#469](https://github.com/RiDDiX/home-assistant-matter-hub/issues/469)) | `false` |
 
 ## Issues with labels
 

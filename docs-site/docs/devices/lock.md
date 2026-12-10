@@ -6,7 +6,8 @@ Home Assistant `lock` entities are mapped to Matter **DoorLock** devices with PI
 
 - **Lock**, Always allowed, no PIN required
 - **Unlock**, Requires PIN if credentials are configured
-- **Unlatch / Unbolt**, Available when the HA entity supports the `OPEN` feature. Unlatch (unlock) maps to `lock.open`, unbolt maps to `lock.unlock`. Apple Home shows an "Unlatch" button.
+- **Unlock with timeout**, Unlocks through Home Assistant like Unlock and locks again when the timeout runs out
+- **Unlatch / Unbolt**, Available when the HA entity supports the `OPEN` feature. Unlatch (unlock) maps to `lock.open`, unbolt maps to `lock.unlock`. Apple Home has no Unlatch button, its Unlock opens the latch.
 
 ## State Mapping
 
@@ -36,7 +37,13 @@ Locking is always allowed without a PIN. Only the unlock action requires PIN ent
 
 ### Apple Home access code prompt
 
-After commissioning a lock with PIN support, Apple Home may show a one-time "Set Up an Access Code" prompt the first time you open the lock's details. Enter the same PIN you configured for this entity in HAMH so Apple Home and the bridge agree on the credential. If you do not want PIN prompts at all, set `disableLockPin` on the entity mapping; HAMH then advertises the lock without the PinCredential feature and Apple Home will skip the access code setup.
+After commissioning a lock with PIN support, Apple Home may show a one-time "Set Up an Access Code" prompt the first time you open the lock's details. Enter the same PIN you configured for this entity in HAMH so Apple Home and the bridge agree on the credential.
+
+`disableLockPin` only turns off the PIN check for remote unlock. The lock still offers PIN codes, so Apple Home still asks for an access code.
+
+### Lock without a keypad
+
+For a lock without a keypad, turn on **Lock has no keypad** in the entity mapping (`lockWithoutPin`). HAMH then exposes the lock without the User and PIN features, so controllers offer no access code setup. Lock, unlock and unlatch keep working. Controllers can keep the old features cached; if the prompt stays, remove the lock in the controller app and pair again. Locks without this setting are unchanged. Available since v2.0.59 (v2.1.0-alpha.925).
 
 ### Programming the physical lock (opt-in)
 
@@ -51,26 +58,28 @@ If you want a code that a controller sets or clears to also land on the physical
 
 The clear call is derived from the set service (`zwave_js.clear_lock_usercode`, `zha.clear_lock_user_code`). The slot number is passed verbatim; it defaults to `1` when only the service is set. The service targets the lock entity, so no separate target is needed.
 
-The passthrough is fire and forget: a failed physical program still reports success to the controller, so the credential stays usable for remote unlock. This is independent of `disableLockPin`.
+The physical program runs before the stored credential changes: a code the lock rejects fails the controller's command instead of being stored, and a clear the lock refuses keeps the credential instead of reporting it gone. This is independent of `disableLockPin`. Removing a user clears the physical slot also when the PIN was disabled in the web UI, and "clear all PIN credentials" (credential index 0xFFFE) clears the PIN.
 
 ## Unlatch (Unbolting)
 
 Since v2.0.25, the Unbolting feature is automatically enabled when your HA lock entity supports the `OPEN` feature (reported in `supported_features`).
 
 When enabled:
-- Apple Home shows an "Unlatch" button alongside Lock/Unlock
 - Unlatch (unlock) calls `lock.open`; unbolt (Google's "open door when unlocking" off) calls `lock.unlock`
+- Apple Home has no Unlatch button, only Lock and Unlock ([#514](https://github.com/RiDDiX/home-assistant-matter-hub/issues/514)). Apple only knows the plain unlock command, and on a lock with Unbolting that command pulls the latch, so Unlock in Apple Home calls `lock.open`
 - Useful for door openers, electric strikes, and motorized locks with separate unlatch capability
 
 ## Compatibility
 
 | Controller | Lock | Unlock | PIN Entry | Unlatch |
 |------------|------|--------|-----------|---------|
-| Apple Home | ✅ | ✅ | ✅ | ✅ |
-| Google Home | ✅ | ⚠️ | ⚠️ | ❌ |
+| Apple Home | ✅ | ✅ | ✅ | ⚠️ |
+| Google Home | ✅ | ⚠️ | ⚠️ | ✅ |
 | Amazon Alexa | ✅ | ✅ | ⚠️ | ❌ |
 
-> **Google Home** has disabled voice unlock for Matter locks (Google policy). You can still unlock via the Google Home app.
+> **Apple Home** shows no Unlatch button. On a lock with `OPEN`, Unlock is the unlatch.
+>
+> **Google Home** has disabled voice unlock for Matter locks (Google policy). You can still unlock via the Google Home app. Its "Open door when unlocking" setting picks unlatch or unbolt ([#397](https://github.com/RiDDiX/home-assistant-matter-hub/issues/397)).
 >
 > **PIN entry** support varies by controller. Apple Home has the best PIN code support.
 
@@ -82,7 +91,9 @@ When enabled:
 2. Try unlocking via the controller app (not voice) to see if a PIN prompt appears
 3. Google Home blocks voice unlock for Matter locks by policy
 
-### Unlatch button not showing in Apple Home
+### No Unlatch button in Apple Home
+
+Apple Home has no Unlatch button for Matter locks, whatever the bridge advertises ([#514](https://github.com/RiDDiX/home-assistant-matter-hub/issues/514)). On a lock with `OPEN`, Unlock in Apple Home already pulls the latch (`lock.open`). If the door does not open:
 
 1. Verify your HA lock entity supports the `OPEN` feature (check `supported_features` in Developer Tools → States)
 2. Remove and re-add the device in Apple Home (device capabilities changed)

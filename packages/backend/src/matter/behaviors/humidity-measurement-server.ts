@@ -22,7 +22,10 @@ class HumidityMeasurementServerBase extends Base {
     await super.initialize();
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update, { offline: true });
+    this.reactTo(homeAssistant.onChange, this.update, {
+      offline: true,
+      lock: true,
+    });
   }
 
   private update(entity: HomeAssistantEntityInformation) {
@@ -48,7 +51,8 @@ class HumidityMeasurementServerBase extends Base {
     if (humidity == null) {
       return null;
     }
-    return Math.round(humidity * 100);
+    // Saturated sensors report above 100, and the 0..10000 window rejects it
+    return Math.round(Math.min(100, Math.max(0, humidity)) * 100);
   }
 }
 

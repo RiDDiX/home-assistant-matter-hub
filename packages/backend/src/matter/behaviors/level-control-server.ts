@@ -1,17 +1,37 @@
 import type { HomeAssistantEntityInformation } from "@home-assistant-matter-hub/common";
-import { Logger } from "@matter/general";
+import { classifyController } from "@home-assistant-matter-hub/common";
+import {
+  type Duration,
+  type Environment,
+  Logger,
+  Seconds,
+} from "@matter/general";
+import type { FabricIndex } from "@matter/main";
 // OnOffServer comes from matter.js, not from ./on-off-server.js, because that
 // module already imports this one and the cycle would break at load time.
-import {
-  LevelControlServer as Base,
-  OnOffServer,
-} from "@matter/main/behaviors";
+import { OnOffServer } from "@matter/main/behaviors";
 import { LevelControl } from "@matter/main/clusters/level-control";
+import { FabricManager } from "@matter/main/protocol";
 import { BridgeDataProvider } from "../../services/bridges/bridge-data-provider.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
 import type { FeatureSelection } from "../../utils/feature-selection.js";
+import { DefaultTransitionLevelControlServer as Base } from "./default-transition-level-control-server.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
+import { setOptimisticOnOff } from "./on-off-server.js";
 import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
+
+// Which controller sent the current command, resolved through its fabric.
+// Unknown for a local write or a fabric the node does not know, and unknown
+// never counts as Alexa (#460).
+export function commandFromAlexa(
+  context: { fabric?: FabricIndex },
+  env: Environment,
+): boolean {
+  const fabricIndex = context.fabric;
+  if (fabricIndex == null) return false;
+  const fabric = env.maybeGet(FabricManager)?.maybeFor(fabricIndex);
+  return fabric != null && classifyController(fabric.rootVendorId) === "alexa";
+}
 
 // Track when lights were turned on to detect Alexa's brightness reset pattern
 const lastTurnOnTimestamps = new Map<string, number>();
@@ -105,7 +125,6 @@ const FeaturedBase = Base.with("OnOff", "Lighting");
 
 export class LevelControlServerBase extends FeaturedBase {
   declare state: LevelControlServerBase.State;
-  private pendingTransitionTime: number | undefined;
 
   override async initialize() {
     // Set default values BEFORE super.initialize() to prevent validation errors.
@@ -133,7 +152,14 @@ export class LevelControlServerBase extends FeaturedBase {
     }
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update);
+    this.reactTo(homeAssistant.onChange, this.update, { lock: true });
+    this.reactTo(homeAssistant.events.actionFailed, this.dropOptimistic);
+  }
+
+  private dropOptimistic() {
+    optimisticLevelState.delete(
+      this.agent.get(HomeAssistantEntityBehavior).entityId,
+    );
   }
 
   private update(entity: HomeAssistantEntityInformation) {
@@ -182,42 +208,12 @@ export class LevelControlServerBase extends FeaturedBase {
     });
   }
 
-  // Fix for Google Home (#41): it sends moveToLevel/moveToLevelWithOnOff/step commands
-  // with transitionTime as null or completely omitted. The TLV schema is patched at startup
-  // (see patch-level-control-tlv.ts) to accept omitted fields. Here we default to 0 (instant).
-  override async moveToLevel(request: LevelControl.MoveToLevelRequest) {
-    if (request.transitionTime == null) {
-      request.transitionTime = 0;
-    }
-    this.pendingTransitionTime = request.transitionTime;
-    return super.moveToLevel(request);
-  }
-
-  override async moveToLevelWithOnOff(
-    request: LevelControl.MoveToLevelRequest,
+  override stepLogic(
+    stepMode: LevelControl.StepMode,
+    stepSize: number,
+    transitionTime: Duration | null,
+    withOnOff = false,
   ) {
-    if (request.transitionTime == null) {
-      request.transitionTime = 0;
-    }
-    this.pendingTransitionTime = request.transitionTime;
-    return super.moveToLevelWithOnOff(request);
-  }
-
-  override step(request: LevelControl.StepRequest) {
-    if (request.transitionTime == null) {
-      request.transitionTime = 0;
-    }
-    return super.step(request);
-  }
-
-  override stepWithOnOff(request: LevelControl.StepRequest) {
-    if (request.transitionTime == null) {
-      request.transitionTime = 0;
-    }
-    return super.stepWithOnOff(request);
-  }
-
-  override stepLogic(stepMode: LevelControl.StepMode, stepSize: number) {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const config = this.state.config;
     const entityId = homeAssistant.entity.entity_id;
@@ -255,6 +251,7 @@ export class LevelControlServerBase extends FeaturedBase {
 
     const targetPercent = targetLevel / this.maxLevel;
     const action = config.moveToLevelPercent(targetPercent, this.agent);
+    this.applyTransition(action, transitionTime);
 
     // Update currentLevel immediately so controllers get instant feedback
     this.state.currentLevel = targetLevel;
@@ -264,10 +261,15 @@ export class LevelControlServerBase extends FeaturedBase {
       timestamp: now,
     });
 
+    this.turnOnWithLevel(withOnOff, targetLevel, action.action);
     homeAssistant.callAction(action);
   }
 
-  override moveToLevelLogic(level: number) {
+  override moveToLevelLogic(
+    level: number,
+    transitionTime: Duration | null,
+    withOnOff = false,
+  ) {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const config = this.state.config;
     const entityId = homeAssistant.entity.entity_id;
@@ -332,9 +334,14 @@ export class LevelControlServerBase extends FeaturedBase {
     // on() followed by moveToLevel(254) within ~50ms, resetting brightness to
     // 100%. Apple Home's room-level "set to 100%" Siri command uses the same
     // on() + moveToLevel(254) pattern (#306), so this has to stay behind a
-    // feature flag, dropping the command by default breaks Apple Home.
+    // feature flag, dropping the command by default breaks Apple Home. It also
+    // only applies to the Alexa fabric: on a bridge shared with Apple Home the
+    // flag swallowed every Siri "set to 100%" (#460).
     const { featureFlags } = this.env.get(BridgeDataProvider);
-    if (featureFlags?.alexaPreserveBrightnessOnTurnOn === true) {
+    if (
+      featureFlags?.alexaPreserveBrightnessOnTurnOn === true &&
+      commandFromAlexa(this.context, this.env)
+    ) {
       const lastTurnOn = lastTurnOnTimestamps.get(entityId);
       const timeSinceTurnOn = lastTurnOn ? Date.now() - lastTurnOn : Infinity;
       if (level >= this.maxLevel && timeSinceTurnOn < 200) {
@@ -350,18 +357,21 @@ export class LevelControlServerBase extends FeaturedBase {
       homeAssistant.entity.state,
       this.agent,
     );
-    if (levelPercent === current) {
+    // Skip a level HA already shows, but not while an earlier write is still
+    // in flight: HA's stale value would swallow the newer target.
+    // Some lights keep brightness while off, so off never counts.
+    const pending = optimisticLevelState.get(entityId);
+    if (
+      homeAssistant.entity.state?.state !== "off" &&
+      current != null &&
+      Math.round(current * this.maxLevel) === level &&
+      (pending == null ||
+        Date.now() - pending.timestamp > OPTIMISTIC_TIMEOUT_MS)
+    ) {
       return;
     }
     const action = config.moveToLevelPercent(levelPercent, this.agent);
-    const transitionTimeTenths = this.pendingTransitionTime;
-    this.pendingTransitionTime = undefined;
-    if (transitionTimeTenths && transitionTimeTenths > 0) {
-      action.data = {
-        ...action.data,
-        transition: transitionTimeTenths / 10,
-      };
-    }
+    this.applyTransition(action, transitionTime);
     // Update currentLevel immediately so controllers get instant feedback
     // in the command response. Without this, Apple Home reads the stale
     // currentLevel before the HA state update arrives and reverts the UI.
@@ -372,7 +382,47 @@ export class LevelControlServerBase extends FeaturedBase {
       expectedLevel: level,
       timestamp: now,
     });
+    this.turnOnWithLevel(withOnOff, level, action.action);
     homeAssistant.callAction(action);
+  }
+
+  // Only light.turn_on takes a transition, a cover shown as a light does not
+  private applyTransition(
+    action: { action: string; data?: object },
+    transitionTime: Duration | null,
+  ) {
+    if (
+      transitionTime != null &&
+      transitionTime > 0 &&
+      action.action === "light.turn_on"
+    ) {
+      action.data = {
+        ...action.data,
+        transition: Seconds.fractionalOf(transitionTime),
+      };
+    }
+  }
+
+  // These overrides skip the matter.js OnOff coupling. Only light.turn_on is
+  // sure to turn the entity on in HA, so only then OnOff follows as on() does.
+  private turnOnWithLevel(withOnOff: boolean, level: number, action: string) {
+    if (
+      !withOnOff ||
+      action !== "light.turn_on" ||
+      level <= this.minLevel ||
+      !this.agent.has(OnOffServer)
+    ) {
+      return;
+    }
+    const onOff = this.agent.get(OnOffServer);
+    if (onOff.state.onOff) {
+      return;
+    }
+    applyPatchState(onOff.state, { onOff: true });
+    setOptimisticOnOff(
+      this.agent.get(HomeAssistantEntityBehavior).entityId,
+      true,
+    );
   }
 }
 

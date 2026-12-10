@@ -126,7 +126,6 @@
     "enterNewPassword": "Neues Passwort eingeben",
     "enableAuth": "Authentifizierung aktivieren",
     "disableAuth": "Authentifizierung deaktivieren",
-    "disableAuthMessage": "Dies entfernt den Passwortschutz der Weboberfläche. Jeder in deinem Netzwerk kann auf die Bridge-Konfiguration zugreifen und sie ändern.",
     "disableAuthConfirm": "Auth deaktivieren",
     "usernamePasswordRequired": "Benutzername und Passwort sind erforderlich",
     "authSaveFailed": "Authentifizierungseinstellungen konnten nicht gespeichert werden",
@@ -165,7 +164,9 @@
     "bridgeStatusRunning": "{{running}} läuft",
     "bridgeStatusFailed": "{{failed}} fehlgeschlagen",
     "devicesFailed": "{{count}} fehlgeschlagen",
-    "uptimeFormat": "{{time}}"
+    "uptimeFormat": "{{time}}",
+    "deviceCount": "{{count}} Geräte",
+    "fabricCount": "{{count}} Fabrics"
   },
   "bridge": {
     "name": "Bridge-Name",
@@ -340,7 +341,20 @@
     "message": "Nachricht",
     "networkInterfaces": "Netzwerkschnittstellen",
     "interfaceName": "Schnittstelle",
-    "refresh": "Aktualisieren"
+    "refresh": "Aktualisieren",
+    "controllerNode": "Node {{nodeId}}",
+    "compressedFabricId": "Komprimierte Fabric-ID",
+    "ignored": "Ignoriert",
+    "ignoreController": "Diesen Controller ignorieren",
+    "stopIgnoring": "Nicht mehr ignorieren",
+    "ignoreControllerTitle": "Diesen Controller ignorieren?",
+    "ignoreControllerMessage": "Jede Bridge schließt die Sessions von Controller {{nodeId}} ({{address}}), er kann also weder abonnieren noch Befehle senden. Die anderen Controller desselben Fabrics arbeiten weiter. Paart er gerade eine Bridge, bekommt er nach dem Pairing noch 10 Minuten, um die Geräte einzulesen. Manche Geräte können als nicht erreichbar erscheinen, bis das Ökosystem seine Befehle über einen anderen Controller schickt. Das ist experimentell: Ein Controller, der gepaart ist, aber nicht bedient wird, liegt außerhalb des normalen Matter-Verhaltens. Die eigentliche Lösung liegt beim Hersteller des Controllers, melde das Problem deshalb auch dort.",
+    "ignoredControllers": "Ignorierte Controller",
+    "ignoreSaved": "Ignorierte Controller aktualisiert",
+    "ignoreSaveFailed": "Ignorierte Controller konnten nicht gespeichert werden",
+    "ignoreName": "Name (optional)",
+    "ignoreLastController": "Kein anderer, nicht ignorierter Controller dieses Fabrics ist mit einer Bridge verbunden. Wird dieser ignoriert, hat das Fabric womöglich keinen funktionierenden Controller mehr und die Geräte können in dieser App als offline erscheinen.",
+    "ignoreListFailed": "Die ignorierten Controller konnten nicht geladen werden. Controller lassen sich erst wieder ignorieren oder freigeben, wenn die Liste geladen werden kann."
   },
   "mapping": {
     "title": "Entity-Zuordnungen",
@@ -416,7 +430,6 @@
     "configBackupNote": "Bridges müssen nach der Wiederherstellung neu kommissioniert werden.",
     "fullBackup": "Vollständiges Backup (mit Identität)",
     "fullBackupDesc": "Enthält Matter-Identitätsdateien (Schlüsselpaare, Fabric-Anmeldedaten).",
-    "fullBackupWarning": "Erhält den Kommissionierungsstatus über Wiederherstellungen hinweg. NICHT TEILEN!",
     "restoreFromBackup": "Aus Backup wiederherstellen",
     "restoreDesc": "Lade eine zuvor erstellte Backup-Datei hoch, um Bridges und Konfigurationen wiederherzustellen.",
     "restoreTitle": "Backup wiederherstellen",
@@ -448,7 +461,7 @@
     "autoBackupLabel": "Automatisches Backup",
     "autoBackupDesc": "Erstellt automatisch ein vollständiges Backup wenn die Anwendung heruntergefahren oder neu gestartet wird.",
     "retentionCount": "Backups behalten",
-    "retentionCountDesc": "Anzahl der aufzubewahrenden Backups (älteste werden automatisch gelöscht)"
+    "retentionCountDesc": "Anzahl der aufzubewahrenden automatischen Backups (älteste werden automatisch gelöscht, manuelle Backups bleiben erhalten)"
   },
   "notFound": {
     "title": "Seite nicht gefunden",
@@ -472,7 +485,8 @@
     "sortType": "Gerätetyp",
     "sortName": "Name",
     "deviceCount": "{{count}} Gerät(e)",
-    "filteredCount": "{{filtered}} von {{total}} Geräten"
+    "filteredCount": "{{filtered}} von {{total}} Geräten",
+    "fabricCount": "{{count}} Fabrics"
   },
   "diagnostics": {
     "title": "Live-Diagnose",
@@ -515,7 +529,8 @@
     "loadFailed": "Bereiche konnten nicht geladen werden",
     "creating": "Wird erstellt...",
     "created": "Erstellt",
-    "unknownError": "Unbekannter Fehler"
+    "unknownError": "Unbekannter Fehler",
+    "alreadyExists": "Hat schon eine Bridge, übersprungen"
   },
   "lockCredentials": {
     "title": "Schloss-Zugangsdaten",
@@ -528,7 +543,6 @@
     "namePlaceholder": "Haustür",
     "nameHelperText": "Anzeigename für diese Zugangsdaten",
     "entityRequired": "Entity-ID ist erforderlich",
-    "pinLength": "PIN muss 4-8 Ziffern lang sein",
     "pinDigitsOnly": "PIN darf nur Ziffern enthalten",
     "saveFailed": "Speichern fehlgeschlagen",
     "loadFailed": "Zugangsdaten konnten nicht geladen werden",
@@ -537,7 +551,8 @@
     "enable": "Aktivieren",
     "disable": "Deaktivieren",
     "confirmDeleteTitle": "Zugangsdaten löschen",
-    "confirmDeleteMessage": "Dies löscht die PIN-Zugangsdaten für {{entity}} dauerhaft. Dies kann nicht rückgängig gemacht werden."
+    "confirmDeleteMessage": "Dies löscht die PIN-Zugangsdaten für {{entity}} dauerhaft. Dies kann nicht rückgängig gemacht werden.",
+    "pinHelperText": "PIN-Code für dieses Schloss, die Länge folgt der PIN-Längen-Einstellung des Schlosses"
   },
   "labels": {
     "title": "Filterreferenz",
@@ -618,13 +633,14 @@
     "stepReview": "Überprüfen & Erstellen",
     "autoCompose": "Geräte automatisch zusammensetzen",
     "autoForceSyncFlag": "Auto-Synchronisation",
-    "invertCover": "Abdeckungsrichtung umkehren",
-    "invertCoverDescription": "Öffnen/Schließen-Richtung für Abdeckungen tauschen. Verwende dies, wenn deine Abdeckungen die falsche Position in Matter-Controllern anzeigen.",
+    "invertCover": "Öffnen/Schließen für Abdeckungen tauschen",
+    "invertCoverDescription": "Tauscht die Befehle Öffnen und Schließen für alle Abdeckungen dieser Bridge und meldet die Prozentwerte von Home Assistant. Ist nur der Prozentwert umgekehrt, nutze stattdessen \"Use Home Assistant Percentage for Covers\" in den Feature Flags der Bridge.",
     "includeHidden": "Versteckte Entities einschließen",
     "includeHiddenDescription": "Auch Entities anzeigen, die in Home Assistant als versteckt markiert sind.",
     "bridgeName": "Bridge-Name",
     "portLabel": "Port",
     "portAutoAssign": "Wird automatisch dem nächsten verfügbaren Port zugewiesen",
+    "portInvalid": "Gib einen Port zwischen 1 und 65535 ein.",
     "nameRequired": "Bitte gib einen Bridge-Namen ein",
     "createFailed": "Bridge konnte nicht erstellt werden",
     "bridgeInfoDescription": "Gib deiner Bridge einen Namen und Port.",

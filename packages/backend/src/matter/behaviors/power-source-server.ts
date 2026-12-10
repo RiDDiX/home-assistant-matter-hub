@@ -3,10 +3,21 @@ import type {
   HomeAssistantEntityState,
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
-import { PowerSourceServer as Base } from "@matter/main/behaviors";
+import {
+  type Behavior,
+  type EndpointType,
+  MutableEndpoint,
+  PowerSourceTag,
+  SupportedBehaviors,
+} from "@matter/main";
+import {
+  PowerSourceServer as Base,
+  DescriptorServer,
+} from "@matter/main/behaviors";
 import { PowerSource } from "@matter/main/clusters";
 import { EntityStateProvider } from "../../services/bridges/entity-state-provider.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
+import { numericState } from "../../utils/numeric-state.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import type { ValueGetter } from "./utils/cluster-config.js";
 
@@ -37,6 +48,13 @@ class PowerSourceServerBase extends FeaturedBase {
   override async initialize() {
     await super.initialize();
 
+    // Quieter attribute, matter.js would report it ten seconds after the
+    // write (#450).
+    const percentChanged = this.events.batPercentRemaining$Changed;
+    if (percentChanged !== undefined) {
+      percentChanged.quiet.suppressionEnabled = false;
+    }
+
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     const entityId = homeAssistant.entityId;
 
@@ -66,7 +84,10 @@ class PowerSourceServerBase extends FeaturedBase {
     }
 
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update, { offline: true });
+    this.reactTo(homeAssistant.onChange, this.update, {
+      offline: true,
+      lock: true,
+    });
   }
 
   private update(entity: HomeAssistantEntityInformation) {
@@ -75,29 +96,40 @@ class PowerSourceServerBase extends FeaturedBase {
     }
     const config = this.state.config;
     const batteryPercent = this.getBatteryPercent(config, entity.state);
+    const known = this.state.batPercentRemaining;
+    if (known != null) {
+      // Sensor blip: keep what the controller has (#450).
+      if (batteryPercent == null) {
+        return;
+      }
+      // Entity dark, sensor still reporting: take the percentage, keep the charge state.
+      if (!this.agent.get(HomeAssistantEntityBehavior).isAvailable) {
+        applyPatchState(this.state, {
+          batPercentRemaining: Math.round(batteryPercent * 2),
+          batChargeLevel: this.getChargeLevel(batteryPercent),
+        });
+        return;
+      }
+    }
     const isCharging = this.getIsCharging(config, entity.state);
 
     // batPercentRemaining is in half-percent units (0-200)
     const batPercentRemaining =
       batteryPercent != null ? Math.round(batteryPercent * 2) : null;
 
-    // Determine charge level based on percentage
-    let batChargeLevel = PowerSource.BatChargeLevel.Ok;
-    if (batteryPercent != null) {
-      if (batteryPercent <= 10) {
-        batChargeLevel = PowerSource.BatChargeLevel.Critical;
-      } else if (batteryPercent <= 20) {
-        batChargeLevel = PowerSource.BatChargeLevel.Warning;
-      }
-    }
+    const batChargeLevel = this.getChargeLevel(batteryPercent);
 
     // Determine charge state
     let batChargeState = PowerSource.BatChargeState.Unknown;
     if (isCharging === true) {
+      // without a percent the full-charge escape can never fire, so a docked
+      // robot would read IsCharging forever, stay Unknown instead (#450)
       batChargeState =
-        batteryPercent != null && batteryPercent >= 100
-          ? PowerSource.BatChargeState.IsAtFullCharge
-          : PowerSource.BatChargeState.IsCharging;
+        batteryPercent == null
+          ? PowerSource.BatChargeState.Unknown
+          : batteryPercent >= 100
+            ? PowerSource.BatChargeState.IsAtFullCharge
+            : PowerSource.BatChargeState.IsCharging;
     } else if (isCharging === false) {
       batChargeState = PowerSource.BatChargeState.IsNotCharging;
     }
@@ -111,12 +143,25 @@ class PowerSourceServerBase extends FeaturedBase {
       batChargeState = explicitChargeState;
     }
 
+    logger.debug(
+      `[${entity.entity_id}] battery=${batteryPercent ?? "n/a"} chargeState=${batChargeState}`,
+    );
     applyPatchState(this.state, {
       status: PowerSource.PowerSourceStatus.Active,
       batPercentRemaining,
       batChargeLevel,
       batChargeState,
     });
+  }
+
+  private getChargeLevel(batteryPercent: number | null) {
+    if (batteryPercent != null && batteryPercent <= 10) {
+      return PowerSource.BatChargeLevel.Critical;
+    }
+    if (batteryPercent != null && batteryPercent <= 20) {
+      return PowerSource.BatChargeLevel.Warning;
+    }
+    return PowerSource.BatChargeLevel.Ok;
   }
 
   private getBatteryPercent(
@@ -151,10 +196,28 @@ namespace PowerSourceServerBase {
 export function PowerSourceServer(config: PowerSourceConfig) {
   return PowerSourceServerBase.set({
     config,
-    // Set order to ensure PowerSource is on endpoint 0 or appropriate position
-    order: PowerSource.Cluster.id,
+    // Order is the source priority, the single source of an endpoint is 0
+    order: 0,
   });
 }
+
+/**
+ * Reads the mapped battery entity only, no attribute fallback.
+ */
+export const mappedBatteryConfig: PowerSourceConfig = {
+  getBatteryPercent: (_entity, agent) => {
+    const homeAssistant = agent.get(HomeAssistantEntityBehavior);
+    const batteryEntity = homeAssistant.state.mapping?.batteryEntity;
+    if (batteryEntity) {
+      const stateProvider = agent.env.get(EntityStateProvider);
+      const battery = stateProvider.getBatteryPercent(batteryEntity);
+      if (battery != null) {
+        return Math.max(0, Math.min(100, battery));
+      }
+    }
+    return null;
+  },
+};
 
 /**
  * Default battery config shared by all domain endpoints.
@@ -170,13 +233,9 @@ export const defaultBatteryConfig: PowerSourceConfig = {
     if (homeAssistant.state.mapping?.disableBatteryMapping) {
       return null;
     }
-    const batteryEntity = homeAssistant.state.mapping?.batteryEntity;
-    if (batteryEntity) {
-      const stateProvider = agent.env.get(EntityStateProvider);
-      const battery = stateProvider.getBatteryPercent(batteryEntity);
-      if (battery != null) {
-        return Math.max(0, Math.min(100, battery));
-      }
+    const mapped = mappedBatteryConfig.getBatteryPercent(entity, agent);
+    if (mapped != null) {
+      return mapped;
     }
 
     const attrs = entity.attributes as {
@@ -184,10 +243,7 @@ export const defaultBatteryConfig: PowerSourceConfig = {
       battery_level?: number;
     };
     const level = attrs.battery_level ?? attrs.battery;
-    if (level == null || Number.isNaN(Number(level))) {
-      return null;
-    }
-    return Number(level);
+    return numericState(level);
   },
 };
 
@@ -196,3 +252,62 @@ export const defaultBatteryConfig: PowerSourceConfig = {
  * Use this instead of duplicating the battery getter in every domain endpoint.
  */
 export const DefaultPowerSourceServer = PowerSourceServer(defaultBatteryConfig);
+
+// Wired default for device types that mandate a PowerSource (smoke/CO alarm,
+// solar) on a device without a battery. A mapped battery replaces it, see
+// withoutWiredPowerSource. EVSE keeps its own copy so that rule skips it.
+// Status, Order and Description are M; WiredCurrentType is M with WIRED.
+const WiredBase = Base.with("Wired");
+
+class WiredPowerSourceServerBase extends WiredBase {
+  override async initialize() {
+    await super.initialize();
+    // EndpointList is mandatory; controllers need this endpoint's number to
+    // associate the power source with the device.
+    const endpointNumber = this.endpoint.number;
+    if (endpointNumber != null) {
+      applyPatchState(this.state, { endpointList: [endpointNumber] });
+    }
+  }
+}
+
+export const WiredPowerSourceServer = WiredPowerSourceServerBase.set({
+  status: PowerSource.PowerSourceStatus.Active,
+  order: 0,
+  description: "Mains",
+  wiredCurrentType: PowerSource.WiredCurrentType.Ac,
+});
+
+// SolarPower wants the Grid tag next to its wired PowerSource.
+export const GridTagDescriptorServer = DescriptorServer.with("TagList").set({
+  tagList: [
+    {
+      mfgCode: null,
+      namespaceId: PowerSourceTag.Grid.namespaceId,
+      tag: PowerSourceTag.Grid.tag,
+    },
+  ],
+});
+
+/**
+ * The wired default only stands in for a missing battery. Drop it, and the
+ * Grid tag that describes it, before a battery takes over.
+ */
+export function withoutWiredPowerSource(type: EndpointType): EndpointType {
+  const behaviors = type.behaviors as Record<string, Behavior.Type>;
+  if (behaviors.powerSource !== WiredPowerSourceServer) {
+    return type;
+  }
+  const kept = Object.values(behaviors).filter(
+    (b) => b !== WiredPowerSourceServer && b !== GridTagDescriptorServer,
+  );
+  return MutableEndpoint({
+    name: type.name,
+    deviceType: type.deviceType,
+    deviceRevision: type.deviceRevision,
+    deviceClass: type.deviceClass,
+    requirements: type.requirements,
+    clientClusters: type.clientClusters,
+    behaviors: SupportedBehaviors(...kept),
+  });
+}

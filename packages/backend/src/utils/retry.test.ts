@@ -112,14 +112,34 @@ describe("CircuitBreaker", () => {
     const result = await cb.execute(() => Promise.resolve("stable"));
     expect(result).toBe("stable");
   });
+});
 
-  it("should reset manually", async () => {
+describe("CircuitBreaker isFailure", () => {
+  it("does not open on errors the caller marks as answers", async () => {
     const cb = new CircuitBreaker(1, 60000);
-    await cb.execute(() => Promise.reject(new Error("fail"))).catch(() => {});
-    expect(cb.isOpen).toBe(true);
-    cb.reset();
+    await expect(
+      cb.execute(
+        () => Promise.reject(new Error("refused")),
+        () => false,
+      ),
+    ).rejects.toThrow("refused");
     expect(cb.isOpen).toBe(false);
-    const result = await cb.execute(() => Promise.resolve("ok"));
-    expect(result).toBe("ok");
+  });
+});
+
+describe("withRetry shouldRetry", () => {
+  it("gives up immediately when the error must not be repeated", async () => {
+    const fn = vi.fn(async () => {
+      throw new Error("HA message 'call_service' timed out after 100ms");
+    });
+    await expect(
+      withRetry(fn, {
+        maxAttempts: 3,
+        baseDelayMs: 1,
+        shouldRetry: (e) =>
+          !(e instanceof Error && e.message.includes("timed out")),
+      }),
+    ).rejects.toThrow("timed out");
+    expect(fn).toHaveBeenCalledTimes(1);
   });
 });

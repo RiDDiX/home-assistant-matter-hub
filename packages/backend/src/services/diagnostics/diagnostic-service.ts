@@ -1,7 +1,8 @@
-import type {
-  DiagnosticBridgeInfo,
-  DiagnosticEntityInfo,
-  DiagnosticSnapshot,
+import {
+  type DiagnosticBridgeInfo,
+  type DiagnosticEntityInfo,
+  type DiagnosticSnapshot,
+  isServerModeBridge,
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import type { BridgeService } from "../bridges/bridge-service.js";
@@ -55,8 +56,6 @@ export class DiagnosticService {
             autoMappings.push(`Battery: ${mapping.batteryEntity}`);
           if (typeof mapping.humidityEntity === "string")
             autoMappings.push(`Humidity: ${mapping.humidityEntity}`);
-          if (typeof mapping.pressureEntity === "string")
-            autoMappings.push(`Pressure: ${mapping.pressureEntity}`);
           if (typeof mapping.powerEntity === "string")
             autoMappings.push(`Power: ${mapping.powerEntity}`);
           if (typeof mapping.energyEntity === "string")
@@ -92,18 +91,18 @@ export class DiagnosticService {
           }
         }
 
-        const entities = bridge.aggregator
-          ? this.collectEntities(bridge.aggregator)
-          : [];
+        // a server mode bridge has no aggregator, its device sits on the node
+        const entities = this.collectEntities(
+          bridge.aggregator ?? bridge.server,
+        );
 
         return {
           bridgeId: data.id,
           bridgeName: data.name,
           status: data.status,
-          uptime: Math.floor((Date.now() - this.startTime) / 1000),
           entityCount: data.deviceCount,
           sessionCount: data.commissioning?.fabrics?.length ?? 0,
-          subscriptionCount: 0,
+          serverMode: isServerModeBridge(data.featureFlags),
           featureFlags,
           entities,
         };

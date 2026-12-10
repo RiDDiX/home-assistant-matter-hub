@@ -9,10 +9,9 @@ import {
   registerRequestor,
   sendAnswer,
   sendEnd,
-  sendIceCandidates,
   setRequestorInvokeForTests,
-  unregisterAllRequestors,
   unregisterRequestor,
+  unregisterRequestorsByOwner,
 } from "./requestor-client.js";
 
 // Unit tests for the WebRtcTransportRequestor client. The matter.js exchange
@@ -167,25 +166,32 @@ describe("deferred answer delivery", () => {
     unregisterRequestor(73);
   });
 
-  it("unregisterAllRequestors clears registrations and pending deliveries", async () => {
+  it("unregisterRequestorsByOwner drops only that owner's sessions (#439 review)", async () => {
     const cap = capturing(true);
     setRequestorInvokeForTests(cap.fn);
-    registerRequestor(71, {
+    const mine = {};
+    const other = {};
+    registerRequestor(track(74), {
       session: session(false),
       requestorEndpoint: EndpointNumber(1),
       env,
+      owner: mine,
     });
-    registerRequestor(72, {
+    registerRequestor(track(75), {
       session: session(false),
       requestorEndpoint: EndpointNumber(1),
       env,
+      owner: other,
     });
-    deliverAnswerDeferred(71, "sdp", async () => {});
-    unregisterAllRequestors();
+    deliverAnswerDeferred(74, "sdp", async () => {});
+
+    unregisterRequestorsByOwner(mine);
 
     await delay(60);
+    // 74's pending delivery was cancelled with its registration.
     expect(cap.invocations).toHaveLength(0);
-    expect(await sendAnswer(72, "sdp")).toBe(false);
+    expect(await sendAnswer(74, "sdp")).toBe(false);
+    expect(await sendAnswer(75, "sdp")).toBe(true);
   });
 });
 
@@ -206,28 +212,6 @@ describe("requestor send helpers", () => {
     expect(req.command).toBe("answer");
     expect(req.endpoint).toBe(EndpointNumber(2));
     expect(req.fields).toEqual({ webRtcSessionId: 20, sdp: "v=0 the-answer" });
-  });
-
-  it("sendIceCandidates builds the iceCandidates command", async () => {
-    const cap = capturing();
-    setRequestorInvokeForTests(cap.fn);
-    registerRequestor(track(21), {
-      session: session(false),
-      requestorEndpoint: EndpointNumber(2),
-      env,
-    });
-    const candidates = [
-      { candidate: "candidate:1 1 udp", sdpMid: "0", sdpmLineIndex: 0 },
-    ];
-
-    await sendIceCandidates(21, candidates);
-
-    const req = cap.invocations[0].request;
-    expect(req.command).toBe("iceCandidates");
-    expect(req.fields).toEqual({
-      webRtcSessionId: 21,
-      iceCandidates: candidates,
-    });
   });
 
   it("sendEnd builds the end command with the reason", async () => {

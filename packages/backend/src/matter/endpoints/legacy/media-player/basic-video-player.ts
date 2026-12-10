@@ -15,11 +15,14 @@ import { MediaPlayerPowerOnOffServer } from "./behaviors/media-player-power-on-o
 
 // BasicVideoPlayerDevice (deviceType 40) for TVs
 // Required behaviors: onOff, mediaPlayback, keypadInput
+// MediaPlayback stays even without PLAY/PAUSE, the bare matter.js server has
+// no currentState and the endpoint fails to initialize.
 const VideoPlayerEndpointType = BasicVideoPlayerDevice.with(
   BasicInformationServer,
   IdentifyServer,
   HomeAssistantEntityBehavior,
   MediaPlayerKeypadInputServer,
+  MediaPlayerMediaPlaybackServer,
 );
 
 export function VideoPlayerDevice(
@@ -29,28 +32,11 @@ export function VideoPlayerDevice(
     .attributes as MediaPlayerDeviceAttributes;
   const supportedFeatures = attributes.supported_features ?? 0;
 
-  let device = VideoPlayerEndpointType;
-
-  // Add power control if supported
-  const supportsPower =
-    testBit(supportedFeatures, MediaPlayerDeviceFeature.TURN_ON) &&
-    testBit(supportedFeatures, MediaPlayerDeviceFeature.TURN_OFF);
-  if (supportsPower) {
-    device = device.with(MediaPlayerPowerOnOffServer);
-  }
-
-  // Add playback controls if play or pause is supported
-  const supportsPlay = testBit(
-    supportedFeatures,
-    MediaPlayerDeviceFeature.PLAY,
+  // OnOff is mandatory, without the HA-bound server matter.js keeps its own
+  // that flips locally and never follows HA.
+  let device = VideoPlayerEndpointType.with(
+    MediaPlayerPowerOnOffServer(supportedFeatures),
   );
-  const supportsPause = testBit(
-    supportedFeatures,
-    MediaPlayerDeviceFeature.PAUSE,
-  );
-  if (supportsPlay || supportsPause) {
-    device = device.with(MediaPlayerMediaPlaybackServer);
-  }
 
   if (testBit(supportedFeatures, MediaPlayerDeviceFeature.SELECT_SOURCE)) {
     device = device.with(MediaPlayerMediaInputServer);

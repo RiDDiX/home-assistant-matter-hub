@@ -402,7 +402,7 @@ describe("#429 optimistic movement bringup", () => {
 // Matter target that matter.js pre-writes (WindowCoveringServer.ts:522/:546), but
 // the stored current is not always in Matter space. Under the Alexa profile flag
 // coverUseHomeAssistantPercentage the read path skips inversion
-// (cover-position-utils.ts:17-20), and a per-entity coverSwapOpenClose sends the
+// (isCoverPositionInverted), and a per-entity coverSwapOpenClose sends the
 // cover to the opposite end without un-inverting the reads
 // (cover-window-covering-server.ts:146-152). Both park the axis nowhere near the
 // target, so the optimistic status stuck until the 120s timer.
@@ -588,6 +588,33 @@ describe("#429 binary cover percentage moves", () => {
     expect(state(endpoint).currentPositionLiftPercent100ths).toBe(0);
     expect(state(endpoint).targetPositionLiftPercent100ths).toBe(0);
   });
+
+  // The swap already lives in the position space, the end follows from there.
+  it("bridge swap: mid-range percentage goes to the end a position cover would", async () => {
+    setFeatureFlags({ coverSwapOpenClose: true });
+    const endpoint = await mount("open", 100, undefined, {
+      supportedFeatures: BINARY_COVER,
+    });
+    calls.length = 0;
+
+    await goToLift(endpoint, 3000); // no inversion: HA 30 => close
+    await delay(500);
+    expect(calls.map((c) => c.action)).toEqual(["cover.close_cover"]);
+  });
+
+  it("per-entity swap: mid-range percentage goes to the end a position cover would", async () => {
+    const endpoint = await mount(
+      "closed",
+      0,
+      { entityId: "cover.blind", coverSwapOpenClose: true },
+      { supportedFeatures: BINARY_COVER },
+    );
+    calls.length = 0;
+
+    await goToLift(endpoint, 3500); // default inversion: HA 65 => open
+    await delay(500);
+    expect(calls.map((c) => c.action)).toEqual(["cover.open_cover"]);
+  });
 });
 
 // A discrete open/close aimed at the end the cover already sits at moves
@@ -757,7 +784,7 @@ describe("#429 command logs identify the entity and the resolved flags", () => {
 
   it("u2: a per-entity swap moves the dispatch but not the position space", async () => {
     // Only the bridge-level swap flag turns inversion off
-    // (cover-position-utils.ts:22), so a per-entity swap has to log
+    // (isCoverPositionInverted), so a per-entity swap has to log
     // swapDispatch=true together with spaceInverted=true.
     const endpoint = await mount("closed", 0, {
       entityId: "cover.blind",
@@ -801,5 +828,325 @@ describe("#429 command logs identify the entity and the resolved flags", () => {
     expect(open).toBeDefined();
     expect(open).toContain("swapDispatch=");
     expect(open).toContain("spaceInverted=");
+  });
+});
+
+// #328: Apple reads the first report of a movement and infers the direction
+// from current vs target. Sending the new current in that same report made it
+// briefly draw the cover moving the wrong way, so the tick that starts a
+// movement carries status and target only.
+describe("#328 the tick that starts a movement withholds current", () => {
+  it("emits no current position on the tick that starts moving", async () => {
+    const endpoint = await mount("open", 100);
+    const cap = subscribe(endpoint);
+
+    // HA starts closing and already reports a lower position in the same tick.
+    await drive(endpoint, "closing", 80);
+
+    expect(cap.ops).toEqual([Closing]);
+    expect(cap.currents).toEqual([]);
+    expect(cap.targets.length).toBeGreaterThan(0);
+
+    // The next tick carries the position on its own.
+    await drive(endpoint, "closing", 60);
+    expect(cap.currents.length).toBeGreaterThan(0);
+  });
+});
+
+// The attribute list a controller reads at commissioning has to stay the list
+// it sees later. matter.js counts every movement in numberOfActuationsLift, a
+// persisted attribute that starts undefined, so a cover that has moved comes
+// back after a restart advertising attribute 0x0005 that it did not have when
+// the controller paired it (#456).
+describe("#456 attribute list stays stable across a restart", () => {
+  const attributeList = (endpoint: Endpoint) =>
+    (
+      (endpoint.state as Record<string, Record<string, unknown>>).windowCovering
+        .attributeList as number[]
+    )
+      .slice()
+      .sort((a, b) => a - b);
+
+  async function bootNode(nodeId: string) {
+    server = await ServerNode.create({
+      // biome-ignore lint/suspicious/noExplicitAny: env valid at runtime
+      environment: env as any,
+      id: nodeId,
+      network: { port: 0 },
+      commissioning: { passcode: 20202021, discriminator: 3840 },
+      basicInformation: { vendorId: VendorId(0xfff1), productId: 0x8000 },
+    });
+    const aggregator = new AggregatorEndpoint("aggregator");
+    await server.add(aggregator);
+    const endpoint = new Endpoint(
+      CoverDevice({ entity: coverEntity("open", 100) } as never),
+      { id: "blind" },
+    );
+    await aggregator.add(endpoint);
+    return endpoint;
+  }
+
+  it("keeps the lift attribute list identical after a move and a restart", async () => {
+    const nodeId = `cover456-node-${counter++}`;
+    const first = await bootNode(nodeId);
+    const before = attributeList(first);
+
+    await goToLift(first, 5000);
+    await drive(first, "open", 50);
+    await downOrClose(first);
+    await drive(first, "closed", 0);
+
+    await server?.close();
+    server = undefined;
+    const second = await bootNode(nodeId);
+
+    expect(attributeList(second)).toEqual(before);
+  });
+});
+
+// #512: Cover Time Based stops on open/close while moving but reverses on a
+// position, and Alexa sends open/close as the 0/10000 lift ends. The per-entity
+// coverOpenCloseAsPosition sends those ends as set_cover_position 100/0.
+describe("#512 open/close as position", () => {
+  const asPosition: EntityMappingConfig = {
+    entityId: "cover.blind",
+    coverOpenCloseAsPosition: true,
+  };
+  const sent = () =>
+    calls.map((c) => [c.action, (c.data as { position?: number })?.position]);
+
+  it("sends the lift ends as set_cover_position 100/0", async () => {
+    const endpoint = await mount("open", 50, asPosition);
+    calls.length = 0;
+    await goToLift(endpoint, 0);
+    await goToLift(endpoint, 10000);
+    expect(sent()).toEqual([
+      ["cover.set_cover_position", 100],
+      ["cover.set_cover_position", 0],
+    ]);
+  });
+
+  it("keeps open/close without the flag", async () => {
+    const endpoint = await mount("open", 50);
+    calls.length = 0;
+    await goToLift(endpoint, 0);
+    await goToLift(endpoint, 10000);
+    expect(calls.map((c) => c.action)).toEqual([
+      "cover.open_cover",
+      "cover.close_cover",
+    ]);
+  });
+
+  it("keeps open/close on a cover without set_position", async () => {
+    const endpoint = await mount("open", 100, asPosition, {
+      supportedFeatures: BINARY_COVER,
+    });
+    calls.length = 0;
+    await downOrClose(endpoint);
+    await drive(endpoint, "closed", 0, { supportedFeatures: BINARY_COVER });
+    await upOrOpen(endpoint);
+    expect(calls.map((c) => c.action)).toEqual([
+      "cover.close_cover",
+      "cover.open_cover",
+    ]);
+  });
+
+  it("follows the per-entity swap", async () => {
+    const endpoint = await mount("open", 50, {
+      ...asPosition,
+      coverSwapOpenClose: true,
+    });
+    calls.length = 0;
+    await goToLift(endpoint, 10000);
+    expect(sent()).toEqual([["cover.set_cover_position", 100]]);
+  });
+
+  it("HA-percentage flag, the open completes on the HA end", async () => {
+    setFeatureFlags({ coverUseHomeAssistantPercentage: true });
+    const endpoint = await mount("closed", 0, asPosition); // stored 0
+    const cap = subscribe(endpoint);
+    calls.length = 0;
+
+    await goToLift(endpoint, 0);
+    expect(sent()).toEqual([["cover.set_cover_position", 100]]);
+    await drive(endpoint, "open", 100); // stored 10000, not the target 0
+
+    expect(cap.ops).toEqual([Opening, Stopped]);
+    expect(state(endpoint).targetPositionLiftPercent100ths).toBe(10000);
+  });
+});
+
+// A slider dragged away and back to where the cover still sits ends on a
+// target the skip guard drops. That command has to cancel the earlier pending
+// target, or the cover still drives to the abandoned position.
+describe("slider moved back to the current position", () => {
+  it("x: lift back to current cancels the pending set_cover_position", async () => {
+    const endpoint = await mount("open", 50); // default inversion: stored 5000
+    const cap = subscribe(endpoint);
+    calls.length = 0;
+
+    await goToLift(endpoint, 6000);
+    await goToLift(endpoint, 5000);
+    await delay(500); // past the slider debounce
+
+    expect(calls).toEqual([]);
+    expect(cap.ops).toEqual([Closing, Stopped]);
+    expect(state(endpoint).targetPositionLiftPercent100ths).toBe(5000);
+  });
+
+  it("y: tilt back to current cancels the pending set_cover_tilt_position", async () => {
+    const endpoint = await mount("open", 50, undefined, {
+      supportedFeatures: LIFT_AND_TILT_WITH_POSITION,
+      haTiltPosition: 50,
+    });
+    const cap = subscribe(endpoint, "tilt");
+    calls.length = 0;
+
+    await goToTilt(endpoint, 6000);
+    await goToTilt(endpoint, 5000);
+    await delay(500);
+
+    expect(calls).toEqual([]);
+    expect(cap.ops).toEqual([Closing, Stopped]);
+    expect(state(endpoint).targetPositionTiltPercent100ths).toBe(5000);
+  });
+
+  it("x2: lift back to current after dispatch keeps the optimistic movement", async () => {
+    const endpoint = await mount("open", 50);
+    const cap = subscribe(endpoint);
+    calls.length = 0;
+
+    await goToLift(endpoint, 6000);
+    await delay(500); // dispatched, the cover is moving
+    expect(calls.length).toBe(1);
+    await goToLift(endpoint, 5000);
+
+    expect(cap.ops).toEqual([Closing]);
+  });
+});
+
+// #448: the three bridge cover flags and the tilt fallback, pinned end to end.
+describe("#448 cover percentage flags", () => {
+  // open + close + set_position + set_tilt_position, no open/close tilt
+  const SET_TILT_ONLY = LIFT_WITH_POSITION + 128; // 135
+  const tiltFixture = { supportedFeatures: SET_TILT_ONLY, haTiltPosition: 50 };
+  const sent = () =>
+    calls.map((c) => {
+      const data = c.data as { position?: number; tilt_position?: number };
+      return [c.action, data?.position ?? data?.tilt_position];
+    });
+
+  async function tiltEnds(mapping?: EntityMappingConfig) {
+    const endpoint = await mount("open", 50, mapping, tiltFixture);
+    calls.length = 0;
+    await goToTilt(endpoint, 0);
+    await goToTilt(endpoint, 10000);
+    return sent();
+  }
+
+  it("tilt fallback sends the HA end with default flags", async () => {
+    expect(await tiltEnds()).toEqual([
+      ["cover.set_cover_tilt_position", 100],
+      ["cover.set_cover_tilt_position", 0],
+    ]);
+  });
+
+  it("tilt fallback sends the HA end with the HA-percentage flag", async () => {
+    setFeatureFlags({ coverUseHomeAssistantPercentage: true });
+    expect(await tiltEnds()).toEqual([
+      ["cover.set_cover_tilt_position", 100],
+      ["cover.set_cover_tilt_position", 0],
+    ]);
+  });
+
+  it("HA-percentage flag, a tilt fallback open completes on the HA end", async () => {
+    setFeatureFlags({ coverUseHomeAssistantPercentage: true });
+    const endpoint = await mount("open", 50, undefined, tiltFixture);
+    const cap = subscribe(endpoint, "tilt");
+    calls.length = 0;
+
+    await goToTilt(endpoint, 0); // matter.js pre-writes target 0
+    expect(sent()).toEqual([["cover.set_cover_tilt_position", 100]]);
+    await drive(endpoint, "open", 50, { ...tiltFixture, haTiltPosition: 100 });
+
+    expect(cap.ops).toEqual([Opening, Stopped]);
+    expect(state(endpoint).currentPositionTiltPercent100ths).toBe(10000);
+    expect(state(endpoint).targetPositionTiltPercent100ths).toBe(10000);
+  });
+
+  it("tilt fallback follows the per-entity swap", async () => {
+    const swapped = await tiltEnds({
+      entityId: "cover.blind",
+      coverSwapOpenClose: true,
+    });
+    expect(swapped[0]).toEqual(["cover.set_cover_tilt_position", 0]);
+  });
+
+  it("tilt fallback follows the bridge swap", async () => {
+    setFeatureFlags({ coverSwapOpenClose: true });
+    expect((await tiltEnds())[0]).toEqual(["cover.set_cover_tilt_position", 0]);
+  });
+
+  it("a fractional HA position stores whole 100ths", async () => {
+    const endpoint = await mount("open", 66.7);
+    expect(state(endpoint).currentPositionLiftPercent100ths).toBe(3330);
+    expect(state(endpoint).targetPositionLiftPercent100ths).toBe(3330);
+  });
+
+  it("a fractional Matter target goes out as a whole percent", async () => {
+    const endpoint = await mount("open", 50, undefined, {
+      supportedFeatures: LIFT_AND_TILT_WITH_POSITION,
+      haTiltPosition: 50,
+    });
+    calls.length = 0;
+    await goToLift(endpoint, 3333);
+    await goToTilt(endpoint, 3333);
+    await delay(500); // past the slider debounce
+    expect(sent()).toEqual([
+      ["cover.set_cover_position", 67],
+      ["cover.set_cover_tilt_position", 67],
+    ]);
+  });
+
+  it("HA-percentage flag, the 0/10000 ends still open and close", async () => {
+    setFeatureFlags({ coverUseHomeAssistantPercentage: true });
+    const endpoint = await mount("open", 50, undefined, {
+      supportedFeatures: LIFT_AND_TILT_WITH_POSITION,
+      haTiltPosition: 50,
+    });
+    calls.length = 0;
+    await goToLift(endpoint, 0);
+    await goToLift(endpoint, 10000);
+    await goToTilt(endpoint, 0);
+    await goToTilt(endpoint, 10000);
+    expect(calls.map((c) => c.action)).toEqual([
+      "cover.open_cover",
+      "cover.close_cover",
+      "cover.open_cover_tilt",
+      "cover.close_cover_tilt",
+    ]);
+  });
+
+  it("do-not-invert flag reports and sends HA numbers", async () => {
+    setFeatureFlags({ coverDoNotInvertPercentage: true });
+    const endpoint = await mount("open", 80);
+    expect(state(endpoint).currentPositionLiftPercent100ths).toBe(8000);
+    calls.length = 0;
+    await goToLift(endpoint, 2500);
+    await delay(500); // past the slider debounce
+    expect(sent()).toEqual([["cover.set_cover_position", 25]]);
+  });
+
+  it("bridge swap reports HA numbers and swaps open and close", async () => {
+    setFeatureFlags({ coverSwapOpenClose: true });
+    const endpoint = await mount("open", 80);
+    expect(state(endpoint).currentPositionLiftPercent100ths).toBe(8000);
+    calls.length = 0;
+    await upOrOpen(endpoint);
+    await downOrClose(endpoint);
+    expect(calls.map((c) => c.action)).toEqual([
+      "cover.close_cover",
+      "cover.open_cover",
+    ]);
   });
 });

@@ -3,18 +3,30 @@ import type {
   HomeAssistantDomain,
   HomeAssistantEntityInformation,
   MatterDeviceType,
+  VacuumDeviceAttributes,
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import type { EndpointType } from "@matter/main";
 import { FixedLabelServer } from "@matter/main/behaviors";
+import type { BridgeRegistry } from "../../../services/bridges/bridge-registry.js";
+import { isSentinelState } from "../../../utils/sentinel-state.js";
+import { trimToLength } from "../../../utils/trim-to-length.js";
 import type { HomeAssistantEntityBehavior } from "../../behaviors/home-assistant-entity-behavior.js";
-import { DefaultPowerSourceServer } from "../../behaviors/power-source-server.js";
+import {
+  DefaultPowerSourceServer,
+  withoutWiredPowerSource,
+} from "../../behaviors/power-source-server.js";
 import { validateEndpointType } from "../validate-endpoint-type.js";
 import { AirPurifierEndpoint } from "./air-purifier/index.js";
 import {
   AlarmControlPanelDevice,
   AlarmOnOffDevice,
 } from "./alarm-control-panel/index.js";
+import {
+  DishwasherEndpoint,
+  LaundryDryerEndpoint,
+  LaundryWasherEndpoint,
+} from "./appliance/index.js";
 import { AutomationDevice } from "./automation/index.js";
 import { ContactSensorType } from "./binary-sensor/contact-sensor.js";
 import { BinarySensorDevice } from "./binary-sensor/index.js";
@@ -27,7 +39,6 @@ import { WaterLeakDetectorType } from "./binary-sensor/water-leak-detector.js";
 import { ButtonDevice } from "./button/index.js";
 import { ClimateDevice } from "./climate/index.js";
 import { CoverDevice } from "./cover/index.js";
-import { DishwasherEndpoint } from "./dishwasher/index.js";
 import { DoorbellDevice } from "./event/doorbell.js";
 import { EventDevice } from "./event/index.js";
 import { FanDevice } from "./fan/index.js";
@@ -54,6 +65,7 @@ import { AirQualitySensorType } from "./sensor/devices/air-quality-sensor.js";
 import { BatterySensorType } from "./sensor/devices/battery-sensor.js";
 import { batteryStorageEssType } from "./sensor/devices/battery-storage-ess.js";
 import { CarbonMonoxideSensorType } from "./sensor/devices/carbon-monoxide-sensor.js";
+import { Co2SensorType } from "./sensor/devices/co2-sensor.js";
 import { ElectricalMeterType } from "./sensor/devices/electrical-meter.js";
 import { ElectricalSensorType } from "./sensor/devices/electrical-sensor.js";
 import { ElectricalUtilityMeterType } from "./sensor/devices/electrical-utility-meter.js";
@@ -65,6 +77,8 @@ import { IlluminanceSensorType } from "./sensor/devices/illuminance-sensor.js";
 import { NitrogenDioxideSensorType } from "./sensor/devices/nitrogen-dioxide-sensor.js";
 import { OzoneSensorType } from "./sensor/devices/ozone-sensor.js";
 import { Pm1SensorType } from "./sensor/devices/pm1-sensor.js";
+import { Pm10SensorType } from "./sensor/devices/pm10-sensor.js";
+import { Pm25SensorType } from "./sensor/devices/pm25-sensor.js";
 import { PressureSensorType } from "./sensor/devices/pressure-sensor.js";
 import { RadonSensorType } from "./sensor/devices/radon-sensor.js";
 import { TemperatureSensorType } from "./sensor/devices/temperature-sensor.js";
@@ -74,6 +88,7 @@ import { SirenDevice } from "./siren/index.js";
 import { DimmablePlugInUnitType } from "./switch/dimmable-plugin-unit.js";
 import { SwitchDevice } from "./switch/index.js";
 import { MountedOnOffControlType } from "./switch/mounted-on-off-control.js";
+import { supportsCleaningModes } from "./vacuum/behaviors/vacuum-rvc-clean-mode-server.js";
 import { VacuumDevice } from "./vacuum/index.js";
 import { ValveDevice } from "./valve/index.js";
 import { WaterHeaterDevice } from "./water-heater/index.js";
@@ -87,6 +102,7 @@ const legacyLogger = Logger.get("LegacyEndpointType");
  */
 export interface LegacyEndpointOptions {
   vacuumOnOff?: boolean;
+  appleAdaptiveTemperature?: boolean;
   cleaningModeOptions?: string[];
   /** Domain mappings registered by plugins (domain → MatterDeviceType key) */
   pluginDomainMappings?: Map<string, string>;
@@ -127,12 +143,16 @@ export function createLegacyEndpointType(
   if (mapping?.matterDeviceType) {
     const overrideFactory = matterDeviceTypeFactories[mapping.matterDeviceType];
     if (overrideFactory) {
-      type = overrideFactory(ha);
-      // Explicit device types skip the domain path that swaps in battery
-      // variants, so attach a power source when a battery entity is mapped
-      // and the type does not already carry one (e.g. vacuum).
-      if (type && mapping.batteryEntity && !hasPowerSource(type)) {
-        type = addPowerSource(type);
+      type = overrideFactory(ha, options);
+      // A wired default (smoke_co_alarm, solar_power) only stands in for no
+      // battery at all, so a battery entity or attribute drops it.
+      const attrs = entity.state.attributes as {
+        battery?: number;
+        battery_level?: number;
+      };
+      const batteryAttr = attrs.battery != null || attrs.battery_level != null;
+      if (type && (mapping.batteryEntity || batteryAttr)) {
+        type = withoutWiredPowerSource(type);
       }
     }
   }
@@ -145,6 +165,8 @@ export function createLegacyEndpointType(
         options?.vacuumOnOff,
         options?.cleaningModeOptions,
       );
+    } else if (domain === "climate") {
+      type = ClimateDevice(ha, true, options?.appleAdaptiveTemperature);
     } else {
       const factory = deviceCtrs[domain];
       if (factory) {
@@ -157,7 +179,7 @@ export function createLegacyEndpointType(
           legacyLogger.info(
             `Using plugin domain mapping for "${domain}" → "${mappedType}"`,
           );
-          type = mappedFactory(ha);
+          type = mappedFactory(ha, options);
         }
       } else {
         return undefined;
@@ -167,6 +189,14 @@ export function createLegacyEndpointType(
 
   if (!type) {
     return undefined;
+  }
+
+  // A mapped battery is hidden as its own endpoint, and auto mapping puts it
+  // on every entity of the device. Explicit device types and domain types
+  // without a battery variant (moisture, event, illuminance) need a power
+  // source attached, or the level is lost.
+  if (mapping?.batteryEntity && !hasPowerSource(type)) {
+    type = addPowerSource(type);
   }
 
   validateEndpointType(type, entity.entity_id);
@@ -192,8 +222,7 @@ export function createLegacyEndpointType(
 function addFixedLabel(type: EndpointType, areaName: string): EndpointType {
   // Matter spec: LabelStruct label and value fields are max 16 bytes each.
   // Truncate area name to prevent validation failures.
-  const truncatedName =
-    areaName.length > 16 ? areaName.substring(0, 16) : areaName;
+  const truncatedName = trimToLength(areaName, 16, "") ?? areaName;
   const fixedLabel = FixedLabelServer.set({
     labelList: [{ label: "room", value: truncatedName }],
   });
@@ -209,6 +238,38 @@ function addFixedLabel(type: EndpointType, areaName: string): EndpointType {
     ...type,
     behaviors: { ...type.behaviors, fixedLabel },
   } as EndpointType;
+}
+
+/**
+ * Cleaning mode options for a vacuum's RvcCleanMode, read from the mapped
+ * cleaning mode select. Without options (unavailable / not loaded) fall back to
+ * the defaults so mop modes are still generated, the runtime reads the entity
+ * live.
+ */
+export function resolveCleaningModeOptions(
+  registry: Pick<BridgeRegistry, "initialStateIncludingUnfiltered">,
+  entity: HomeAssistantEntityInformation,
+  mapping?: EntityMappingConfig,
+): string[] | undefined {
+  if (!entity.entity_id.startsWith("vacuum.")) return undefined;
+  let options: string[] | undefined;
+  if (mapping?.cleaningModeEntity) {
+    const cmState = registry.initialStateIncludingUnfiltered(
+      mapping.cleaningModeEntity,
+    );
+    const raw = (cmState?.attributes as { options?: string[] } | undefined)
+      ?.options;
+    options = raw?.filter((o) => !isSentinelState(o));
+    if (raw?.length && !options?.length) options = undefined;
+  }
+  if (
+    !options &&
+    (mapping?.cleaningModeEntity ||
+      supportsCleaningModes(entity.state.attributes as VacuumDeviceAttributes))
+  ) {
+    options = ["vacuum", "mop", "vacuum_and_mop", "vacuum_then_mop"];
+  }
+  return options;
 }
 
 function hasPowerSource(type: EndpointType): boolean {
@@ -285,6 +346,7 @@ const matterDeviceTypeFactories: Partial<
     MatterDeviceType,
     (
       homeAssistant: HomeAssistantEntityBehavior.State,
+      options?: LegacyEndpointOptions,
     ) => EndpointType | undefined
   >
 > = {
@@ -302,6 +364,8 @@ const matterDeviceTypeFactories: Partial<
     return SwitchDevice(ha);
   },
   dishwasher: DishwasherEndpoint,
+  laundry_washer: LaundryWasherEndpoint,
+  laundry_dryer: LaundryDryerEndpoint,
   dimmable_plugin_unit: (ha) =>
     DimmablePlugInUnitType.set({ homeAssistantEntity: ha }),
   // Expose as On/Off Light (0x0100, an OnOff server) so controllers show a
@@ -313,10 +377,12 @@ const matterDeviceTypeFactories: Partial<
     MountedOnOffControlType.set({ homeAssistantEntity: ha }),
   door_lock: LockDevice,
   window_covering: CoverDevice,
-  thermostat: ClimateDevice,
+  thermostat: (ha, options) =>
+    ClimateDevice(ha, true, options?.appleAdaptiveTemperature),
   fan: FanDevice,
   air_purifier: AirPurifierEndpoint,
-  robot_vacuum_cleaner: (ha) => VacuumDevice(ha),
+  robot_vacuum_cleaner: (ha, options) =>
+    VacuumDevice(ha, options?.vacuumOnOff, options?.cleaningModeOptions),
   robotic_lawn_mower: (ha) => LawnMowerDevice(ha),
   humidifier_dehumidifier: HumidifierDevice,
   speaker: SpeakerMediaPlayerDevice,
@@ -346,6 +412,9 @@ const matterDeviceTypeFactories: Partial<
     FormaldehydeSensorType.set({ homeAssistantEntity: ha }),
   radon_sensor: (ha) => RadonSensorType.set({ homeAssistantEntity: ha }),
   pm1_sensor: (ha) => Pm1SensorType.set({ homeAssistantEntity: ha }),
+  pm25_sensor: (ha) => Pm25SensorType.set({ homeAssistantEntity: ha }),
+  pm10_sensor: (ha) => Pm10SensorType.set({ homeAssistantEntity: ha }),
+  carbon_dioxide_sensor: (ha) => Co2SensorType.set({ homeAssistantEntity: ha }),
   electrical_meter: (ha) =>
     ElectricalMeterType.set({ homeAssistantEntity: ha }),
   // Legacy SolarPower alias, kept for existing mappings.

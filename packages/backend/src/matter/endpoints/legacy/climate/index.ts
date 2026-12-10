@@ -8,6 +8,7 @@ import {
   RoomAirConditionerDevice,
   ThermostatDevice,
 } from "@matter/main/devices";
+import { toMatterTemp } from "../../../../utils/converters/temperature.js";
 import { InvalidDeviceError } from "../../../../utils/errors/invalid-device-error.js";
 import { testBit } from "../../../../utils/test-bit.js";
 import { BasicInformationServer } from "../../../behaviors/basic-information-server.js";
@@ -21,7 +22,10 @@ import {
   swingModesToRockSupport,
 } from "./behaviors/climate-fan-control-server.js";
 import { ClimateHumidityMeasurementServer } from "./behaviors/climate-humidity-measurement-server.js";
-import { ClimateOnOffServer } from "./behaviors/climate-on-off-server.js";
+import {
+  ClimateOnOffServer,
+  RoomAirConditionerOnOffServer,
+} from "./behaviors/climate-on-off-server.js";
 import {
   ClimateThermostatServer,
   isTemperatureRangeActive,
@@ -53,6 +57,8 @@ const ClimateDeviceType = (
   features: { heating: boolean; cooling: boolean; autoMode?: boolean },
   initialState: InitialThermostatState = {},
   includeBasicInformation = true,
+  racOnOff = { canTurnOn: false, canTurnOff: false },
+  appleAdaptiveTemperature = false,
 ) => {
   const additionalClusters: ClusterBehavior.Type[] = [];
 
@@ -70,7 +76,11 @@ const ClimateDeviceType = (
   // see only the features the device actually supports (#136).
   // Pass initialState directly so the behavior class has correct limits
   // from the start, critical for negative temperatures (refrigerators).
-  const thermostatServer = ClimateThermostatServer(initialState, features);
+  const thermostatServer = ClimateThermostatServer(
+    initialState,
+    features,
+    appleAdaptiveTemperature,
+  );
 
   // BasicInformationServer is dropped when this type is used as a composed
   // sub-endpoint; the BridgedNode parent carries the basic info instead, the
@@ -86,6 +96,14 @@ const ClimateDeviceType = (
       thermostatServer,
       ThermostatUiConfigServer,
       ClimateFanControlServer(rockSupport, supportsAutoFanMode),
+      ...(supportsOnOff
+        ? []
+        : [
+            RoomAirConditionerOnOffServer(
+              racOnOff.canTurnOn,
+              racOnOff.canTurnOff,
+            ),
+          ]),
       ...additionalClusters,
       ...basicInfo,
     );
@@ -117,22 +135,10 @@ const ventilationOnlyModes: ClimateHvacMode[] = [
   ClimateHvacMode.dry,
 ];
 
-/**
- * Convert HA temperature to Matter temperature (0.01°C units).
- * Returns undefined if value is null/undefined/invalid.
- */
-function toMatterTemp(
-  value: string | number | null | undefined,
-): number | undefined {
-  if (value == null) return undefined;
-  const num = typeof value === "string" ? parseFloat(value) : value;
-  if (Number.isNaN(num)) return undefined;
-  return Math.round(num * 100);
-}
-
 export function ClimateDevice(
   homeAssistantEntity: HomeAssistantEntityBehavior.State,
   includeBasicInformation = true,
+  appleAdaptiveTemperature = false,
 ): EndpointType {
   const attributes = homeAssistantEntity.entity.state
     .attributes as ClimateDeviceAttributes & {
@@ -144,23 +150,22 @@ export function ClimateDevice(
     attributes.battery_level != null || attributes.battery != null;
   const hasBatteryEntity = !!homeAssistantEntity.mapping?.batteryEntity;
   const hasBattery = hasBatteryAttr || hasBatteryEntity;
+  const hvacModes = attributes.hvac_modes ?? [];
 
   // heat_cool-only zones (e.g. HVAC zones that follow the main system) get
   // both Heating and Cooling features (without AutoMode). The thermostat
   // server dynamically sets controlSequenceOfOperation to HeatingOnly or
   // CoolingOnly based on hvac_action to reflect the main system's mode (#207).
-  const supportsCooling = coolingModes.some((mode) =>
-    attributes.hvac_modes.includes(mode),
-  );
+  const supportsCooling = coolingModes.some((mode) => hvacModes.includes(mode));
   const hasExplicitHeating = heatingModes.some((mode) =>
-    attributes.hvac_modes.includes(mode),
+    hvacModes.includes(mode),
   );
   // Treat auto-only thermostats (no heat/cool/heat_cool) as heating devices
   // so simple "auto"-only thermostats still map onto a Matter mode.
   const isAutoOnly =
     !hasExplicitHeating &&
     !supportsCooling &&
-    autoOnlyMode.some((mode) => attributes.hvac_modes.includes(mode));
+    autoOnlyMode.some((mode) => hvacModes.includes(mode));
   // Treat ventilation-only devices (fan_only/dry, no heat/cool/auto) as
   // heating devices so CMVs like Ambientika (#130) still surface as Matter
   // thermostats. The actual mode control runs through SystemMode.FanOnly/Dry.
@@ -168,14 +173,14 @@ export function ClimateDevice(
     !hasExplicitHeating &&
     !supportsCooling &&
     !isAutoOnly &&
-    ventilationOnlyModes.some((mode) => attributes.hvac_modes.includes(mode));
+    ventilationOnlyModes.some((mode) => hvacModes.includes(mode));
   const supportsHeating = hasExplicitHeating || isAutoOnly || isVentilationOnly;
 
   // Validate that at least one usable mode is supported
   if (!supportsCooling && !supportsHeating) {
     throw new InvalidDeviceError(
       `Climates have to support at least one of: heat, cool, heat_cool, auto, fan_only, or dry. ` +
-        `Found: [${attributes.hvac_modes.join(", ")}]`,
+        `Found: [${hvacModes.join(", ")}]`,
     );
   }
 
@@ -184,16 +189,26 @@ export function ClimateDevice(
   const supportsHumidity =
     attributes.current_humidity != null ||
     testBit(supportedFeatures, ClimateDeviceFeature.TARGET_HUMIDITY);
-  // Per-entity opt-out: skip OnOff so room-level "off" voice commands don't
-  // turn the thermostat off alongside the lights.
-  const supportsOnOff =
-    testBit(supportedFeatures, ClimateDeviceFeature.TURN_ON) &&
+  // Per-entity opt-out or implied by Apple Adaptive Temperature: skip OnOff so
+  // room-level "off" voice commands don't turn the thermostat off alongside
+  // lights. climateBlockOff skips it too, Apple's power button would otherwise
+  // use OnOff.off (#527).
+  const onOffDisabled =
+    appleAdaptiveTemperature ||
+    homeAssistantEntity.mapping?.disableClimateOnOff === true;
+  const canTurnOn =
+    testBit(supportedFeatures, ClimateDeviceFeature.TURN_ON) && !onOffDisabled;
+  const canTurnOff =
     testBit(supportedFeatures, ClimateDeviceFeature.TURN_OFF) &&
-    homeAssistantEntity.mapping?.disableClimateOnOff !== true;
-  // Per-entity opt-out: skip FanControl + RoomAirConditionerDevice and fall
-  // back to ThermostatDevice. Workaround for controllers (e.g. Aqara) that
-  // don't recognise device type 0x0072 and drop the endpoint (#318).
+    !onOffDisabled &&
+    homeAssistantEntity.mapping?.climateBlockOff !== true;
+  const supportsOnOff = canTurnOn && canTurnOff;
+  // Per-entity opt-out or implied by Apple Adaptive Temperature: skip FanControl
+  // and RoomAirConditionerDevice and fall back to ThermostatDevice. Workaround
+  // for controllers (e.g. Aqara) that don't recognise device type 0x0072 (#318)
+  // and for Apple Home Adaptive Temperature (0x0301 required).
   const supportsFanMode =
+    !appleAdaptiveTemperature &&
     testBit(supportedFeatures, ClimateDeviceFeature.FAN_MODE) &&
     homeAssistantEntity.mapping?.disableClimateFanControl !== true;
   const supportsAutoFanMode = climateSupportsAutoFanMode(attributes.fan_modes);
@@ -278,9 +293,9 @@ export function ClimateDevice(
   const autoMode =
     supportsHeating &&
     supportsCooling &&
-    attributes.hvac_modes.includes(ClimateHvacMode.heat_cool) &&
-    (attributes.hvac_modes.includes(ClimateHvacMode.heat) ||
-      attributes.hvac_modes.includes(ClimateHvacMode.cool));
+    hvacModes.includes(ClimateHvacMode.heat_cool) &&
+    (hvacModes.includes(ClimateHvacMode.heat) ||
+      hvacModes.includes(ClimateHvacMode.cool));
 
   // Pass thermostat state at the endpoint type level using the behavior ID,
   // so matter.js's internal validation sees the values before initialize.
@@ -299,6 +314,8 @@ export function ClimateDevice(
     },
     initialState,
     includeBasicInformation,
+    { canTurnOn, canTurnOff },
+    appleAdaptiveTemperature,
   ).set({
     homeAssistantEntity,
     thermostat: {

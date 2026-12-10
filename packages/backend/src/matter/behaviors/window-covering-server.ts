@@ -198,6 +198,19 @@ function haRestEnd(action: HomeAssistantAction): "open" | "close" | null {
   if (action.action.includes("close_cover")) {
     return "close";
   }
+  // coverOpenCloseAsPosition (#512) and a cover without open_tilt (#405) send
+  // the ends as a position
+  if (
+    action.action === "cover.set_cover_position" ||
+    action.action === "cover.set_cover_tilt_position"
+  ) {
+    const data = action.data as
+      | { position?: number; tilt_position?: number }
+      | undefined;
+    const position = data?.position ?? data?.tilt_position;
+    if (position === 100) return "open";
+    if (position === 0) return "close";
+  }
   return null;
 }
 
@@ -296,6 +309,15 @@ export class WindowCoveringServerBase extends FeaturedBase {
         internal: { disableOperationalModeHandling: boolean };
       }
     ).internal.disableOperationalModeHandling = true;
+    // matter.js counts movements in these, and they persist. Left undefined
+    // they only materialize after the first move, so a paired cover would come
+    // back from a restart with an attribute it did not advertise before (#456).
+    // Seeding them keeps the attribute list identical for every cover, for its
+    // whole life, without dropping a count that is already stored.
+    this.state.numberOfActuationsLift ??= 0;
+    if (this.features.tilt) {
+      this.state.numberOfActuationsTilt ??= 0;
+    }
     if (this.features.positionAwareLift) {
       this.state.currentPositionLiftPercentage = undefined;
       if (this.state.currentPositionLiftPercent100ths === undefined) {
@@ -327,17 +349,45 @@ export class WindowCoveringServerBase extends FeaturedBase {
     }
 
     // Default Rollershade fails conformance for tilt-capable covers (#323).
-    this.state.type =
-      this.features.lift && this.features.tilt
-        ? WindowCovering.WindowCoveringType.TiltBlindLift
-        : this.features.tilt
-          ? WindowCovering.WindowCoveringType.TiltBlindTiltOnly
-          : WindowCovering.WindowCoveringType.Rollershade;
+    // update() skips a state without attributes, and Matter 1.6.1 checks
+    // endProductType against tilt too, so set both here.
+    const shape = this.defaultShape();
+    this.state.type = shape.type;
+    this.state.endProductType = shape.endProductType;
 
     await super.initialize();
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update);
+    this.reactTo(homeAssistant.onChange, this.update, { lock: true });
+    this.reactTo(homeAssistant.events.actionFailed, this.dropOptimistic);
+  }
+
+  private defaultShape() {
+    if (this.features.lift && this.features.tilt) {
+      return {
+        type: WindowCovering.WindowCoveringType.TiltBlindLift,
+        endProductType: WindowCovering.EndProductType.SheerShade,
+      };
+    }
+    if (this.features.tilt) {
+      return {
+        type: WindowCovering.WindowCoveringType.TiltBlindTiltOnly,
+        endProductType: WindowCovering.EndProductType.TiltOnlyInteriorBlind,
+      };
+    }
+    return {
+      type: WindowCovering.WindowCoveringType.Rollershade,
+      endProductType: WindowCovering.EndProductType.RollerShade,
+    };
+  }
+
+  // The HA call failed, so the move never started. Without this the re-applied
+  // HA state would keep the optimistic Opening/Closing until the timeout (#446).
+  private dropOptimistic() {
+    const optimistic = coverOptimistic.get(this.endpoint);
+    if (!optimistic) return;
+    clearOptimisticAxis(optimistic, "lift");
+    clearOptimisticAxis(optimistic, "tilt");
   }
 
   private update(entity: HomeAssistantEntityInformation) {
@@ -358,11 +408,14 @@ export class WindowCoveringServerBase extends FeaturedBase {
     const currentLift = normalize(
       config.getCurrentLiftPosition(state, this.agent),
     );
-    const currentLift100ths = currentLift != null ? currentLift * 100 : null;
+    // HA can report fractions (66.7), the 100ths attributes are uint16
+    const currentLift100ths =
+      currentLift != null ? Math.round(currentLift * 100) : null;
     const currentTilt = normalize(
       config.getCurrentTiltPosition(state, this.agent),
     );
-    const currentTilt100ths = currentTilt != null ? currentTilt * 100 : null;
+    const currentTilt100ths =
+      currentTilt != null ? Math.round(currentTilt * 100) : null;
 
     // Overlay optimistic movement (#429). A Matter command may have written an
     // Opening/Closing that HA cannot confirm with a transitional state (SONOFF
@@ -476,6 +529,7 @@ export class WindowCoveringServerBase extends FeaturedBase {
 
     const overrideType = config.getCoverType?.(state, this.agent);
     const overrideEndProduct = config.getEndProductType?.(state, this.agent);
+    const shape = this.defaultShape();
 
     // On the Stopped -> Moving transition, write only operationalStatus and
     // target. Apple Home derives direction from target-vs-current; if a fresh
@@ -493,20 +547,8 @@ export class WindowCoveringServerBase extends FeaturedBase {
     const appliedPatch = applyPatchState<WindowCoveringServerBase.State>(
       this.state,
       {
-        type:
-          overrideType ??
-          (this.features.lift && this.features.tilt
-            ? WindowCovering.WindowCoveringType.TiltBlindLift
-            : this.features.tilt
-              ? WindowCovering.WindowCoveringType.TiltBlindTiltOnly
-              : WindowCovering.WindowCoveringType.Rollershade),
-        endProductType:
-          overrideEndProduct ??
-          (this.features.lift && this.features.tilt
-            ? WindowCovering.EndProductType.SheerShade
-            : this.features.tilt
-              ? WindowCovering.EndProductType.TiltOnlyInteriorBlind
-              : WindowCovering.EndProductType.RollerShade),
+        type: overrideType ?? shape.type,
+        endProductType: overrideEndProduct ?? shape.endProductType,
         // Target before operationalStatus so the wire order matches the
         // certified Eve MotionBlinds (state, target, current). Patch insertion
         // order propagates into matter.js's changeList via for-in over values
@@ -744,6 +786,34 @@ export class WindowCoveringServerBase extends FeaturedBase {
     this.writeOperationalStatus({ [axis]: status });
   }
 
+  // matter.js runs handleMovement as a worker, so a throw in there cannot fail
+  // the command. The commands that start movement check up front instead, and
+  // the HA call is deferred past the debounce anyway, outside the transaction
+  // where a rollback could not undo the optimistic target (#446).
+  override async upOrOpen() {
+    this.agent.get(HomeAssistantEntityBehavior).assertAvailable();
+    return super.upOrOpen();
+  }
+
+  override async downOrClose() {
+    this.agent.get(HomeAssistantEntityBehavior).assertAvailable();
+    return super.downOrClose();
+  }
+
+  override async goToLiftPercentage(
+    request: WindowCovering.GoToLiftPercentageRequest,
+  ) {
+    this.agent.get(HomeAssistantEntityBehavior).assertAvailable();
+    return super.goToLiftPercentage(request);
+  }
+
+  override async goToTiltPercentage(
+    request: WindowCovering.GoToTiltPercentageRequest,
+  ) {
+    this.agent.get(HomeAssistantEntityBehavior).assertAvailable();
+    return super.goToTiltPercentage(request);
+  }
+
   override async handleMovement(
     type: MovementType,
     _: boolean,
@@ -764,7 +834,8 @@ export class WindowCoveringServerBase extends FeaturedBase {
     // directly to open/close handlers regardless of the direction computed
     // by matter.js. The direction computation relies on currentPosition which
     // can be in HA semantics (non-inverted) when coverUseHomeAssistantPercentage
-    // is enabled, causing matter.js to derive the wrong direction.
+    // is enabled, causing matter.js to derive the wrong direction. Alexa sends
+    // its spoken open/close as these two targets (#199, #240).
     if (type === MovementType.Lift) {
       this.lastLiftMovementMs = Date.now();
       this.lastLiftMovementDirection = direction;
@@ -890,11 +961,18 @@ export class WindowCoveringServerBase extends FeaturedBase {
     const currentPositionMatter = this.state.currentPositionLiftPercent100ths;
     // Skip only a target the axis is already at. Strict on purpose: the
     // completion check tolerates one percent, this must not, or a one percent
-    // slider step is dropped instead of dispatched (#429).
+    // slider step is dropped instead of dispatched (#429). A slider moved back
+    // to where the cover is still must cancel the earlier pending target.
     if (
       currentPositionMatter != null &&
       isExactPosition(targetPercent100ths, currentPositionMatter)
     ) {
+      // An already dispatched target is moving the cover, keep its optimistic status.
+      const st = getCoverDebounce(this.endpoint);
+      if (st.pendingLift) {
+        clearPendingLift(st);
+        this.settleAtRest("lift");
+      }
       return;
     }
     // Update target immediately for UI feedback
@@ -902,7 +980,8 @@ export class WindowCoveringServerBase extends FeaturedBase {
     // Capture EVERYTHING needed for the debounced callback NOW while context is valid
     // The agent context expires after the command handler returns, so we must not
     // access any behavior properties (including entityId) inside setTimeout
-    const targetPosition = targetPercent100ths / 100;
+    // HA truncates a fractional percent, send it rounded
+    const targetPosition = Math.round(targetPercent100ths / 100);
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const action = config.setLiftPosition(targetPosition, this.agent);
     const entityId = homeAssistant.entityId;
@@ -1018,6 +1097,14 @@ export class WindowCoveringServerBase extends FeaturedBase {
       currentPositionMatter != null &&
       isExactPosition(targetPercent100ths, currentPositionMatter)
     ) {
+      const st = getCoverDebounce(this.endpoint);
+      // tilt-only covers park tilt actions in the lift slot, #350
+      const parkedTilt = st.pendingLift?.action.action.includes("tilt");
+      if (st.pendingTilt || parkedTilt) {
+        clearPendingTilt(st);
+        if (parkedTilt) clearPendingLift(st);
+        this.settleAtRest("tilt");
+      }
       return;
     }
     // Update target immediately for UI feedback
@@ -1025,7 +1112,8 @@ export class WindowCoveringServerBase extends FeaturedBase {
     // Capture EVERYTHING needed for the debounced callback NOW while context is valid
     // The agent context expires after the command handler returns, so we must not
     // access any behavior properties (including entityId) inside setTimeout
-    const targetPosition = targetPercent100ths / 100;
+    // HA truncates a fractional percent, send it rounded
+    const targetPosition = Math.round(targetPercent100ths / 100);
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const action = config.setTiltPosition(targetPosition, this.agent);
     const entityId = homeAssistant.entityId;
