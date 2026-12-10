@@ -1,61 +1,46 @@
 import path from "node:path";
 import type express from "express";
 
-const ingressPath = "x-ingress-path";
 const forwardedPrefix = "x-forwarded-prefix";
+const ingressPath = "x-ingress-path";
 
-export function supportIngress(
-  req: express.Request,
-  _: express.Response,
-  next: express.NextFunction,
-) {
-  if (!(ingressPath in req.headers)) {
-    return next();
-  }
-  const prefix = req.header(ingressPath);
+export const supportProxyPrefix: express.RequestHandler = (req, res, next) => {
+  const forwarded = req.header(forwardedPrefix);
+  const prefix = forwarded || req.header(ingressPath);
   if (!prefix) {
     return next();
   }
-  const baseUrl = buildPath(prefix, req.baseUrl);
-  req.baseUrl = baseUrl;
-  req.originalUrl = buildPath(baseUrl, req.url);
-  req.url = buildPath(req.url);
-  next();
-}
-
-export function supportProxyLocation(
-  req: express.Request,
-  res: express.Response,
-  next: express.NextFunction,
-) {
-  if (!(forwardedPrefix in req.headers)) {
-    return next();
-  }
-  const prefix = req.header(forwardedPrefix);
-  if (!prefix) {
-    return next();
-  }
-  let baseUrl = buildPath(prefix, req.baseUrl);
-  if (baseUrl.endsWith("/")) {
-    baseUrl = baseUrl.slice(0, -1);
-  }
-  if (!req.url.startsWith(`${baseUrl}/`)) {
+  if (!isPlainPath(prefix)) {
     res
       .status(400)
       .contentType("text/plain")
-      .send(`URL ${req.url} does not match base url ${baseUrl}`);
+      .send(
+        "X-Forwarded-Prefix or X-Ingress-Path must be a plain path like /hamh",
+      );
     return;
   }
-  req.baseUrl = baseUrl;
-  req.originalUrl = req.url;
-  req.url = req.url.slice(baseUrl.length);
-  next();
-}
 
-function buildPath(...paths: string[]): string {
-  let result = path.posix.join(...paths);
-  if (!result.startsWith("/")) {
-    result = `/${result}`;
+  const baseUrl = path.posix.join("/", prefix, req.baseUrl).replace(/\/$/, "");
+  let url = req.url.replace(/^\/+/, "/");
+  // Older X-Forwarded-Prefix clients kept the prefix in the request URL.
+  if (forwarded && baseUrl && url.startsWith(`${baseUrl}/`)) {
+    url = url.slice(baseUrl.length);
   }
-  return result;
+  req.baseUrl = baseUrl;
+  req.originalUrl = `${baseUrl}${url}`;
+  req.url = url;
+  next();
+};
+
+function isPlainPath(prefix: string): boolean {
+  if (!/^[\w.~%/-]+$/.test(prefix)) {
+    return false;
+  }
+  try {
+    // The access logger decodes the reconstructed original URL.
+    decodeURI(prefix);
+    return true;
+  } catch {
+    return false;
+  }
 }
