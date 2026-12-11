@@ -1,6 +1,7 @@
+import * as net from "node:net";
 import * as os from "node:os";
 import express from "express";
-import { selectMdnsInterface } from "../core/app/select-mdns-interface.js";
+import { DOCKER_NAME } from "../core/app/select-mdns-interface.js";
 
 export interface NetworkInterfaceInfo {
   name: string;
@@ -33,9 +34,8 @@ export function networkDiagnosticApi(
 ): express.Router {
   const router = express.Router();
 
-  router.get("/", (_, res) => {
-    const result = runDiagnostics(mdnsInterface, mdnsIpv4);
-    res.json(result);
+  router.get("/", async (_, res) => {
+    res.json(await runDiagnostics(mdnsInterface, mdnsIpv4));
   });
 
   return router;
@@ -67,10 +67,25 @@ function getNetworkInterfaces(): NetworkInterfaceInfo[] {
   return result;
 }
 
-function runDiagnostics(
+// Alexa would not pair while port 80 was taken (#449, #478).
+async function isPort80Taken(host: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host, port: 80 });
+    const done = (taken: boolean) => {
+      socket.destroy();
+      resolve(taken);
+    };
+    socket.setTimeout(500);
+    socket.once("connect", () => done(true));
+    socket.once("timeout", () => done(false));
+    socket.once("error", () => done(false));
+  });
+}
+
+export async function runDiagnostics(
   mdnsInterface: string | undefined,
   mdnsIpv4: boolean,
-): NetworkDiagnosticResult {
+): Promise<NetworkDiagnosticResult> {
   const interfaces = getNetworkInterfaces();
   const checks: NetworkDiagnosticCheck[] = [];
 
@@ -93,13 +108,17 @@ function runDiagnostics(
     });
   }
 
-  // Check 2: IPv6 availability on external interfaces
-  const ipv6Interfaces = external.filter((i) => i.ipv6.length > 0);
+  // Check 2: IPv6 on the interfaces mDNS really advertises; container links
+  // with only fe80 do not help a controller on the LAN
+  const advertised = mdnsInterface
+    ? interfaces.filter((i) => i.name === mdnsInterface)
+    : external.filter((i) => !DOCKER_NAME.test(i.name));
+  const ipv6Interfaces = advertised.filter((i) => i.ipv6.length > 0);
   if (ipv6Interfaces.length === 0) {
     checks.push({
       name: "ipv6_available",
       status: "warn",
-      message: "No IPv6 addresses found on external interfaces",
+      message: "No IPv6 address is advertised",
       detail:
         "Matter primarily uses IPv6 for communication. Some controllers may require it. Ensure IPv6 is enabled on your network.",
     });
@@ -120,13 +139,13 @@ function runDiagnostics(
     });
   }
 
-  // Check 3: IPv4 availability
-  const ipv4Interfaces = external.filter((i) => i.ipv4.length > 0);
+  // Check 3: IPv4 on the same advertised interfaces
+  const ipv4Interfaces = advertised.filter((i) => i.ipv4.length > 0);
   if (ipv4Interfaces.length === 0) {
     checks.push({
       name: "ipv4_available",
       status: "warn",
-      message: "No IPv4 addresses found on external interfaces",
+      message: "No IPv4 address is advertised",
       detail: "Some controllers use IPv4 for mDNS discovery.",
     });
   } else {
@@ -191,27 +210,25 @@ function runDiagnostics(
     });
   }
 
-  // Check 6: Multiple external interfaces, often Docker-internal ones that make
-  // controllers show devices as offline (#361).
-  if (!mdnsInterface) {
-    const choice = selectMdnsInterface(os.networkInterfaces());
-    if (choice.suspicious || choice.external.length > 1) {
-      const suggestion = choice.selected
-        ? `Bind to "${choice.selected}" via mdns-network-interface.`
-        : `Set mdns-network-interface to your LAN interface (${choice.external
-            .map((i) => i.name)
-            .join(", ")}).`;
-      checks.push({
-        name: "multiple_interfaces",
-        status: "warn",
-        message: choice.suspicious
-          ? "mDNS is advertising on Docker-internal or extra interfaces, which can make controllers show devices as offline"
-          : `${choice.external.length} external interfaces detected without explicit binding`,
-        detail: choice.suspicious
-          ? `Matter bakes every interface address into its operational records, so controllers may pick an unreachable one. ${suggestion}`
-          : `mDNS will broadcast on all interfaces. If controllers are on a specific VLAN, ${suggestion}`,
-      });
-    }
+  // Check 6: port 80, on loopback and on the LAN address for containers
+  const probeHosts = [
+    "127.0.0.1",
+    ...(mdnsInterface
+      ? (interfaces.find((i) => i.name === mdnsInterface)?.ipv4 ?? [])
+      : (external.find((i) => i.ipv4.length > 0)?.ipv4 ?? [])
+    ).slice(0, 1),
+  ].filter((h, i, all) => all.indexOf(h) === i);
+  const taken = await Promise.all(probeHosts.map(isPort80Taken));
+  const busy = probeHosts.filter((_, i) => taken[i]);
+  if (busy.length > 0) {
+    checks.push({
+      name: "port_80_in_use",
+      status: "warn",
+      message: "Port 80 is in use on this host",
+      detail:
+        `Answering on ${busy.join(", ")}. That is fine on its own. Two users could only pair Alexa after freeing port 80 (#449, #478), nobody knows why yet. ` +
+        "If Alexa won't pair, stop whatever holds it while pairing, then turn it back on.",
+    });
   }
 
   return {

@@ -1,5 +1,12 @@
+import {
+  type IgnoredController,
+  ignoredControllerKey,
+  parseIgnoredController,
+  parseIgnoredControllers,
+} from "@home-assistant-matter-hub/common";
 import { type Request, type Response, Router } from "express";
 import type { BridgeService } from "../services/bridges/bridge-service.js";
+import { ignoredControllers } from "../services/bridges/ignored-controllers.js";
 import {
   type AppSettingsStorage,
   MAX_RECOVERY_INTERVAL_MS,
@@ -17,6 +24,8 @@ export function settingsApi(
   settingsStorage: AppSettingsStorage,
   bridgeService: BridgeService,
   envAuth?: { username: string; password: string },
+  onAuthChange?: () => void,
+  allowedWithoutLogin?: (req: Request) => boolean,
 ): Router {
   const router = Router();
 
@@ -51,15 +60,32 @@ export function settingsApi(
         });
         return;
       }
-      const { username, password } = req.body;
-      if (!username?.trim() || !password?.trim()) {
+      const { username, password } = req.body ?? {};
+      if (
+        typeof username !== "string" ||
+        typeof password !== "string" ||
+        !username.trim() ||
+        !password.trim()
+      ) {
         res.status(400).json({ error: "Username and password are required" });
+        return;
+      }
+      if (username.includes(":")) {
+        res.status(400).json({ error: "The username cannot contain a colon" });
+        return;
+      }
+      // Basic auth compares the raw password, a trimmed one could never log in.
+      if (password !== password.trim()) {
+        res.status(400).json({
+          error: "The password cannot start or end with a space",
+        });
         return;
       }
       await settingsStorage.setAuth({
         username: username.trim(),
-        password: password.trim(),
+        password,
       });
+      onAuthChange?.();
       res.json({
         enabled: true,
         username: username.trim(),
@@ -71,7 +97,7 @@ export function settingsApi(
   router.delete(
     "/auth",
     async (
-      _req: Request,
+      req: Request,
       res: Response<SettingsAuthResponse | { error: string }>,
     ) => {
       if (envAuth) {
@@ -81,7 +107,16 @@ export function settingsApi(
         });
         return;
       }
+      // Without a login this client would get a 403 on its next request.
+      if (allowedWithoutLogin && !allowedWithoutLogin(req)) {
+        res.status(409).json({
+          error:
+            "Removing the login from this machine would lock you out. Remove it on the machine running HAMH, or set a new login instead.",
+        });
+        return;
+      }
       await settingsStorage.setAuth(undefined);
+      onAuthChange?.();
       res.json({ enabled: false, source: "none" });
     },
   );
@@ -116,6 +151,93 @@ export function settingsApi(
       await settingsStorage.setRecoverySettings(next);
       bridgeService.applyRecoverySettings(next);
       res.json(next);
+    },
+  );
+
+  // Controllers every bridge turns away (#565). The bridges close the
+  // sessions of a newly ignored controller at once, unless it is pairing a
+  // bridge right now. POST adds one and DELETE removes one against the
+  // stored list, so two tabs can't overwrite each other. Changes run one
+  // after the other.
+  let ignoreListWrite: Promise<unknown> = Promise.resolve();
+  const changeIgnoreList = (
+    res: Response<IgnoredController[] | { error: string }>,
+    change: (current: IgnoredController[]) => unknown,
+  ) => {
+    const run = ignoreListWrite.then(async () => {
+      const next = parseIgnoredControllers(
+        change(settingsStorage.ignoredControllers),
+      );
+      if ("error" in next) {
+        res.status(400).json({ error: next.error });
+        return;
+      }
+      await settingsStorage.setIgnoredControllers(next.value);
+      ignoredControllers.set(next.value);
+      res.json(next.value);
+    });
+    ignoreListWrite = run.catch(() => {});
+    return run;
+  };
+
+  router.get(
+    "/ignored-controllers",
+    (_req: Request, res: Response<IgnoredController[]>) => {
+      res.json(settingsStorage.ignoredControllers);
+    },
+  );
+
+  router.post(
+    "/ignored-controllers",
+    async (
+      req: Request<unknown, unknown, unknown>,
+      res: Response<IgnoredController[] | { error: string }>,
+    ) => {
+      const added = parseIgnoredController(req.body);
+      if ("error" in added) {
+        res.status(400).json({ error: added.error });
+        return;
+      }
+      const key = ignoredControllerKey(
+        added.value.compressedFabricId,
+        added.value.nodeId,
+      );
+      await changeIgnoreList(res, (current) => {
+        const label =
+          added.value.label ??
+          current.find(
+            (c) => ignoredControllerKey(c.compressedFabricId, c.nodeId) === key,
+          )?.label;
+        return [
+          ...current.filter(
+            (c) => ignoredControllerKey(c.compressedFabricId, c.nodeId) !== key,
+          ),
+          label ? { ...added.value, label } : added.value,
+        ];
+      });
+    },
+  );
+
+  router.delete(
+    "/ignored-controllers/:compressedFabricId/:nodeId",
+    async (
+      req: Request<{ compressedFabricId: string; nodeId: string }>,
+      res: Response<IgnoredController[] | { error: string }>,
+    ) => {
+      const removed = parseIgnoredController(req.params);
+      if ("error" in removed) {
+        res.status(400).json({ error: removed.error });
+        return;
+      }
+      const key = ignoredControllerKey(
+        removed.value.compressedFabricId,
+        removed.value.nodeId,
+      );
+      await changeIgnoreList(res, (current) =>
+        current.filter(
+          (c) => ignoredControllerKey(c.compressedFabricId, c.nodeId) !== key,
+        ),
+      );
     },
   );
 

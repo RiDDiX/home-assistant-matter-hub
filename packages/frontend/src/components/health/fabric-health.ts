@@ -1,6 +1,8 @@
 import {
   type ControllerKey,
   classifyController,
+  type IgnoredController,
+  ignoredControllerKey,
 } from "@home-assistant-matter-hub/common";
 
 // Subscriptions exist but no peer traffic for this long: a stale link. The
@@ -104,4 +106,116 @@ export function summarizeFabricHealth(
       subscriptionScope,
     };
   });
+}
+
+// Mirror of the backend SessionInfo fields the controller list needs.
+export interface ControllerSessionInput extends SessionInput {
+  peerNodeId: string;
+  compressedFabricId?: string | null;
+  peerAddress?: string | null;
+}
+
+// Mirror of the backend IgnoredPeerInfo: an ignored controller the bridge
+// turned away, so it has no session to show.
+export interface IgnoredPeerInput {
+  peerNodeId: string;
+  fabricIndex: number | null;
+  compressedFabricId: string;
+  peerAddress: string | null;
+  lastSeenMsAgo: number;
+}
+
+export interface FabricController {
+  nodeId: string;
+  // null when the backend sent none, such a controller cannot be ignored
+  compressedFabricId: string | null;
+  peerAddress: string | null;
+  label?: string;
+  ignored: boolean;
+  sessions: number;
+  subscriptions: number;
+  lastSeenMsAgo: number | null;
+}
+
+// One row per controller of a fabric (#565): the connected ones and the
+// ignored ones the bridge turned away. A controller on the ignore list shows
+// as ignored even while its last session is still closing.
+export function summarizeFabricControllers(
+  fabricIndex: number,
+  sessions: ControllerSessionInput[],
+  ignoredPeers: IgnoredPeerInput[],
+  ignoreList: IgnoredController[],
+): FabricController[] {
+  const rows = new Map<string, FabricController>();
+  const row = (nodeId: string) => {
+    const known = rows.get(nodeId);
+    if (known) return known;
+    const created: FabricController = {
+      nodeId,
+      compressedFabricId: null,
+      peerAddress: null,
+      ignored: false,
+      sessions: 0,
+      subscriptions: 0,
+      lastSeenMsAgo: null,
+    };
+    rows.set(nodeId, created);
+    return created;
+  };
+  const seen = (r: FabricController, msAgo: number | null | undefined) => {
+    if (msAgo != null && (r.lastSeenMsAgo == null || msAgo < r.lastSeenMsAgo)) {
+      r.lastSeenMsAgo = msAgo;
+    }
+  };
+  for (const s of sessions) {
+    // node 0 is a PASE session of a pairing, no controller to ignore
+    if (s.fabricIndex !== fabricIndex || s.peerNodeId === "0") continue;
+    const r = row(s.peerNodeId);
+    r.sessions++;
+    r.subscriptions += s.subscriptionCount;
+    r.compressedFabricId = r.compressedFabricId ?? s.compressedFabricId ?? null;
+    r.peerAddress = s.peerAddress ?? r.peerAddress;
+    seen(r, s.lastActiveMsAgo);
+  }
+  for (const p of ignoredPeers) {
+    if (p.fabricIndex !== fabricIndex) continue;
+    const r = row(p.peerNodeId);
+    r.compressedFabricId = r.compressedFabricId ?? p.compressedFabricId;
+    r.peerAddress = r.peerAddress ?? p.peerAddress;
+    seen(r, p.lastSeenMsAgo);
+  }
+  const listed = new Map(
+    ignoreList.map((c) => [
+      ignoredControllerKey(c.compressedFabricId, c.nodeId),
+      c,
+    ]),
+  );
+  return [...rows.values()]
+    .map((r) => {
+      const entry = r.compressedFabricId
+        ? listed.get(ignoredControllerKey(r.compressedFabricId, r.nodeId))
+        : undefined;
+      return { ...r, ignored: entry !== undefined, label: entry?.label };
+    })
+    .sort(
+      (a, b) =>
+        Number(a.ignored) - Number(b.ignored) ||
+        a.nodeId.localeCompare(b.nodeId),
+    );
+}
+
+// Whether ignoring this controller leaves its fabric without a working one
+// (#565): no other controller of the fabric, on any bridge, that is not
+// ignored.
+export function isLastWorkingController(
+  target: FabricController,
+  controllers: FabricController[],
+): boolean {
+  if (!target.compressedFabricId) return false;
+  return !controllers.some(
+    (c) =>
+      c.compressedFabricId === target.compressedFabricId &&
+      c.nodeId !== target.nodeId &&
+      !c.ignored,
+  );
 }

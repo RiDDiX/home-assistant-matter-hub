@@ -8,10 +8,14 @@ import { SmokeCoAlarm } from "@matter/main/clusters";
 import { SmokeCoAlarmDevice } from "@matter/main/devices";
 import { EntityStateProvider } from "../../../../services/bridges/entity-state-provider.js";
 import { applyPatchState } from "../../../../utils/apply-patch-state.js";
+import { numericState } from "../../../../utils/numeric-state.js";
 import { BasicInformationServer } from "../../../behaviors/basic-information-server.js";
 import { HomeAssistantEntityBehavior } from "../../../behaviors/home-assistant-entity-behavior.js";
 import { IdentifyServer } from "../../../behaviors/identify-server.js";
-import { PowerSourceServer } from "../../../behaviors/power-source-server.js";
+import {
+  PowerSourceServer,
+  WiredPowerSourceServer,
+} from "../../../behaviors/power-source-server.js";
 
 // Battery source shared by the PowerSource and the batteryAlert, so both read
 // the exact same value: a mapped battery entity, else the alarm's own attribute.
@@ -40,10 +44,7 @@ function getBatteryPercent(
     battery_level?: number;
   };
   const level = attrs.battery_level ?? attrs.battery;
-  if (level == null || Number.isNaN(Number(level))) {
-    return null;
-  }
-  return Number(level);
+  return numericState(level);
 }
 
 // batteryAlert reuses the PowerSource thresholds (<=10 Critical, <=20 Warning).
@@ -101,7 +102,10 @@ class SmokeAlarmServerImpl extends SmokeAlarmServerWithFeature {
     await super.initialize();
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update, { offline: true });
+    this.reactTo(homeAssistant.onChange, this.update, {
+      offline: true,
+      lock: true,
+    });
   }
 
   private update(entity: HomeAssistantEntityInformation) {
@@ -132,7 +136,10 @@ class CoAlarmServerImpl extends CoAlarmServerWithFeature {
     await super.initialize();
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update, { offline: true });
+    this.reactTo(homeAssistant.onChange, this.update, {
+      offline: true,
+      lock: true,
+    });
   }
 
   private update(entity: HomeAssistantEntityInformation) {
@@ -161,11 +168,13 @@ class CoAlarmServerImpl extends CoAlarmServerWithFeature {
 // PowerSource configuration for battery-powered smoke/CO alarms
 const AlarmPowerSourceServer = PowerSourceServer({ getBatteryPercent });
 
+// SmokeCoAlarm mandates a PowerSource; without a battery it is the wired one.
 export const SmokeAlarmType = SmokeCoAlarmDevice.with(
   BasicInformationServer,
   IdentifyServer,
   HomeAssistantEntityBehavior,
   SmokeAlarmServerImpl,
+  WiredPowerSourceServer,
 );
 
 export const SmokeAlarmWithBatteryType = SmokeCoAlarmDevice.with(
@@ -181,6 +190,7 @@ export const CoAlarmType = SmokeCoAlarmDevice.with(
   IdentifyServer,
   HomeAssistantEntityBehavior,
   CoAlarmServerImpl,
+  WiredPowerSourceServer,
 );
 
 export const CoAlarmWithBatteryType = SmokeCoAlarmDevice.with(

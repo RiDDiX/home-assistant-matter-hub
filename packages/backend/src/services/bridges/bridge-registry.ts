@@ -1,5 +1,6 @@
 import type {
   CleanAreaRoom,
+  EntityMappingConfig,
   HomeAssistantDeviceRegistry,
   HomeAssistantEntityRegistry,
   HomeAssistantEntityState,
@@ -9,13 +10,16 @@ import type {
   VacuumRoom,
 } from "@home-assistant-matter-hub/common";
 import {
+  HomeAssistantMatcherType,
   SensorDeviceClass,
   VacuumDeviceFeature,
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
-import { callService } from "home-assistant-js-websocket";
 import { keys, pickBy, values } from "lodash-es";
+import { convertPressureToHpa } from "../../utils/converters/pressure.js";
 import { sendHaMessage } from "../../utils/send-ha-message.js";
+import { pairingIndex } from "../../utils/trailing-index.js";
+import { diagnosticEventBus } from "../diagnostics/diagnostic-event-bus.js";
 import type { HomeAssistantClient } from "../home-assistant/home-assistant-client.js";
 import type {
   HomeAssistantDevices,
@@ -25,12 +29,60 @@ import type {
 } from "../home-assistant/home-assistant-registry.js";
 import type { BridgeDataProvider } from "./bridge-data-provider.js";
 import { resolveBatteryPercent } from "./entity-state-provider.js";
-import { testMatchers } from "./matcher/matches-entity-filter.js";
+import {
+  FilterTimeoutError,
+  testMatchers,
+  withinFilterBudget,
+} from "./matcher/matches-entity-filter.js";
+
+// Battery marker inside a manager mapping fingerprint, a JSON tuple of
+// [mapping, batteryEntityId] so mapping text can never collide with it (#450).
+export function fingerprintBattery(fingerprint: string): string | null {
+  try {
+    const parsed = JSON.parse(fingerprint);
+    return Array.isArray(parsed) && typeof parsed[1] === "string"
+      ? parsed[1]
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 export interface BridgeRegistryProps {
   readonly registry: HomeAssistantRegistry;
   readonly dataProvider: BridgeDataProvider;
 }
+
+interface FilterDeviceClass {
+  value: string | undefined;
+  identity: Pick<
+    HomeAssistantEntityRegistry,
+    "id" | "unique_id" | "platform" | "config_entry_id"
+  >;
+}
+
+type TemperatureCompanions = {
+  humidityEntityId?: string;
+  pressureEntityId?: string;
+};
+
+type TemperatureSource = {
+  entity: HomeAssistantEntityRegistry;
+  mapping: EntityMappingConfig | undefined;
+  compose: boolean;
+};
+
+// What one refresh collects while it resolves companions.
+type CompanionPass = {
+  mappingOf?: (entityId: string) => EntityMappingConfig | undefined;
+  deviceClasses: Map<string, FilterDeviceClass>;
+  selected: HomeAssistantEntities;
+  claimed: Set<string>;
+  manualHumidity: Set<string>;
+  manualPressure: Set<string>;
+  sharingBattery: Set<string>;
+  inferredClasses: Map<string, SensorDeviceClass>;
+};
 
 export class BridgeRegistry {
   get entityIds() {
@@ -40,27 +92,52 @@ export class BridgeRegistry {
   private _devices: HomeAssistantDevices = {};
   private _entities: HomeAssistantEntities = {};
   private _states: HomeAssistantStates = {};
+  private filterDeviceClasses = new Map<string, FilterDeviceClass>();
 
   // Track battery entities that have been auto-assigned to other devices
   private _usedBatteryEntities: Set<string> = new Set();
   // Cache for battery entity lookups (deviceId -> entityId or null)
   private _batteryEntityCache: Map<string, string | null> = new Map();
+  // Last battery picked with a value per device, survives refreshes so two
+  // battery sensors on one device do not swap on every reload (#564).
+  private _priorBatteryEntity = new Map<string, string>();
   // Cache for problem entity lookups (deviceId -> entityId or null) (#408)
   private _problemEntityCache: Map<string, string | null> = new Map();
-  // Track humidity entities that have been auto-assigned to temperature sensors
-  private _usedHumidityEntities: Set<string> = new Set();
-  // Track pressure entities that have been auto-assigned to temperature sensors
-  private _usedPressureEntities: Set<string> = new Set();
-  // Track power entities that have been auto-assigned to switch/plug entities
-  private _usedPowerEntities: Set<string> = new Set();
-  // Track energy entities that have been auto-assigned to switch/plug entities
-  private _usedEnergyEntities: Set<string> = new Set();
+  private _temperatureCompanions = new Map<string, TemperatureCompanions>();
+  private _temperatureCompanionsSharingBattery = new Set<string>();
+  private _inferredTemperatureCompanionClasses = new Map<
+    string,
+    SensorDeviceClass
+  >();
+  // Every refresh resolves again, so name an ignored mapping only once.
+  private readonly reportedCompanions = new Set<string>();
   // Track entities consumed by composed devices (e.g., sensors/climate grouped under air purifier)
   private _usedComposedSubEntities: Set<string> = new Set();
+  // The find*ForDevice lookups scanned the whole HA registry per call. Index
+  // it once, and again whenever a reload swaps the map.
+  private _entitiesByDevice?: {
+    source: HomeAssistantEntities;
+    byDevice: Map<string, HomeAssistantEntityRegistry[]>;
+  };
 
-  deviceOf(entityId: string): HomeAssistantDeviceRegistry {
+  /** Entities of one HA device from the full registry, in registry order. */
+  private entitiesOfDevice(deviceId: string): HomeAssistantEntityRegistry[] {
+    const source = this.registry.entities;
+    if (this._entitiesByDevice?.source !== source) {
+      const byDevice = new Map<string, HomeAssistantEntityRegistry[]>();
+      for (const entity of values(source)) {
+        const list = byDevice.get(entity.device_id);
+        if (list) list.push(entity);
+        else byDevice.set(entity.device_id, [entity]);
+      }
+      this._entitiesByDevice = { source, byDevice };
+    }
+    return this._entitiesByDevice.byDevice.get(deviceId) ?? [];
+  }
+
+  deviceOf(entityId: string): HomeAssistantDeviceRegistry | undefined {
     const entity = this._entities[entityId];
-    return this._devices[entity.device_id];
+    return entity && this._devices[entity.device_id];
   }
   entity(entityId: string) {
     return this._entities[entityId];
@@ -73,6 +150,23 @@ export class BridgeRegistry {
   // so a filter change or a scope narrowing never looks like a removal.
   get fullEntities() {
     return this.registry.entities;
+  }
+
+  // Successful-reload counter, see HomeAssistantRegistry (#438).
+  get snapshotGeneration(): number {
+    return this.registry.snapshotGeneration;
+  }
+
+  markRefreshIncomplete() {
+    this.registry.markRefreshIncomplete();
+  }
+
+  grantRefreshRetries() {
+    this.registry.grantRefreshRetries();
+  }
+
+  get refreshRetriesSpent(): boolean {
+    return this.registry.refreshRetriesSpent;
   }
 
   // composed sub-entities may sit outside the bridge filter (#408), so these
@@ -95,6 +189,39 @@ export class BridgeRegistry {
   }
 
   /**
+   * The battery sensor the auto-mapping would resolve for this entity right
+   * now, or "" when auto-mapping does not apply. Part of the endpoint mapping
+   * fingerprint: a sensor that was unavailable at endpoint creation used to be
+   * negative-cached forever, the endpoint never rebuilt and the vacuum lost
+   * its battery until a full restart (#450).
+   */
+  batteryFingerprintFor(
+    entityId: string,
+    mapping: EntityMappingConfig | undefined,
+  ): string {
+    if (mapping?.batteryEntity || mapping?.disableBatteryMapping) return "";
+    // sensor.* endpoints auto-map the device battery too (composed temperature
+    // sensor), so they need the catch-up as well (#498)
+    if (entityId.startsWith("binary_sensor.")) return "";
+    if (this.isTemperatureCompanionSharingBattery(entityId)) return "";
+    if (
+      !this.isAutoBatteryMappingEnabled() &&
+      !entityId.startsWith("vacuum.")
+    ) {
+      return "";
+    }
+    const entity = this.entity(entityId);
+    if (!entity?.device_id) return "";
+    const resolved = this.findBatteryEntityForDevice(entity.device_id);
+    return resolved && resolved !== entityId ? resolved : "";
+  }
+
+  /** Drop one cached battery answer so the next lookup resolves fresh (#450). */
+  forgetBatteryCacheForDevice(deviceId: string): void {
+    this._batteryEntityCache.delete(deviceId);
+  }
+
+  /**
    * Find a battery sensor entity that belongs to the same HA device.
    * Returns the entity_id of the battery sensor, or undefined if none found.
    */
@@ -105,11 +232,16 @@ export class BridgeRegistry {
       return cached === null ? undefined : cached;
     }
 
+    const prior = this._priorBatteryEntity.get(deviceId);
+    if (prior && this.isBatteryOfDevice(prior, deviceId)) {
+      this._batteryEntityCache.set(deviceId, prior);
+      return prior;
+    }
+
     // Search the FULL HA registry, not the filtered bridge entities.
     // The battery sensor might not match the bridge filter (e.g., vacuum
     // server bridges only include vacuum.* entities, not sensor.*).
-    const entities = values(this.registry.entities);
-    const sameDevice = entities.filter((e) => e.device_id === deviceId);
+    const sameDevice = this.entitiesOfDevice(deviceId);
 
     // Prefer numeric sensor.* battery entities (percentage values).
     for (const entity of sameDevice) {
@@ -125,8 +257,7 @@ export class BridgeRegistry {
         attrs.device_class === SensorDeviceClass.battery &&
         resolveBatteryPercent(state.state) != null
       ) {
-        this._batteryEntityCache.set(deviceId, entity.entity_id);
-        return entity.entity_id;
+        return this.pickBattery(deviceId, entity.entity_id);
       }
     }
 
@@ -143,14 +274,14 @@ export class BridgeRegistry {
         attrs.device_class === "battery" &&
         resolveBatteryPercent(state.state) != null
       ) {
-        this._batteryEntityCache.set(deviceId, entity.entity_id);
-        return entity.entity_id;
+        return this.pickBattery(deviceId, entity.entity_id);
       }
     }
 
     // Fallback: enum-like HA battery sensors such as Overkiz full/normal/low.
-    // A classless sensor needs a real battery hint (unit "%" or "batt" in the
-    // id), otherwise things like last_clean_area=27 get mistaken for a battery.
+    // A classless sensor needs "batt" in its id, otherwise any percentage on
+    // the device gets mistaken for a battery: filter life, tank level,
+    // last_clean_area (#461).
     for (const entity of sameDevice) {
       if (!entity.entity_id.startsWith("sensor.")) continue;
 
@@ -161,22 +292,69 @@ export class BridgeRegistry {
         device_class?: string;
         unit_of_measurement?: string;
       };
-      const looksLikeBattery =
-        attrs.unit_of_measurement === "%" ||
-        entity.entity_id.toLowerCase().includes("batt");
+      const looksLikeBattery = entity.entity_id.toLowerCase().includes("batt");
       if (
         (attrs.device_class === "enum" ||
           (attrs.device_class == null && looksLikeBattery)) &&
         resolveBatteryPercent(state.state) != null
       ) {
-        this._batteryEntityCache.set(deviceId, entity.entity_id);
-        return entity.entity_id;
+        return this.pickBattery(deviceId, entity.entity_id);
+      }
+    }
+
+    // Last: a battery with no value right now still decides the device shape,
+    // or a start with it unavailable builds the device without PowerSource
+    // and rebuilds it once the value arrives, so controllers see it leave
+    // and come back (#543). Known limit: with two such sensors the first one
+    // stays mapped when only the other comes back, until the next registry
+    // refresh clears the cache.
+    for (const prefix of ["sensor.", "binary_sensor."]) {
+      for (const entity of sameDevice) {
+        if (!entity.entity_id.startsWith(prefix)) continue;
+        const state = this.registry.states[entity.entity_id];
+        if (
+          (state?.attributes as SensorDeviceAttributes | undefined)
+            ?.device_class === SensorDeviceClass.battery &&
+          (state?.state === "unavailable" || state?.state === "unknown")
+        ) {
+          this._batteryEntityCache.set(deviceId, entity.entity_id);
+          return entity.entity_id;
+        }
       }
     }
 
     // Cache the negative result
     this._batteryEntityCache.set(deviceId, null);
     return undefined;
+  }
+
+  private pickBattery(deviceId: string, entityId: string): string {
+    this._batteryEntityCache.set(deviceId, entityId);
+    this._priorBatteryEntity.set(deviceId, entityId);
+    return entityId;
+  }
+
+  // One of the kinds the lookup takes, with or without a value right now.
+  private isBatteryOfDevice(entityId: string, deviceId: string): boolean {
+    const entity = this.registry.entities[entityId];
+    const state = this.registry.states[entityId];
+    if (entity?.device_id !== deviceId || entity.disabled_by != null || !state)
+      return false;
+    if (
+      state.state !== "unavailable" &&
+      state.state !== "unknown" &&
+      resolveBatteryPercent(state.state) == null
+    ) {
+      return false;
+    }
+    const deviceClass = (state.attributes as { device_class?: string })
+      .device_class;
+    if (deviceClass === SensorDeviceClass.battery) return true;
+    return (
+      entityId.startsWith("sensor.") &&
+      (deviceClass === "enum" ||
+        (deviceClass == null && entityId.toLowerCase().includes("batt")))
+    );
   }
 
   /**
@@ -193,6 +371,26 @@ export class BridgeRegistry {
     return this._usedBatteryEntities.has(entityId);
   }
 
+  // An enum with a running and a paused state: run (Home Connect, SmartThings),
+  // in_use (Miele), running (LG) (#486).
+  findOperationalStateEntityForDevice(deviceId: string): string | undefined {
+    for (const entity of this.entitiesOfDevice(deviceId)) {
+      if (!entity.entity_id.startsWith("sensor.")) continue;
+      const attrs = this.registry.states[entity.entity_id]?.attributes as
+        | { device_class?: string; options?: unknown }
+        | undefined;
+      const options = Array.isArray(attrs?.options) ? attrs.options : [];
+      if (
+        attrs?.device_class === "enum" &&
+        ["run", "running", "in_use"].some((o) => options.includes(o)) &&
+        ["pause", "paused"].some((o) => options.includes(o))
+      ) {
+        return entity.entity_id;
+      }
+    }
+    return undefined;
+  }
+
   /**
    * Find a problem/safety binary sensor on the same HA device, so a smoke/CO
    * alarm can drive hardwareFaultAlert from it. Prefers device_class=problem
@@ -206,8 +404,7 @@ export class BridgeRegistry {
 
     // Search the FULL HA registry, not the filtered bridge entities, the
     // problem sensor may not match the bridge filter (same as battery).
-    const entities = values(this.registry.entities);
-    const sameDevice = entities.filter((e) => e.device_id === deviceId);
+    const sameDevice = this.entitiesOfDevice(deviceId);
 
     let safety: string | undefined;
     for (const entity of sameDevice) {
@@ -242,29 +439,25 @@ export class BridgeRegistry {
 
   /**
    * Check if auto composed devices mode is enabled.
-   * When enabled, temperature sensors with auto-mapped humidity/pressure/battery
-   * build real Matter Composed Devices (BridgedNodeEndpoint with sub-endpoints)
-   * rather than stacking extra clusters onto a flat TemperatureSensor.
-   * Apple Home, Google Home, and Alexa render each sub-endpoint using its
-   * own device type.
+   * Groups temperature, humidity and pressure under a BridgedNodeEndpoint.
    */
   isAutoComposedDevicesEnabled(): boolean {
     return this.dataProvider.featureFlags?.autoComposedDevices === true;
   }
 
   /**
-   * Check if auto humidity mapping is enabled for this bridge.
-   * Default: true (enabled by default).
-   * When enabled, humidity sensors on the same device as a temperature sensor
-   * are combined into a single TemperatureHumiditySensor endpoint.
-   * Note: Apple Home does not display humidity on TemperatureSensorDevice
-   * endpoints, so users on Apple Home should explicitly disable this.
-   * See: https://github.com/RiDDiX/home-assistant-matter-hub/issues/133
+   * Check if the primary entity of a composed device lives on the parent
+   * endpoint instead of on its own sub-endpoint (#469). Off by default: it
+   * rewrites the endpoint tree of already commissioned composed devices.
    */
+  isComposedPrimaryOnParentEnabled(): boolean {
+    return this.dataProvider.featureFlags?.composedPrimaryOnParent === true;
+  }
+
   isAutoHumidityMappingEnabled(): boolean {
     return (
       this.dataProvider.featureFlags?.autoHumidityMapping !== false ||
-      this.dataProvider.featureFlags?.autoComposedDevices === true
+      this.isAutoComposedDevicesEnabled()
     );
   }
 
@@ -275,9 +468,7 @@ export class BridgeRegistry {
   findHumidityEntityForDevice(deviceId: string): string | undefined {
     // Search the FULL HA registry, not the filtered bridge entities.
     // Same reasoning as findBatteryEntityForDevice.
-    const entities = values(this.registry.entities);
-    for (const entity of entities) {
-      if (entity.device_id !== deviceId) continue;
+    for (const entity of this.entitiesOfDevice(deviceId)) {
       if (!entity.entity_id.startsWith("sensor.")) continue;
 
       const state = this.registry.states[entity.entity_id];
@@ -296,9 +487,7 @@ export class BridgeRegistry {
    * Returns the entity_id of the temperature sensor, or undefined if none found.
    */
   findTemperatureEntityForDevice(deviceId: string): string | undefined {
-    const entities = values(this.registry.entities);
-    for (const entity of entities) {
-      if (entity.device_id !== deviceId) continue;
+    for (const entity of this.entitiesOfDevice(deviceId)) {
       if (!entity.entity_id.startsWith("sensor.")) continue;
 
       const state = this.registry.states[entity.entity_id];
@@ -308,22 +497,6 @@ export class BridgeRegistry {
       if (attrs.device_class === SensorDeviceClass.temperature) {
         return entity.entity_id;
       }
-    }
-    return undefined;
-  }
-
-  /**
-   * Find a climate entity that belongs to the same HA device.
-   * Returns the entity_id of the climate entity, or undefined if none found.
-   */
-  findClimateEntityForDevice(deviceId: string): string | undefined {
-    const entities = values(this.registry.entities);
-    for (const entity of entities) {
-      if (entity.device_id !== deviceId) continue;
-      if (!entity.entity_id.startsWith("climate.")) continue;
-
-      const state = this.registry.states[entity.entity_id];
-      if (state) return entity.entity_id;
     }
     return undefined;
   }
@@ -342,30 +515,20 @@ export class BridgeRegistry {
     return this._usedComposedSubEntities.has(entityId);
   }
 
-  /**
-   * Mark a humidity entity as used (auto-assigned to a temperature sensor).
-   */
-  markHumidityEntityUsed(entityId: string): void {
-    this._usedHumidityEntities.add(entityId);
+  composedTemperatureCompanions(
+    entityId: string,
+  ): TemperatureCompanions | undefined {
+    return this._temperatureCompanions.get(entityId);
   }
 
-  /**
-   * Check if a humidity entity has been auto-assigned to a temperature sensor.
-   */
-  isHumidityEntityUsed(entityId: string): boolean {
-    return this._usedHumidityEntities.has(entityId);
+  isTemperatureCompanionSharingBattery(entityId: string): boolean {
+    return this._temperatureCompanionsSharingBattery.has(entityId);
   }
 
-  /**
-   * Check if auto pressure mapping is enabled for this bridge.
-   * Default: true (enabled by default).
-   * When enabled, pressure sensors on the same device as a temperature sensor
-   * are combined into a single endpoint with PressureMeasurement cluster.
-   */
   isAutoPressureMappingEnabled(): boolean {
     return (
       this.dataProvider.featureFlags?.autoPressureMapping !== false ||
-      this.dataProvider.featureFlags?.autoComposedDevices === true
+      this.isAutoComposedDevicesEnabled()
     );
   }
 
@@ -379,22 +542,14 @@ export class BridgeRegistry {
     return this.dataProvider.featureFlags?.vacuumOnOff === true;
   }
 
+  isAppleAdaptiveTemperatureEnabled(): boolean {
+    return this.dataProvider.featureFlags?.appleAdaptiveTemperature === true;
+  }
+
   // Consume frozen device identities (#404). Seeding always runs; only
   // consumption of the stored endpoint id/anchor is gated on this flag.
   isStableIdentityEnabled(): boolean {
     return this.dataProvider.featureFlags?.stableIdentity === true;
-  }
-
-  /**
-   * Check if the vacuum OnOff cluster should be included for server-mode vacuums.
-   * Defaults to OFF. OnOff is NOT part of the RoboticVacuumCleaner (0x74) device
-   * type spec. Adding it makes the device non-conformant and causes Amazon Alexa
-   * to reject it entirely (#185, #183). Apple Home may also render the vacuum
-   * incorrectly (shows "Updating" or switch UI). Only enable via feature flag
-   * if a specific controller requires it.
-   */
-  isServerModeVacuumOnOffEnabled(): boolean {
-    return this.dataProvider.featureFlags?.vacuumOnOff === true;
   }
 
   /**
@@ -408,21 +563,28 @@ export class BridgeRegistry {
     suctionLevelEntity?: string;
     mopIntensityEntity?: string;
     currentRoomEntity?: string;
+    selectedMapEntity?: string;
   } {
-    const entities = values(this.registry.entities);
-    const sameDevice = entities.filter(
-      (e) => e.device_id === deviceId && e.entity_id.startsWith("select."),
+    const entities = this.entitiesOfDevice(deviceId);
+    const sameDevice = entities.filter((e) =>
+      e.entity_id.startsWith("select."),
     );
 
     let cleaningModeEntity: string | undefined;
     let suctionLevelEntity: string | undefined;
     let mopIntensityEntity: string | undefined;
+    let selectedMapEntity: string | undefined;
 
     for (const entity of sameDevice) {
       const state = this.registry.states[entity.entity_id];
       if (!state) continue;
 
       const id = entity.entity_id.toLowerCase();
+
+      // Dreame multi-floor map, found by device so a renamed vacuum still has it
+      if (!selectedMapEntity && id.endsWith("_selected_map")) {
+        selectedMapEntity = entity.entity_id;
+      }
 
       // Cleaning mode: Dreame/Ecovacs use "cleaning_mode", Valetudo uses
       // plain "_mode" with vacuum-related options (vacuum, mop, etc.).
@@ -470,8 +632,8 @@ export class BridgeRegistry {
     // Current room sensor: Dreame (Tasshack) exposes sensor.*_current_room
     // which reports the room name the vacuum is currently in.
     let currentRoomEntity: string | undefined;
-    const sameDeviceSensors = entities.filter(
-      (e) => e.device_id === deviceId && e.entity_id.startsWith("sensor."),
+    const sameDeviceSensors = entities.filter((e) =>
+      e.entity_id.startsWith("sensor."),
     );
     for (const entity of sameDeviceSensors) {
       if (entity.entity_id.toLowerCase().endsWith("_current_room")) {
@@ -485,9 +647,11 @@ export class BridgeRegistry {
       suctionLevelEntity,
       mopIntensityEntity,
       currentRoomEntity,
+      selectedMapEntity,
     };
   }
 
+  private static readonly filterLogger = Logger.get("BridgeRegistry");
   private static readonly valetudoLogger = Logger.get("ValetudoRooms");
 
   /**
@@ -500,10 +664,8 @@ export class BridgeRegistry {
    * - Named segments:   { "1": "Kitchen", "2": "Living Room" }
    */
   findValetudoMapSegments(deviceId: string): VacuumRoom[] {
-    const entities = values(this.registry.entities);
-    const mapSensor = entities.find(
+    const mapSensor = this.entitiesOfDevice(deviceId).find(
       (e) =>
-        e.device_id === deviceId &&
         e.entity_id.startsWith("sensor.") &&
         e.entity_id.endsWith("_map_segments"),
     );
@@ -545,16 +707,20 @@ export class BridgeRegistry {
     if (!this.client) return [];
 
     try {
-      const raw = await callService(
+      // sendHaMessage, not callService: a hung call would block the refresh chain
+      const raw = await sendHaMessage<unknown>(
         this.client.connection,
-        "roborock",
-        "get_maps",
-        undefined,
-        { entity_id: entityId },
-        true,
+        {
+          type: "call_service",
+          domain: "roborock",
+          service: "get_maps",
+          target: { entity_id: entityId },
+          return_response: true,
+        },
+        this.client.messageTimeoutMs,
       );
 
-      // callService with returnResponse=true returns { context, response: { ... } }
+      // call_service with return_response returns { context, response: { ... } }
       const wrapper = raw as Record<string, unknown> | undefined;
       const responseData =
         (wrapper?.response as Record<string, unknown>) ?? wrapper;
@@ -639,24 +805,27 @@ export class BridgeRegistry {
       // Fetch the vacuum's current segments to detect stale area_mapping
       // entries whose segment IDs no longer exist on the device.
       let validSegmentIds: Set<string> | undefined;
-      try {
-        const segmentsResponse = await sendHaMessage<
-          { id: string; name: string; group?: string | null }[]
-        >(this.client.connection, {
-          type: "vacuum/get_segments",
-          entity_id: entityId,
-        });
-        if (Array.isArray(segmentsResponse)) {
-          validSegmentIds = new Set(segmentsResponse.map((s) => s.id));
+      // admin only in HA, a refusal would log an error there per call (#548)
+      if (this.client.isAdmin !== false) {
+        try {
+          const segmentsResponse = await sendHaMessage<
+            { id: string; name: string; group?: string | null }[]
+          >(this.client.connection, {
+            type: "vacuum/get_segments",
+            entity_id: entityId,
+          });
+          if (Array.isArray(segmentsResponse)) {
+            validSegmentIds = new Set(segmentsResponse.map((s) => s.id));
+            BridgeRegistry.cleanAreaLogger.debug(
+              `${entityId}: Current vacuum segments: ${[...validSegmentIds].join(", ")}`,
+            );
+          }
+        } catch {
+          // Older HA versions may not have the vacuum/get_segments endpoint.
           BridgeRegistry.cleanAreaLogger.debug(
-            `${entityId}: Current vacuum segments: ${[...validSegmentIds].join(", ")}`,
+            `${entityId}: vacuum/get_segments not available, skipping stale entry detection`,
           );
         }
-      } catch {
-        // Older HA versions may not have the vacuum/get_segments endpoint.
-        BridgeRegistry.cleanAreaLogger.debug(
-          `${entityId}: vacuum/get_segments not available, skipping stale entry detection`,
-        );
       }
 
       const rooms: CleanAreaRoom[] = [];
@@ -710,23 +879,31 @@ export class BridgeRegistry {
   }
 
   /**
-   * Find a pressure sensor entity that belongs to the same HA device.
-   * Returns the entity_id of the pressure sensor, or undefined if none found.
+   * Find a charging-state entity that belongs to the same HA device, so a
+   * docked vacuum reports what the robot actually does instead of the
+   * "docked and below full means charging" guess (#450).
    */
-  findPressureEntityForDevice(deviceId: string): string | undefined {
-    const entities = values(this.registry.entities);
-    for (const entity of entities) {
-      if (entity.device_id !== deviceId) continue;
-      if (!entity.entity_id.startsWith("sensor.")) continue;
+  findChargingEntityForDevice(deviceId: string): string | undefined {
+    const sameDevice = this.entitiesOfDevice(deviceId);
 
+    // Home Assistant's own charging class first.
+    for (const entity of sameDevice) {
+      if (!entity.entity_id.startsWith("binary_sensor.")) continue;
       const state = this.registry.states[entity.entity_id];
       if (!state) continue;
+      const attrs = state.attributes as { device_class?: string };
+      if (attrs.device_class === "battery_charging") {
+        return entity.entity_id;
+      }
+    }
 
-      const attrs = state.attributes as SensorDeviceAttributes;
-      if (
-        attrs.device_class === SensorDeviceClass.pressure ||
-        attrs.device_class === SensorDeviceClass.atmospheric_pressure
-      ) {
+    // Integrations that expose the charger as a plain state sensor, e.g.
+    // Xiaomi's sensor.<robot>_charging_state. Values the mapper does not know
+    // resolve to null later, and the endpoint keeps its old inference.
+    for (const entity of sameDevice) {
+      if (!entity.entity_id.startsWith("sensor.")) continue;
+      if (!entity.entity_id.endsWith("_charging_state")) continue;
+      if (this.registry.states[entity.entity_id]) {
         return entity.entity_id;
       }
     }
@@ -734,73 +911,67 @@ export class BridgeRegistry {
   }
 
   /**
-   * Mark a pressure entity as used (auto-assigned to a temperature sensor).
+   * Sensor with this device_class on the same HA device.
+   * Pair by index (`switch_2` -> `power_2`) when a strip has one
+   * sensor per outlet. Otherwise the first match (#488).
    */
-  markPressureEntityUsed(entityId: string): void {
-    this._usedPressureEntities.add(entityId);
-  }
+  private findSensorEntityForDevice(
+    deviceId: string,
+    deviceClass: SensorDeviceClass,
+    forEntityId?: string,
+  ): string | undefined {
+    const candidates: string[] = [];
+    for (const entity of this.entitiesOfDevice(deviceId)) {
+      if (!entity.entity_id.startsWith("sensor.")) continue;
 
-  /**
-   * Check if a pressure entity has been auto-assigned to a temperature sensor.
-   */
-  isPressureEntityUsed(entityId: string): boolean {
-    return this._usedPressureEntities.has(entityId);
+      const state = this.registry.states[entity.entity_id];
+      if (!state) continue;
+
+      const attrs = state.attributes as SensorDeviceAttributes;
+      if (attrs.device_class === deviceClass) {
+        candidates.push(entity.entity_id);
+      }
+    }
+
+    if (candidates.length <= 1) return candidates[0];
+
+    if (forEntityId != null) {
+      const matched = candidates.filter((id) => {
+        const wanted = pairingIndex(forEntityId, id);
+        return wanted != null && pairingIndex(id, forEntityId) === wanted;
+      });
+      // don't guess between several matches
+      if (matched.length === 1) return matched[0];
+    }
+    return candidates[0];
   }
 
   /**
    * Find a power sensor entity (device_class: power) on the same HA device.
    */
-  findPowerEntityForDevice(deviceId: string): string | undefined {
-    const entities = values(this.registry.entities);
-    for (const entity of entities) {
-      if (entity.device_id !== deviceId) continue;
-      if (!entity.entity_id.startsWith("sensor.")) continue;
-
-      const state = this.registry.states[entity.entity_id];
-      if (!state) continue;
-
-      const attrs = state.attributes as SensorDeviceAttributes;
-      if (attrs.device_class === SensorDeviceClass.power) {
-        return entity.entity_id;
-      }
-    }
-    return undefined;
+  findPowerEntityForDevice(
+    deviceId: string,
+    forEntityId?: string,
+  ): string | undefined {
+    return this.findSensorEntityForDevice(
+      deviceId,
+      SensorDeviceClass.power,
+      forEntityId,
+    );
   }
 
   /**
    * Find an energy sensor entity (device_class: energy) on the same HA device.
    */
-  findEnergyEntityForDevice(deviceId: string): string | undefined {
-    const entities = values(this.registry.entities);
-    for (const entity of entities) {
-      if (entity.device_id !== deviceId) continue;
-      if (!entity.entity_id.startsWith("sensor.")) continue;
-
-      const state = this.registry.states[entity.entity_id];
-      if (!state) continue;
-
-      const attrs = state.attributes as SensorDeviceAttributes;
-      if (attrs.device_class === SensorDeviceClass.energy) {
-        return entity.entity_id;
-      }
-    }
-    return undefined;
-  }
-
-  markPowerEntityUsed(entityId: string): void {
-    this._usedPowerEntities.add(entityId);
-  }
-
-  isPowerEntityUsed(entityId: string): boolean {
-    return this._usedPowerEntities.has(entityId);
-  }
-
-  markEnergyEntityUsed(entityId: string): void {
-    this._usedEnergyEntities.add(entityId);
-  }
-
-  isEnergyEntityUsed(entityId: string): boolean {
-    return this._usedEnergyEntities.has(entityId);
+  findEnergyEntityForDevice(
+    deviceId: string,
+    forEntityId?: string,
+  ): string | undefined {
+    return this.findSensorEntityForDevice(
+      deviceId,
+      SensorDeviceClass.energy,
+      forEntityId,
+    );
   }
 
   constructor(
@@ -811,10 +982,15 @@ export class BridgeRegistry {
     this.refresh();
   }
 
-  mergeExternalStates(states: HomeAssistantStates): void {
+  mergeExternalStates(
+    states: HomeAssistantStates,
+    changed: ReadonlySet<string> | null = null,
+  ): void {
     const registryStates = this.registry.states;
-    for (const entityId of Object.keys(states)) {
-      registryStates[entityId] = states[entityId];
+    for (const entityId of changed ?? Object.keys(states)) {
+      // changed also names removed entities, those never were written here
+      const state = states[entityId];
+      if (state) registryStates[entityId] = state;
     }
   }
 
@@ -844,119 +1020,351 @@ export class BridgeRegistry {
     return undefined;
   }
 
-  refresh() {
-    // Clear used entities on refresh to allow re-assignment
+  private filterDeviceClass(
+    entity: HomeAssistantEntityRegistry,
+    state?: HomeAssistantEntityState,
+  ): FilterDeviceClass | undefined {
+    const current = state?.attributes?.device_class;
+    const value =
+      typeof current === "string" && current.length > 0 ? current : undefined;
+    if (
+      value !== undefined ||
+      (state && state.state !== "unavailable" && state.state !== "unknown")
+    ) {
+      const { id, unique_id, platform, config_entry_id } = entity;
+      return { value, identity: { id, unique_id, platform, config_entry_id } };
+    }
+
+    const previous = this.filterDeviceClasses.get(entity.entity_id);
+    if (
+      previous &&
+      (["id", "unique_id", "platform", "config_entry_id"] as const).every(
+        (key) =>
+          previous.identity[key] == null ||
+          entity[key] == null ||
+          previous.identity[key] === entity[key],
+      )
+    ) {
+      return previous;
+    }
+  }
+
+  refresh(
+    mappingOf?: (entityId: string) => EntityMappingConfig | undefined,
+    hasReservedEndpoint?: (entity: HomeAssistantEntityRegistry) => boolean,
+    standalone = false,
+  ) {
+    // Filter first: a timeout leaves the current entity list and claims intact.
+    let waitingForClass = false;
+    const filter = this.dataProvider.filter;
+    const couldDependOnClass = [...filter.include, ...filter.exclude].some(
+      ({ type }) =>
+        type === HomeAssistantMatcherType.DeviceClass ||
+        type === HomeAssistantMatcherType.AnyFieldRegex,
+    );
+    const deviceClasses = new Map<string, FilterDeviceClass>();
+    const grouped = new Map<string, TemperatureCompanions>();
+    const claimed = new Set<string>();
+    const sharingBattery = new Set<string>();
+    const inferredClasses = new Map<string, SensorDeviceClass>();
+    // Rebuild on every refresh, even when HA edits the registry in place.
+    this._entitiesByDevice = undefined;
+    let entities: HomeAssistantEntities;
+    try {
+      entities = withinFilterBudget(() => {
+        const selected = pickBy(this.registry.entities, (entity) => {
+          const device = this.registry.devices[entity.device_id];
+          const state = this.registry.states[entity.entity_id];
+          const deviceClass = this.filterDeviceClass(entity, state);
+          if (deviceClass) {
+            deviceClasses.set(entity.entity_id, deviceClass);
+          }
+
+          if (!this.isVisibleEntity(entity)) {
+            return false;
+          }
+
+          // HA keeps device_class on unavailable states. Only a missing
+          // state leaves the class open.
+          if (couldDependOnClass && !deviceClass && !state) {
+            const matches = this.matchWithoutClass(filter, entity, device);
+            if (matches === undefined) {
+              waitingForClass ||= hasReservedEndpoint?.(entity) ?? false;
+              return false;
+            }
+            return matches;
+          }
+          return this.matchesFilter(filter, entity, device, {
+            attributes: { device_class: deviceClass?.value },
+          });
+        });
+
+        const temperatures = values(selected).flatMap((entity) => {
+          const entityId = entity.entity_id;
+          if (
+            !entityId.startsWith("sensor.") ||
+            deviceClasses.get(entityId)?.value !== SensorDeviceClass.temperature
+          ) {
+            return [];
+          }
+          const mapping = mappingOf?.(entityId);
+          if (mapping?.disabled) return [];
+          return [
+            {
+              entity,
+              mapping,
+              compose:
+                !standalone &&
+                this.isAutoComposedDevicesEnabled() &&
+                !mapping?.composedEntities?.length,
+            },
+          ];
+        });
+        const pass: CompanionPass = {
+          mappingOf,
+          deviceClasses,
+          selected,
+          claimed,
+          manualHumidity: new Set(),
+          manualPressure: new Set(),
+          sharingBattery,
+          inferredClasses,
+        };
+        for (const { mapping, compose } of temperatures) {
+          if (!compose) continue;
+          if (mapping?.humidityEntity)
+            pass.manualHumidity.add(mapping.humidityEntity);
+          if (mapping?.pressureEntity)
+            pass.manualPressure.add(mapping.pressureEntity);
+        }
+        // Add companions after filter matches so server mode caps those last.
+        for (const temperature of temperatures) {
+          const entityId = temperature.entity.entity_id;
+          const humidityEntityId = this.resolveCompanion(
+            temperature,
+            SensorDeviceClass.humidity,
+            pass,
+          );
+          const pressureEntityId = this.resolveCompanion(
+            temperature,
+            SensorDeviceClass.pressure,
+            pass,
+          );
+          if (temperature.compose && (humidityEntityId || pressureEntityId)) {
+            grouped.set(entityId, { humidityEntityId, pressureEntityId });
+          }
+        }
+        return selected;
+      });
+    } catch (e) {
+      if (e instanceof FilterTimeoutError) {
+        BridgeRegistry.filterLogger.error(
+          `Bridge "${this.dataProvider.name}": ${e.message}, keeping its current devices`,
+        );
+      }
+      throw e;
+    }
     this._usedBatteryEntities.clear();
-    this._usedHumidityEntities.clear();
-    this._usedPressureEntities.clear();
-    this._usedPowerEntities.clear();
-    this._usedEnergyEntities.clear();
-    this._usedComposedSubEntities.clear();
-    // Clear lookup caches
+    this._usedComposedSubEntities = claimed;
     this._batteryEntityCache.clear();
     this._problemEntityCache.clear();
 
-    this._entities = pickBy(this.registry.entities, (entity) => {
-      const device = this.registry.devices[entity.device_id];
-      const filter = this.dataProvider.filter;
-      const featureFlags = this.dataProvider.featureFlags ?? {};
-
-      // Always exclude disabled entities
-      if (entity.disabled_by != null) {
-        return false;
-      }
-
-      // Hidden entities are only included if includeHiddenEntities feature flag is enabled
-      const isHidden = entity.hidden_by != null;
-      if (isHidden && !featureFlags.includeHiddenEntities) {
-        return false;
-      }
-
-      // Check filter matching
-      const state = this.registry.states[entity.entity_id];
-      return this.matchesFilter(filter, entity, device, state);
-    });
+    this.filterDeviceClasses = deviceClasses;
+    this._temperatureCompanions = grouped;
+    this._temperatureCompanionsSharingBattery = sharingBattery;
+    this._inferredTemperatureCompanionClasses = inferredClasses;
+    this._entities = entities;
     this._states = pickBy(
       this.registry.states,
       (e) => !!this._entities[e.entity_id],
     );
-    this._devices = pickBy(this.registry.devices, (d) =>
-      values(this._entities)
-        .map((e) => e.device_id)
-        .some((id) => d.id === id),
-    );
+    for (const [id, device_class] of inferredClasses) {
+      const state = this._states[id];
+      if (!state) continue;
+      this._states[id] = {
+        ...state,
+        attributes: { ...state.attributes, device_class },
+      };
+    }
+    const deviceIds = new Set(values(this._entities).map((e) => e.device_id));
+    this._devices = pickBy(this.registry.devices, (d) => deviceIds.has(d.id));
 
-    // Pre-calculate auto-assignments before endpoint creation so entities
-    // are marked "used" regardless of the order they're processed later.
-    this.preCalculateAutoAssignments();
+    this.preCalculateBatteryAssignments(mappingOf);
+    return waitingForClass;
   }
 
-  /**
-   * Pre-calculate which entities will be auto-assigned to other devices.
-   * This must run BEFORE endpoint creation to ensure correct "used" marking
-   * regardless of the order entities are processed.
-   */
-  private preCalculateAutoAssignments(): void {
+  // The humidity or pressure sensor that goes with one temperature sensor.
+  // Composed claims it as a child, separate adds it to the bridge entities.
+  private resolveCompanion(
+    { entity, mapping, compose }: TemperatureSource,
+    expected: SensorDeviceClass.humidity | SensorDeviceClass.pressure,
+    pass: CompanionPass,
+  ): string | undefined {
+    const entityId = entity.entity_id;
+    const isHumidity = expected === SensorDeviceClass.humidity;
+    const manualId = isHumidity
+      ? mapping?.humidityEntity
+      : mapping?.pressureEntity;
+    const auto = isHumidity
+      ? this.isAutoHumidityMappingEnabled()
+      : this.isAutoPressureMappingEnabled();
+    const previous = this._temperatureCompanions.get(entityId);
+    const previousId = isHumidity
+      ? previous?.humidityEntityId
+      : previous?.pressureEntityId;
+    const prior = previousId ? this.registry.entities[previousId] : undefined;
+    const sameDevice =
+      !manualId && auto && entity.device_id
+        ? this.entitiesOfDevice(entity.device_id)
+        : [];
+    const candidates = manualId
+      ? [this.registry.entities[manualId]]
+      : auto && prior && prior.device_id === entity.device_id
+        ? [prior, ...sameDevice]
+        : sameDevice;
+    let blocked: string | undefined;
+    for (const source of candidates) {
+      if (!source || source.disabled_by != null) continue;
+      const id = source.entity_id;
+      if (id === entityId || !id.startsWith("sensor.")) continue;
+      const state = this.registry.states[id];
+      const actualClass = pass.deviceClasses.get(id)?.value;
+      const unit = (state?.attributes as SensorDeviceAttributes | undefined)
+        ?.unit_of_measurement;
+      const matchesClass =
+        actualClass === expected ||
+        (expected === SensorDeviceClass.pressure &&
+          actualClass === SensorDeviceClass.atmospheric_pressure) ||
+        (manualId &&
+          expected === SensorDeviceClass.humidity &&
+          actualClass === SensorDeviceClass.moisture);
+      // Manual template sensors may report units without a device class.
+      const inferClass =
+        manualId &&
+        !actualClass &&
+        ((expected === SensorDeviceClass.humidity
+          ? unit === "%"
+          : convertPressureToHpa(1, unit, false) !== undefined) ||
+          (unit == null &&
+            (!state ||
+              state.state === "unavailable" ||
+              state.state === "unknown") &&
+            this._inferredTemperatureCompanionClasses.get(id) === expected));
+      const pending = compose && manualId && !state && !actualClass;
+      if (!matchesClass && !inferClass && !pending) continue;
+      if (compose) {
+        const manual = isHumidity ? pass.manualHumidity : pass.manualPressure;
+        if (!manualId && (pass.claimed.has(id) || manual.has(id))) continue;
+        pass.claimed.add(id);
+      } else {
+        const sourceMapping = pass.mappingOf?.(id);
+        if (
+          !this.isVisibleEntity(source) ||
+          sourceMapping?.disabled ||
+          (sourceMapping?.matterDeviceType &&
+            sourceMapping.matterDeviceType !== `${expected}_sensor`) ||
+          testMatchers(
+            this.dataProvider.filter.exclude,
+            this.registry.devices[source.device_id],
+            source,
+            "any",
+            { attributes: { device_class: actualClass ?? expected } },
+            this.registry.labels,
+          )
+        ) {
+          blocked ??= id;
+          continue;
+        }
+        pass.selected[id] = source;
+        if (entity.device_id && source.device_id === entity.device_id) {
+          pass.sharingBattery.add(id);
+        }
+      }
+      if (
+        inferClass ||
+        (state && !state.attributes?.device_class && matchesClass)
+      ) {
+        pass.inferredClasses.set(id, expected);
+      }
+      return id;
+    }
+    const ignored = blocked ?? manualId;
+    if (ignored) {
+      this.reportIgnoredCompanion(
+        entityId,
+        ignored,
+        expected,
+        blocked !== undefined,
+        !manualId,
+      );
+    }
+    return undefined;
+  }
+
+  // A reading the user expects would otherwise vanish silently.
+  private reportIgnoredCompanion(
+    entityId: string,
+    sourceId: string,
+    expected: SensorDeviceClass.humidity | SensorDeviceClass.pressure,
+    blocked: boolean,
+    auto: boolean,
+  ): void {
+    if (!blocked) {
+      const source = this.registry.entities[sourceId];
+      const state = this.registry.states[sourceId];
+      // No usable state yet, a later refresh decides.
+      if (
+        source &&
+        source.disabled_by == null &&
+        (!state || state.state === "unavailable" || state.state === "unknown")
+      ) {
+        return;
+      }
+    }
+    const key = `${expected}:${entityId}:${sourceId}`;
+    if (this.reportedCompanions.has(key)) return;
+    this.reportedCompanions.add(key);
+    const flag =
+      expected === SensorDeviceClass.humidity
+        ? "Auto Humidity Mapping"
+        : "Auto Pressure Mapping";
+    const message = blocked
+      ? `The ${expected} sensor ${sourceId} that goes with ${entityId} is not exposed. ` +
+        "It is hidden, excluded by the filter, or disabled or set to another device type in its own mapping." +
+        (auto ? ` Turn off ${flag} if that is intended.` : "")
+      : `Mapped ${expected} source ${sourceId} of ${entityId} is ignored. ` +
+        `It must be an enabled sensor that reports ${expected}.`;
+    BridgeRegistry.filterLogger.warn(message);
+    diagnosticEventBus.emit("entity_warning", message, {
+      bridgeName: this.dataProvider.name,
+      entityId,
+      details: { sourceId, expected },
+    });
+  }
+
+  private isVisibleEntity(entity: HomeAssistantEntityRegistry): boolean {
+    return (
+      entity.disabled_by == null &&
+      (entity.hidden_by == null ||
+        this.dataProvider.featureFlags?.includeHiddenEntities === true)
+    );
+  }
+
+  // Claim before endpoint creation, regardless of registry order.
+  private preCalculateBatteryAssignments(
+    mappingOf?: (entityId: string) => EntityMappingConfig | undefined,
+  ): void {
     const entities = values(this._entities);
-
-    // First pass: Find all temperature sensors and mark their humidity + pressure entities
-    for (const entity of entities) {
-      if (!entity.device_id) continue;
-      if (!entity.entity_id.startsWith("sensor.")) continue;
-
-      const state = this._states[entity.entity_id];
-      if (!state) continue;
-
-      const attrs = state.attributes as SensorDeviceAttributes;
-      if (attrs.device_class === SensorDeviceClass.temperature) {
-        if (this.isAutoHumidityMappingEnabled()) {
-          const humidityEntityId = this.findHumidityEntityForDevice(
-            entity.device_id,
-          );
-          if (humidityEntityId && humidityEntityId !== entity.entity_id) {
-            this._usedHumidityEntities.add(humidityEntityId);
-          }
-        }
-        if (this.isAutoPressureMappingEnabled()) {
-          const pressureEntityId = this.findPressureEntityForDevice(
-            entity.device_id,
-          );
-          if (pressureEntityId && pressureEntityId !== entity.entity_id) {
-            this._usedPressureEntities.add(pressureEntityId);
-          }
-        }
-      }
-    }
-
-    // Second pass: Find power and energy entities for switch/light entities
-    for (const entity of entities) {
-      if (!entity.device_id) continue;
-      const domain = entity.entity_id.split(".")[0];
-      if (domain !== "switch" && domain !== "light") continue;
-
-      const powerEntityId = this.findPowerEntityForDevice(entity.device_id);
-      if (powerEntityId && powerEntityId !== entity.entity_id) {
-        if (!this._usedPowerEntities.has(powerEntityId)) {
-          this._usedPowerEntities.add(powerEntityId);
-        }
-      }
-
-      const energyEntityId = this.findEnergyEntityForDevice(entity.device_id);
-      if (energyEntityId && energyEntityId !== entity.entity_id) {
-        if (!this._usedEnergyEntities.has(energyEntityId)) {
-          this._usedEnergyEntities.add(energyEntityId);
-        }
-      }
-    }
-
-    // Third pass: Find all "main" entities and mark their battery entities
-    // A "main" entity is any entity that is NOT already marked as used
     if (this.isAutoBatteryMappingEnabled()) {
       for (const entity of entities) {
         if (!entity.device_id) continue;
 
-        // Skip entities that are already marked as used (e.g., humidity sensors)
-        if (this._usedHumidityEntities.has(entity.entity_id)) continue;
+        if (
+          this.isComposedSubEntityUsed(entity.entity_id) ||
+          this.isTemperatureCompanionSharingBattery(entity.entity_id)
+        ) {
+          continue;
+        }
 
         // Skip battery sensors themselves (numeric and binary)
         if (entity.entity_id.startsWith("sensor.")) {
@@ -974,9 +1382,16 @@ export class BridgeRegistry {
           }
         }
 
+        // A disabled main never mounts, so its claim would hide the sensor.
+        // disableBatteryMapping still claims: it exists to hide a bogus battery.
+        const mapping = mappingOf?.(entity.entity_id);
+        if (mapping?.disabled) continue;
+
         const batteryEntityId = this.findBatteryEntityForDevice(
           entity.device_id,
         );
+        if (mapping?.batteryEntity && mapping.batteryEntity !== batteryEntityId)
+          continue;
         if (batteryEntityId && batteryEntityId !== entity.entity_id) {
           // Only mark if not already marked (first entity wins)
           if (!this._usedBatteryEntities.has(batteryEntityId)) {
@@ -996,19 +1411,49 @@ export class BridgeRegistry {
     const labels = this.registry.labels;
     for (const entity of values(this._entities)) {
       const device = this.registry.devices[entity.device_id];
-      const state = this.registry.states[entity.entity_id];
-      if (testMatchers([matcher], device, entity, "any", state, labels)) {
+      const deviceClass = this.filterDeviceClasses.get(entity.entity_id)?.value;
+      const filterState = { attributes: { device_class: deviceClass } };
+      if (testMatchers([matcher], device, entity, "any", filterState, labels)) {
         return entity.entity_id;
       }
     }
     return undefined;
   }
 
+  // Undefined when the missing class could decide the outcome.
+  private matchWithoutClass(
+    filter: HomeAssistantFilter,
+    entity: HomeAssistantEntityRegistry,
+    device: HomeAssistantDeviceRegistry,
+  ): boolean | undefined {
+    const rules = [...filter.include, ...filter.exclude].filter(
+      ({ value }) => value != null,
+    );
+    // a regex across all fields can test any class, not just listed ones
+    if (
+      rules.some(({ type }) => type === HomeAssistantMatcherType.AnyFieldRegex)
+    ) {
+      return undefined;
+    }
+    // unlisted classes behave like no class for every exact class rule
+    const classes = rules
+      .filter(({ type }) => type === HomeAssistantMatcherType.DeviceClass)
+      .map(({ value }) => value);
+    const outcomes = new Set(
+      [undefined, ...classes].map((device_class) =>
+        this.matchesFilter(filter, entity, device, {
+          attributes: { device_class },
+        }),
+      ),
+    );
+    return outcomes.size === 1 ? outcomes.has(true) : undefined;
+  }
+
   private matchesFilter(
     filter: HomeAssistantFilter,
     entity: HomeAssistantEntityRegistry,
     device: HomeAssistantDeviceRegistry,
-    entityState?: HomeAssistantEntityState,
+    entityState?: Pick<HomeAssistantEntityState, "attributes">,
   ) {
     const labels = this.registry.labels;
     if (

@@ -6,6 +6,11 @@ import {
   OnOffBehavior,
 } from "@matter/main/behaviors";
 import { FanControl } from "@matter/main/clusters";
+import { BridgeDataProvider } from "../../services/bridges/bridge-data-provider.js";
+import {
+  type HomeAssistantAction,
+  HomeAssistantActions,
+} from "../../services/home-assistant/home-assistant-actions.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
 import {
   FanMode,
@@ -21,6 +26,7 @@ import { FanSpeedMemoryBehavior } from "./fan-speed-memory.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import { setOptimisticOnOff } from "./on-off-server.js";
 import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
+import { lockResource } from "./utils/lock-resource.js";
 
 import AirflowDirection = FanControl.AirflowDirection;
 
@@ -34,6 +40,51 @@ export interface FanControlRockSetting {
   rockLeftRight?: boolean;
   rockUpDown?: boolean;
   rockRound?: boolean;
+}
+
+// Inbound speed-write debounce (#443).
+//
+// Controllers stream percentSetting while the user is still dragging: a single
+// Google Home fan-slider drag was measured emitting nine writes in eight
+// seconds. Every write becomes a Home Assistant service call, and on IR/UART
+// bridged air conditioners every call is a device frame the unit beeps at.
+//
+// Covers already solve this (window-covering-server.ts, coverSliderDebounceMs).
+// This is the fan-domain equivalent, deliberately simpler: one window, and off
+// by default so behaviour is unchanged unless a user opts in.
+//
+// Keyed by the persistent endpoint, not held on the behavior: matter.js runs
+// each command on a throwaway instance, so an instance field would never see
+// the previous write's timer. The pending entry holds plain values only, the
+// agent context expires when the command handler returns (#411).
+interface FanPendingAction {
+  action: HomeAssistantAction;
+  entityId: string;
+  actions: HomeAssistantActions;
+}
+
+interface FanDebounceState {
+  timer: ReturnType<typeof setTimeout> | null;
+  pending: FanPendingAction | null;
+}
+
+const fanDebounce = new WeakMap<object, FanDebounceState>();
+
+function getFanDebounce(endpoint: object): FanDebounceState {
+  let st = fanDebounce.get(endpoint);
+  if (!st) {
+    st = { timer: null, pending: null };
+    fanDebounce.set(endpoint, st);
+  }
+  return st;
+}
+
+function clearFanDebounce(st: FanDebounceState) {
+  if (st.timer) {
+    clearTimeout(st.timer);
+    st.timer = null;
+  }
+  st.pending = null;
 }
 
 // Auto is deliberately NOT part of the shared base. Matter forbids the
@@ -53,7 +104,8 @@ const FeaturedBase = Base.with(
 export interface FanControlServerConfig {
   getPercentage: ValueGetter<number | undefined>;
   getStepSize: ValueGetter<number | undefined>;
-  getAirflowDirection: ValueGetter<AirflowDirection | undefined>;
+  // Optional members below are only read when the matching feature is on.
+  getAirflowDirection?: ValueGetter<AirflowDirection | undefined>;
   isInAutoMode: ValueGetter<boolean>;
   // Preset mode support for fans without percentage control
   getPresetModes: ValueGetter<string[] | undefined>;
@@ -64,23 +116,37 @@ export interface FanControlServerConfig {
   supportsOscillation: ValueGetter<boolean>;
   getRockSetting?: ValueGetter<FanControlRockSetting>;
   // Wind mode support - returns preset mode name that maps to wind
-  getWindMode: ValueGetter<"natural" | "sleep" | undefined>;
-  supportsWind: ValueGetter<boolean>;
+  getWindMode?: ValueGetter<"natural" | "sleep" | undefined>;
+  supportsWind?: ValueGetter<boolean>;
   // Which wind modes the entity actually offers. Defaults to both when the
   // domain does not implement it, preserving the previous behaviour.
   getWindSupport?: ValueGetter<{ naturalWind: boolean; sleepWind: boolean }>;
 
   turnOff: ValueSetter<void>;
+  /**
+   * Whether speed zero should also drive the OnOff cluster off.
+   *
+   * True for a standalone fan: no speed IS off. FALSE for an air conditioner,
+   * whose fan cannot stop independently of the compressor - there, speed zero
+   * means "slowest", and flipping OnOff would tell the controller the whole
+   * unit had powered down while it kept running, so the tile flaps off and
+   * back on. Power belongs to the OnOff cluster's own commands. Defaults to
+   * true.
+   */
+  syncOnOffWithSpeed?: boolean;
   turnOn: ValueSetter<number>;
   setAutoMode: ValueSetter<void>;
-  setAirflowDirection: ValueSetter<AirflowDirection>;
+  setAirflowDirection?: ValueSetter<AirflowDirection>;
   // Set preset mode for fans without percentage control
   setPresetMode: ValueSetter<string>;
   // Rocking (oscillation) control
   setOscillation: ValueSetter<boolean>;
-  setRockSetting?: ValueSetter<FanControlRockSetting>;
+  // undefined when the entity declares no mode for the setting, nothing is sent
+  setRockSetting?: (
+    ...args: Parameters<ValueSetter<FanControlRockSetting>>
+  ) => HomeAssistantAction | undefined;
   // Wind mode control - sets preset mode for wind
-  setWindMode: ValueSetter<"natural" | "sleep" | "off">;
+  setWindMode?: ValueSetter<"natural" | "sleep" | "off">;
 }
 
 export class FanControlServerBase extends FeaturedBase {
@@ -108,6 +174,17 @@ export class FanControlServerBase extends FeaturedBase {
     };
   }
 
+  override async [Symbol.asyncDispose]() {
+    // this.endpoint is valid on the dispose instance, so this clears the real
+    // timer held in the registry.
+    const st = fanDebounce.get(this.endpoint);
+    if (st) {
+      clearFanDebounce(st);
+      fanDebounce.delete(this.endpoint);
+    }
+    await super[Symbol.asyncDispose]();
+  }
+
   override async initialize() {
     // fanModeSequence is mandatory and has no model default, so it is still
     // unset when update() bails out on an entity without state or attributes,
@@ -131,30 +208,35 @@ export class FanControlServerBase extends FeaturedBase {
     await super.initialize();
 
     // Seed last non-zero values from persisted state so turn-on after
-    // a bridge restart can restore the previous speed.
-    const ps = this.state.percentSetting;
-    if (ps != null && ps > 0) {
-      this.lastNonZeroPercent = ps;
-    }
-    if (this.features.multiSpeed) {
-      const ss = this.state.speedSetting;
-      if (ss != null && ss > 0) {
-        this.lastNonZeroSpeed = ss;
-      }
-    }
-    // Migrate the percentSetting seed into the persisted memory once, so
-    // fans that were on at shutdown keep their speed known (#387).
+    // a bridge restart can restore the previous speed. Fans read the memory
+    // behavior only: a stored percentSetting may be the #546 stand-in.
     if (this.agent.has(FanSpeedMemoryBehavior)) {
-      const memory = await this.agent.load(FanSpeedMemoryBehavior);
-      if (memory.state.lastPercent === 0 && this.lastNonZeroPercent > 0) {
-        memory.state.lastPercent = this.lastNonZeroPercent;
-        memory.state.lastSpeed = this.lastNonZeroSpeed;
+      await this.agent.load(FanSpeedMemoryBehavior);
+    } else {
+      const ps = this.state.percentSetting;
+      if (ps != null && ps > 0) {
+        this.lastNonZeroPercent = ps;
+      }
+      if (this.features.multiSpeed) {
+        const ss = this.state.speedSetting;
+        if (ss != null && ss > 0) {
+          this.lastNonZeroSpeed = ss;
+        }
       }
     }
 
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update);
+    // update() persists the remembered speed through the memory behavior, so
+    // that one has to be locked too or its write still gets dropped (#464).
+    this.reactTo(homeAssistant.onChange, this.update, {
+      lock: this.agent.has(FanSpeedMemoryBehavior)
+        ? [
+            lockResource(this),
+            lockResource(this.agent.get(FanSpeedMemoryBehavior)),
+          ]
+        : true,
+    });
     this.reactTo(
       this.events.percentSetting$Changed,
       this.targetPercentSettingChanged,
@@ -212,6 +294,12 @@ export class FanControlServerBase extends FeaturedBase {
     let percentage: number;
     let speedMax: number;
     let speed: number;
+    let fallback = false;
+    let rememberedSpeedMax: number | undefined;
+    // Read when needed, a restart may start with the entity unavailable (#505)
+    const memory = this.agent.has(FanSpeedMemoryBehavior)
+      ? this.agent.get(FanSpeedMemoryBehavior).state
+      : undefined;
 
     if (supportsPercentage) {
       // Fan supports percentage control - use percentage-based logic
@@ -219,11 +307,39 @@ export class FanControlServerBase extends FeaturedBase {
       const stepSize = config.getStepSize(entity.state, this.agent);
       const effectiveStepSize =
         stepSize != null && stepSize > 0 ? stepSize : defaultStepSize;
-      const calculatedSpeedMax = Math.round(100 / effectiveStepSize);
+      // HA drops percentage_step while the fan is unavailable. SpeedMax is a
+      // fixed attribute, so keep the last one instead of the default (#505).
+      const unreachable =
+        entity.state.state === "unavailable" ||
+        entity.state.state === "unknown";
+      const knownSpeedMax =
+        stepSize == null && unreachable
+          ? memory?.lastSpeedMax ||
+            (this.state as { speedMax?: number }).speedMax
+          : undefined;
+      const calculatedSpeedMax =
+        knownSpeedMax ?? Math.round(100 / effectiveStepSize);
       speedMax = Math.max(
         minSpeedMax,
         Math.min(maxSpeedMax, calculatedSpeedMax),
       );
+      if (memory && knownSpeedMax === undefined) {
+        rememberedSpeedMax = speedMax;
+      }
+      // An on entity without a percentage (Dyson in preset Auto) must not
+      // read as off while OnOff says on (#546). The stand-in is not remembered.
+      // Fans only: a humidifier percentSetting is its target humidity.
+      if (
+        percentage === 0 &&
+        this.agent.has(FanSpeedMemoryBehavior) &&
+        this.agent.get(HomeAssistantEntityBehavior).isAvailable &&
+        entity.state.state !== "off"
+      ) {
+        fallback = true;
+        percentage =
+          this.remembered().percent ||
+          Math.floor((Math.ceil(speedMax / 2) / speedMax) * 100);
+      }
       speed =
         percentage === 0
           ? 0
@@ -275,7 +391,7 @@ export class FanControlServerBase extends FeaturedBase {
 
     // Save last non-zero values; restored on controller-initiated turn-on
     // to prevent Apple Home defaulting to 100% (#225).
-    if (percentage > 0) {
+    if (percentage > 0 && !fallback) {
       this.lastNonZeroPercent = percentage;
       this.lastNonZeroSpeed = speed;
       this.lastIsAutoMode = config.isInAutoMode(entity.state, this.agent);
@@ -299,7 +415,7 @@ export class FanControlServerBase extends FeaturedBase {
 
         ...(this.features.airflowDirection
           ? {
-              airflowDirection: config.getAirflowDirection(
+              airflowDirection: config.getAirflowDirection?.(
                 entity.state,
                 this.agent,
               ),
@@ -322,47 +438,27 @@ export class FanControlServerBase extends FeaturedBase {
                 ? config.getWindSupport(entity.state, this.agent)
                 : { naturalWind: true, sleepWind: true },
               windSetting: this.mapWindModeToSetting(
-                config.getWindMode(entity.state, this.agent),
+                config.getWindMode?.(entity.state, this.agent),
               ),
             }
           : {}),
       });
-    } catch {
-      // Ignore transaction conflicts during post-commit phase
-      // The state will be updated on the next entity update
+      if (memory && rememberedSpeedMax !== undefined) {
+        applyPatchState(memory, { lastSpeedMax: rememberedSpeedMax });
+      }
+    } catch (e) {
+      logger.debug(
+        `[${entity.entity_id}] update failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
     }
   }
 
   override step(request: FanControl.StepRequest) {
     const fanSpeed = new FanSpeed(this.state.speedCurrent, this.state.speedMax);
     const newSpeed = fanSpeed.step(request).currentSpeed;
-    const percentSetting = Math.floor((newSpeed / this.state.speedMax) * 100);
-
-    const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
-    if (!homeAssistant.isAvailable) {
-      return;
-    }
-    this.syncOnOff(percentSetting !== 0);
-    if (percentSetting === 0) {
-      homeAssistant.callAction(this.state.config.turnOff(void 0, this.agent));
-    } else {
-      const stepSize = this.state.config.getStepSize(
-        homeAssistant.entity.state,
-        this.agent,
-      );
-      const roundedPercentage =
-        stepSize && stepSize > 0
-          ? Math.round(percentSetting / stepSize) * stepSize
-          : percentSetting;
-      const clampedPercentage = Math.max(
-        stepSize ?? 1,
-        Math.min(100, roundedPercentage),
-      );
-      homeAssistant.callAction(
-        this.state.config.turnOn(clampedPercentage, this.agent),
-      );
-      this.rememberSpeed(clampedPercentage);
-    }
+    this.applyPercentageAction(
+      Math.floor((newSpeed / this.state.speedMax) * 100),
+    );
   }
 
   private targetSpeedSettingChanged(
@@ -404,7 +500,7 @@ export class FanControlServerBase extends FeaturedBase {
       }
       const targetFanMode = FanMode.create(fanMode, this.state.fanModeSequence);
       if (targetFanMode.mode === FanControl.FanMode.Auto) {
-        this.syncOnOff(true);
+        this.syncOnOffFromSpeed(true);
         homeAssistant.callAction(
           this.state.config.setAutoMode(void 0, this.agent),
         );
@@ -428,6 +524,68 @@ export class FanControlServerBase extends FeaturedBase {
     this.agent.asLocalActor(() => {
       this.applyPercentageAction(percentage);
     });
+  }
+
+  // Per-entity override wins over the per-bridge flag; both must be > 0 to
+  // count. Mirrors WindowCoveringServerBase.resolveDebounceOverride.
+  private resolveFanDebounceMs(
+    homeAssistant: HomeAssistantEntityBehavior,
+  ): number | null {
+    const fromEntity = homeAssistant.state.mapping?.fanSliderDebounceMs;
+    if (typeof fromEntity === "number" && fromEntity > 0) {
+      return fromEntity;
+    }
+    const fromBridge =
+      this.env.get(BridgeDataProvider).featureFlags?.fanSliderDebounceMs;
+    if (typeof fromBridge === "number" && fromBridge > 0) {
+      return fromBridge;
+    }
+    return null;
+  }
+
+  // Send a speed-derived action, or park it in the debounce window so only the
+  // last write of a burst reaches HA. Cluster state was already updated per
+  // write, so the controller sees immediate feedback either way. With no
+  // window configured this is a plain callAction, the historic path.
+  private dispatchSpeedAction(
+    homeAssistant: HomeAssistantEntityBehavior,
+    action: HomeAssistantAction,
+  ) {
+    const debounceMs = this.resolveFanDebounceMs(homeAssistant);
+    if (debounceMs == null) {
+      homeAssistant.callAction(action);
+      return;
+    }
+    // Deferred past the debounce, so it runs outside the transaction and a
+    // rollback cannot undo the optimistic write. Check now (#446).
+    homeAssistant.assertAvailable();
+    // Capture plain values now, the deferred dispatch runs outside any
+    // transaction, the same way the cover debounce fires (#411).
+    const entityId = homeAssistant.entityId;
+    const actions = this.env.get(HomeAssistantActions);
+    const st = getFanDebounce(this.endpoint);
+    st.pending = { action, entityId, actions };
+    // The registry lives on the persistent endpoint, so this clears the
+    // previous write's live timer and only the last pending action fires.
+    if (st.timer) {
+      clearTimeout(st.timer);
+    }
+    st.timer = setTimeout(() => {
+      st.timer = null;
+      const pending = st.pending;
+      st.pending = null;
+      if (pending) {
+        pending.actions.call(pending.action, pending.entityId);
+      }
+    }, debounceMs);
+  }
+
+  // Devices whose fan cannot stop (air conditioners) opt out of driving OnOff
+  // from speed: speed zero is a speed change, not a power change (#442).
+  private syncOnOffFromSpeed(on: boolean) {
+    if (this.state.config.syncOnOffWithSpeed !== false) {
+      this.syncOnOff(on);
+    }
   }
 
   private applyPercentageAction(percentage: number) {
@@ -475,24 +633,37 @@ export class FanControlServerBase extends FeaturedBase {
               }
             : {}),
         });
-      } catch {
-        // Transaction conflict, HA echo will set the correct values
+      } catch (e) {
+        logger.debug(
+          `[${homeAssistant.entityId}] speed restore failed: ${e instanceof Error ? e.message : String(e)}`,
+        );
       }
     }
-    const config = this.state.config;
-    const supportsPercentage = config.supportsPercentage(
-      homeAssistant.entity.state,
-      this.agent,
-    );
-
-    this.syncOnOff(percentage !== 0);
+    this.syncOnOffFromSpeed(percentage !== 0);
     if (percentage === 0) {
-      homeAssistant.callAction(config.turnOff(void 0, this.agent));
-    } else if (supportsPercentage) {
-      const stepSize = config.getStepSize(
-        homeAssistant.entity.state,
-        this.agent,
+      this.dispatchSpeedAction(
+        homeAssistant,
+        this.state.config.turnOff(void 0, this.agent),
       );
+      return;
+    }
+    const speed = this.speedAction(homeAssistant, percentage);
+    if (speed) {
+      this.dispatchSpeedAction(homeAssistant, speed.action);
+      this.rememberSpeed(speed.percent);
+    }
+  }
+
+  // The HA action for a non-zero speed: a stepped percentage when the entity
+  // takes one, else the matching speed preset (preset-only fans, climate).
+  private speedAction(
+    homeAssistant: HomeAssistantEntityBehavior,
+    percentage: number,
+  ): { action: HomeAssistantAction; percent: number } | undefined {
+    const config = this.state.config;
+    const entityState = homeAssistant.entity.state;
+    if (config.supportsPercentage(entityState, this.agent)) {
+      const stepSize = config.getStepSize(entityState, this.agent);
       const roundedPercentage =
         stepSize && stepSize > 0
           ? Math.round(percentage / stepSize) * stepSize
@@ -501,28 +672,25 @@ export class FanControlServerBase extends FeaturedBase {
         stepSize ?? 1,
         Math.min(100, roundedPercentage),
       );
-
-      homeAssistant.callAction(config.turnOn(clampedPercentage, this.agent));
-      this.rememberSpeed(clampedPercentage);
-    } else {
-      const presetModes =
-        config.getPresetModes(homeAssistant.entity.state, this.agent) ?? [];
-      const speedPresets = toAscendingSpeedPresets(
-        presetModes.filter((m) => m.toLowerCase() !== "auto"),
-      );
-
-      if (speedPresets.length > 0) {
-        const presetIndex = percentToPresetIndex(
-          percentage,
-          speedPresets.length,
-        );
-        const targetPreset = speedPresets[presetIndex];
-        homeAssistant.callAction(
-          config.setPresetMode(targetPreset, this.agent),
-        );
-        this.rememberSpeed(percentage);
-      }
+      return {
+        action: config.turnOn(clampedPercentage, this.agent),
+        percent: clampedPercentage,
+      };
     }
+    const speedPresets = toAscendingSpeedPresets(
+      (config.getPresetModes(entityState, this.agent) ?? []).filter(
+        (m) => m.toLowerCase() !== "auto",
+      ),
+    );
+    if (speedPresets.length === 0) {
+      return undefined;
+    }
+    const targetPreset =
+      speedPresets[percentToPresetIndex(percentage, speedPresets.length)];
+    return {
+      action: config.setPresetMode(targetPreset, this.agent),
+      percent: percentage,
+    };
   }
 
   // Controller writes count as the last speed too. Some integrations
@@ -579,10 +747,13 @@ export class FanControlServerBase extends FeaturedBase {
         return;
       }
 
-      const config = this.state.config;
-      homeAssistant.callAction(
-        config.setAirflowDirection(airflowDirection, this.agent),
+      const action = this.state.config.setAirflowDirection?.(
+        airflowDirection,
+        this.agent,
       );
+      if (action) {
+        homeAssistant.callAction(action);
+      }
     });
   }
 
@@ -613,11 +784,12 @@ export class FanControlServerBase extends FeaturedBase {
         return;
       }
       const config = this.state.config;
-      homeAssistant.callAction(
-        config.setRockSetting
-          ? config.setRockSetting(rockSetting, this.agent)
-          : config.setOscillation(!!rockSetting.rockUpDown, this.agent),
-      );
+      const action = config.setRockSetting
+        ? config.setRockSetting(rockSetting, this.agent)
+        : config.setOscillation(!!rockSetting.rockUpDown, this.agent);
+      if (action) {
+        homeAssistant.callAction(action);
+      }
     });
   }
 
@@ -640,7 +812,10 @@ export class FanControlServerBase extends FeaturedBase {
       } else if (windSetting.sleepWind) {
         mode = "sleep";
       }
-      homeAssistant.callAction(this.state.config.setWindMode(mode, this.agent));
+      const action = this.state.config.setWindMode?.(mode, this.agent);
+      if (action) {
+        homeAssistant.callAction(action);
+      }
     });
   }
 
@@ -655,12 +830,21 @@ export class FanControlServerBase extends FeaturedBase {
     if (transactionIsOffline(context)) {
       return;
     }
+    if (!onOff) {
+      // A controller off must not be undone by a slider write still in the window
+      const st = fanDebounce.get(this.endpoint);
+      if (st) {
+        clearFanDebounce(st);
+      }
+      return;
+    }
     const remembered = this.remembered();
-    if (onOff && remembered.percent > 0) {
+    if (remembered.percent > 0) {
       // Use asLocalActor so the percentSetting change is treated as offline.
       // Without this, targetPercentSettingChanged fires and sends a second
       // fan.turn_on(percentage), overriding the no-param fan.turn_on from
       // OnOffServer.on(), which causes Auto→Manual mode regression (#219).
+      const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
       this.agent.asLocalActor(() => {
         try {
           applyPatchState(this.state, {
@@ -669,22 +853,24 @@ export class FanControlServerBase extends FeaturedBase {
               ? { speedSetting: remembered.speed }
               : {}),
           });
-        } catch {
-          // Transaction conflict, HA state update will set correct values
+        } catch (e) {
+          logger.debug(
+            `[${homeAssistant.entityId}] onOff speed restore failed: ${e instanceof Error ? e.message : String(e)}`,
+          );
         }
       });
       // Also tell HA to turn on at the remembered speed so the fan doesn't
       // fall back to 100% when a plain OnOff.on() is used (#275).
-      const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
       if (homeAssistant.isAvailable) {
         if (remembered.auto) {
           homeAssistant.callAction(
             this.state.config.setAutoMode(void 0, this.agent),
           );
         } else {
-          homeAssistant.callAction(
-            this.state.config.turnOn(remembered.percent, this.agent),
-          );
+          const speed = this.speedAction(homeAssistant, remembered.percent);
+          if (speed) {
+            homeAssistant.callAction(speed.action);
+          }
         }
       }
     }

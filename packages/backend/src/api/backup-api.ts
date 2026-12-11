@@ -1,28 +1,81 @@
 import fs from "node:fs";
 import path from "node:path";
-import type {
-  BridgeData,
-  EntityMappingConfig,
+import {
+  type BridgeData,
+  BridgeStatus,
+  type EntityMappingConfig,
 } from "@home-assistant-matter-hub/common";
+import { Logger, StorageBackendMemory, StorageContext } from "@matter/general";
 import archiver from "archiver";
 import type { Request } from "express";
 import express from "express";
 import multer from "multer";
 import unzipper from "unzipper";
-import type { BackupService } from "../services/backup/backup-service.js";
+import { pluginStateFilePath } from "../plugins/plugin-storage.js";
+import {
+  APP_BACKUP_FILES,
+  archiveSecretFiles,
+  type BackupService,
+  FULL_BACKUP_WARNING,
+} from "../services/backup/backup-service.js";
+import type { Bridge } from "../services/bridges/bridge.js";
 import type { BridgeService } from "../services/bridges/bridge-service.js";
-import type { AppSettingsStorage } from "../services/storage/app-settings-storage.js";
-import type { BridgeStorage } from "../services/storage/bridge-storage.js";
+import type {
+  AppSettingsStorage,
+  BackupSettings,
+} from "../services/storage/app-settings-storage.js";
+import {
+  BRIDGE_SCHEMA_VERSION,
+  type BridgeStorage,
+  bridgeMigrations,
+} from "../services/storage/bridge-storage.js";
+import type { EntityIdentityStorage } from "../services/storage/entity-identity-storage.js";
 import type { EntityMappingStorage } from "../services/storage/entity-mapping-storage.js";
 
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 100 * 1024 * 1024 },
+});
+// Per zip entry. The upload cap only bounds the compressed size.
+const MAX_ENTRY_BYTES = 50 * 1024 * 1024;
+// All entries of one archive together.
+const MAX_TOTAL_BYTES = 200 * 1024 * 1024;
+// Every entry of an archive points at the same running total.
+const archiveTotals = new WeakMap<unzipper.File, { bytes: number }>();
+// Bridge ids become directory names below the storage location on restore.
+// Imported legacy bridges keep dashed UUIDs or their old id.
+const BRIDGE_ID = /^[\w-]+$/;
+const RESERVED_BRIDGE_IDS = new Set([
+  "app",
+  "backups",
+  "bridge-icons",
+  "device-images",
+  "ids",
+  "plugin-packages",
+  "version",
+]);
+const log = Logger.get("BackupApi");
+// mkdtemp names of withStagedFiles. Kept recovery files get another name.
+const STALE_RESTORE_DIR = /^\.restore-[A-Za-z0-9]{6}$/;
+// Bridge schema in use when backups were introduced, for backups that predate
+// bridgeVersion.
+const FIRST_BACKUP_BRIDGE_VERSION = 5;
 
 interface MulterRequest extends Request {
   file?: Express.Multer.File;
 }
 
+interface RestoreOptions {
+  bridgeIds?: string[];
+  overwriteExisting?: boolean;
+  includeMappings?: boolean;
+  restoreIdentity?: boolean;
+  restoreAppData?: boolean;
+}
+
 export interface BackupData {
   version: number;
+  bridgeVersion?: number;
   createdAt: string;
   bridges: BridgeData[];
   entityMappings: Record<string, unknown[]>;
@@ -36,9 +89,222 @@ export function backupApi(
   storageLocation: string,
   backupService: BackupService,
   settingsStorage: AppSettingsStorage,
-  _bridgeService?: BridgeService,
+  bridgeService: BridgeService,
+  identityStorage: EntityIdentityStorage,
 ): express.Router {
   const router = express.Router();
+  // A kill in the middle of a restore leaves staged keys and passwords behind.
+  try {
+    for (const name of fs.readdirSync(storageLocation)) {
+      if (STALE_RESTORE_DIR.test(name)) {
+        fs.rmSync(path.join(storageLocation, name), {
+          recursive: true,
+          force: true,
+        });
+      }
+    }
+  } catch (e) {
+    log.warn("Could not remove stale restore files:", e);
+  }
+  let restoring = false;
+  let restartPending = false;
+
+  // The graceful shutdown path disposes bridges, HA client and storage in
+  // reverse order before the process exits.
+  const scheduleRestart = () => {
+    if (restartPending) return;
+    restartPending = true;
+    setTimeout(() => process.kill(process.pid, "SIGTERM"), 500);
+  };
+
+  async function restore(
+    buffer: Buffer,
+    options: RestoreOptions,
+    res: express.Response,
+  ) {
+    if (restoring || restartPending) {
+      res
+        .status(409)
+        .json({ error: "A restore or restart is already in progress" });
+      return;
+    }
+    restoring = true;
+    try {
+      await restoreArchive(buffer, options, res);
+    } finally {
+      restoring = false;
+    }
+  }
+
+  async function restoreArchive(
+    buffer: Buffer,
+    options: RestoreOptions,
+    res: express.Response,
+  ) {
+    const { backupData, zipDirectory } = await extractBackupData(buffer);
+    const existingIds = new Set(bridgeStorage.bridges.map((b) => b.id));
+
+    const bridgeIds = options.bridgeIds;
+    const bridgesToRestore = bridgeIds
+      ? backupData.bridges.filter((b) => bridgeIds.includes(b?.id))
+      : backupData.bridges;
+    const restoreIdentity =
+      options.restoreIdentity !== false && !!backupData.includesIdentity;
+    const bridgeVersion =
+      backupData.bridgeVersion ?? FIRST_BACKUP_BRIDGE_VERSION;
+
+    let bridgesRestored = 0;
+    let bridgesSkipped = 0;
+    let mappingsRestored = 0;
+    let identitiesRestored = 0;
+    let iconsRestored = 0;
+    const errors: Array<{ bridgeId: string; error: string }> = [];
+
+    for (const bridge of bridgesToRestore) {
+      try {
+        if (
+          typeof bridge?.id !== "string" ||
+          !BRIDGE_ID.test(bridge.id) ||
+          RESERVED_BRIDGE_IDS.has(bridge.id)
+        ) {
+          throw new Error(`Invalid bridge id: ${bridge?.id}`);
+        }
+        // boot reads basicInformation of every stored bridge
+        if (
+          typeof bridge.basicInformation !== "object" ||
+          bridge.basicInformation === null
+        ) {
+          throw new Error(`Invalid basic information for bridge ${bridge.id}`);
+        }
+        const exists = existingIds.has(bridge.id);
+        if (exists && !options.overwriteExisting) {
+          bridgesSkipped++;
+          continue;
+        }
+
+        // checked before anything is added
+        const mappings =
+          options.includeMappings !== false
+            ? ownMappings(backupData, bridge.id)
+            : undefined;
+        if (mappings && !Array.isArray(mappings)) {
+          throw new Error(`Invalid entity mappings for bridge ${bridge.id}`);
+        }
+
+        const requests = Array.isArray(mappings)
+          ? mappings.flatMap((mapping: EntityMappingConfig) =>
+              typeof mapping?.entityId === "string"
+                ? [{ ...mapping, bridgeId: bridge.id }]
+                : [],
+            )
+          : [];
+        const data = await migrateBridge(bridge, bridgeVersion);
+        const live = bridgeService.get(bridge.id);
+        const wasActive = live && isActive(live);
+        try {
+          const { identity, icon } = await withStagedFiles(
+            storageLocation,
+            async (dir) => {
+              const identity =
+                restoreIdentity &&
+                (await restoreIdentityFiles(zipDirectory, bridge.id, dir));
+              if (restoreIdentity) {
+                await restorePluginConfigs(
+                  zipDirectory,
+                  bridge.id,
+                  dir,
+                  backupData.bridges,
+                );
+              }
+              const icon =
+                !!backupData.includesIcons &&
+                (await restoreBridgeIcon(zipDirectory, bridge.id, dir));
+              await restorePluginState(zipDirectory, bridge.id, dir);
+              return { identity, icon };
+            },
+            async (install, { identity }) => {
+              // Stop existing Matter and plugin writers before touching their files.
+              if (live && live.data.status !== BridgeStatus.Stopped) {
+                await live.stop();
+                if (isActive(live))
+                  throw new Error(`Bridge ${bridge.id} did not stop`);
+              }
+              // live keys the snapshot lacks (fabrics, sessions) must not mix in
+              install(identity ? [bridge.id] : []);
+              const saveBridge = () => bridgeStorage.add(data);
+              if (requests.length > 0) {
+                await mappingStorage.restoreMappings(
+                  bridge.id,
+                  requests,
+                  saveBridge,
+                );
+              } else {
+                await saveBridge();
+              }
+            },
+          );
+          existingIds.add(bridge.id);
+          bridgesRestored++;
+          mappingsRestored += requests.length;
+          if (identity) identitiesRestored++;
+          if (icon) iconsRestored++;
+        } catch (error) {
+          if (wasActive && !(error instanceof AggregateError))
+            resumeBridge(live);
+          throw error;
+        }
+      } catch (e) {
+        errors.push({
+          bridgeId: bridge?.id,
+          error: e instanceof Error ? e.message : "Unknown error",
+        });
+      }
+    }
+
+    let appRestored = false;
+    const wantsAppData =
+      options.restoreAppData === true && !!backupData.includesIdentity;
+    if (wantsAppData && errors.length > 0) {
+      if (appEntries(zipDirectory).length > 0) {
+        errors.push({
+          bridgeId: "app",
+          error: "App-wide data was not restored because a bridge failed",
+        });
+      }
+    } else if (wantsAppData) {
+      try {
+        appRestored = await restoreAppFiles(
+          zipDirectory,
+          storageLocation,
+          bridgeService,
+          identityStorage,
+        );
+      } catch (e) {
+        errors.push({
+          bridgeId: "app",
+          error: e instanceof Error ? e.message : "Unknown error",
+        });
+      }
+    }
+
+    // The running storages would write their stale memory over the restored
+    // app files, so the restart is not left to the user. A stopped node keeps
+    // its fabrics in memory too, a start would run them instead of the
+    // restored identity.
+    const restarting = appRestored || identitiesRestored > 0;
+    res.status(bridgesRestored === 0 && errors.length > 0 ? 207 : 200).json({
+      bridgesRestored,
+      bridgesSkipped,
+      mappingsRestored,
+      identitiesRestored,
+      iconsRestored,
+      errors,
+      restartRequired:
+        bridgesRestored > 0 || identitiesRestored > 0 || appRestored,
+      restarting,
+    });
+    if (restarting) scheduleRestart();
+  }
 
   router.get("/download", async (req, res) => {
     try {
@@ -66,6 +332,7 @@ export function backupApi(
 
       const backupData: BackupData = {
         version: 2,
+        bridgeVersion: BRIDGE_SCHEMA_VERSION,
         createdAt: new Date().toISOString(),
         bridges,
         entityMappings,
@@ -74,6 +341,7 @@ export function backupApi(
       };
 
       const archive = archiver("zip", { zlib: { level: 9 } });
+      archive.on("error", () => res.destroy());
       const dateStr = new Date().toISOString().split("T")[0];
       const filename = includeIdentity
         ? `hamh-full-backup-${dateStr}.zip`
@@ -90,9 +358,19 @@ export function backupApi(
         name: "backup.json",
       });
       archive.append(
-        `Home Assistant Matter Hub Backup\nCreated: ${backupData.createdAt}\nBridges: ${bridges.length}\nIncludes Identity: ${includeIdentity}\nIncludes Icons: ${includesIcons}\n\nWARNING: ${includeIdentity ? "This backup contains sensitive Matter identity data (keypairs, fabric credentials). Keep it secure!" : "This backup does NOT include Matter identity data. Bridges will need to be re-commissioned after restore."}\n`,
+        `Home Assistant Matter Hub Backup\nCreated: ${backupData.createdAt}\nBridges: ${bridges.length}\nIncludes Identity: ${includeIdentity}\nIncludes Icons: ${includesIcons}\n\n${includeIdentity ? FULL_BACKUP_WARNING : "WARNING: This backup does NOT include Matter identity data. Bridges will need to be re-commissioned after restore."}\n`,
         { name: "README.txt" },
       );
+
+      // The manager's per-bridge plugin state (enabled flags) lives at the
+      // storage root, outside the identity directory, so it travels
+      // explicitly (#439).
+      for (const bridge of bridges) {
+        const pluginState = pluginStateFilePath(storageLocation, bridge.id);
+        if (fs.existsSync(pluginState)) {
+          archive.file(pluginState, { name: `plugin-state/${bridge.id}.json` });
+        }
+      }
 
       if (includeIdentity) {
         for (const bridge of bridges) {
@@ -101,6 +379,11 @@ export function backupApi(
             archive.directory(bridgeStoragePath, `identity/${bridge.id}`);
           }
         }
+        archiveSecretFiles(
+          archive,
+          storageLocation,
+          bridges.map((b) => b.id),
+        );
 
         // Include bridge icons
         if (includesIcons) {
@@ -133,21 +416,29 @@ export function backupApi(
           return;
         }
 
-        const { backupData } = await extractBackupData(req.file.buffer);
+        const { backupData, zipDirectory } = await extractBackupData(
+          req.file.buffer,
+        );
         const existingIds = new Set(bridgeStorage.bridges.map((b) => b.id));
 
         const preview = {
           version: backupData.version,
           createdAt: backupData.createdAt,
           includesIdentity: backupData.includesIdentity ?? false,
-          bridges: backupData.bridges.map((bridge: BridgeData) => ({
-            id: bridge.id,
-            name: bridge.name,
-            port: bridge.port,
-            exists: existingIds.has(bridge.id),
-            hasMappings: !!backupData.entityMappings[bridge.id],
-            mappingCount: backupData.entityMappings[bridge.id]?.length || 0,
-          })),
+          includesAppData:
+            !!backupData.includesIdentity &&
+            appEntries(zipDirectory).length > 0,
+          bridges: backupData.bridges.map((bridge: BridgeData) => {
+            const mappings = ownMappings(backupData, bridge.id);
+            return {
+              id: bridge.id,
+              name: bridge.name,
+              port: bridge.port,
+              exists: existingIds.has(bridge.id),
+              hasMappings: Array.isArray(mappings),
+              mappingCount: Array.isArray(mappings) ? mappings.length : 0,
+            };
+          }),
         };
 
         res.json(preview);
@@ -171,138 +462,8 @@ export function backupApi(
           return;
         }
 
-        const options = JSON.parse(req.body.options || "{}") as {
-          bridgeIds?: string[];
-          overwriteExisting?: boolean;
-          includeMappings?: boolean;
-          restoreIdentity?: boolean;
-        };
-
-        const { backupData, zipDirectory } = await extractBackupData(
-          req.file.buffer,
-        );
-        const existingIds = new Set(bridgeStorage.bridges.map((b) => b.id));
-
-        const bridgeIds = options.bridgeIds;
-        const bridgesToRestore = bridgeIds
-          ? backupData.bridges.filter((b) => bridgeIds.includes(b.id))
-          : backupData.bridges;
-
-        let bridgesRestored = 0;
-        let bridgesSkipped = 0;
-        let mappingsRestored = 0;
-        let identitiesRestored = 0;
-        let iconsRestored = 0;
-        const errors: Array<{ bridgeId: string; error: string }> = [];
-
-        for (const bridge of bridgesToRestore) {
-          try {
-            const exists = existingIds.has(bridge.id);
-            if (exists && !options.overwriteExisting) {
-              bridgesSkipped++;
-              continue;
-            }
-
-            await bridgeStorage.add(bridge);
-            bridgesRestored++;
-
-            if (options.includeMappings !== false) {
-              const mappings = backupData.entityMappings[bridge.id];
-              if (mappings) {
-                for (const mapping of mappings) {
-                  const config = mapping as EntityMappingConfig;
-                  await mappingStorage.setMapping({
-                    bridgeId: bridge.id,
-                    entityId: config.entityId,
-                    matterDeviceType: config.matterDeviceType,
-                    customName: config.customName,
-                    disabled: config.disabled,
-                    filterLifeEntity: config.filterLifeEntity,
-                    cleaningModeEntity: config.cleaningModeEntity,
-                    temperatureEntity: config.temperatureEntity,
-                    humidityEntity: config.humidityEntity,
-                    pressureEntity: config.pressureEntity,
-                    batteryEntity: config.batteryEntity,
-                    disableBatteryMapping: config.disableBatteryMapping,
-                    roomEntities: config.roomEntities,
-                    disableLockPin: config.disableLockPin,
-                    lockUsercodeService: config.lockUsercodeService,
-                    lockUsercodeSlot: config.lockUsercodeSlot,
-                    lockPinMinLength: config.lockPinMinLength,
-                    lockPinMaxLength: config.lockPinMaxLength,
-                    powerEntity: config.powerEntity,
-                    energyEntity: config.energyEntity,
-                    meterSerialNumber: config.meterSerialNumber,
-                    pointOfDelivery: config.pointOfDelivery,
-                    voltageEntity: config.voltageEntity,
-                    currentEntity: config.currentEntity,
-                    batteryPowerEntity: config.batteryPowerEntity,
-                    batteryEnergyEntity: config.batteryEnergyEntity,
-                    chargingSwitchEntity: config.chargingSwitchEntity,
-                    currentLimitEntity: config.currentLimitEntity,
-                    suctionLevelEntity: config.suctionLevelEntity,
-                    mopIntensityEntity: config.mopIntensityEntity,
-                    valetudoIdentifier: config.valetudoIdentifier,
-                    coverSwapOpenClose: config.coverSwapOpenClose,
-                    coverSliderDebounceMs: config.coverSliderDebounceMs,
-                    disableClimateOnOff: config.disableClimateOnOff,
-                    disableClimateFanControl: config.disableClimateFanControl,
-                    climateAutoMode: config.climateAutoMode,
-                    customServiceAreas: config.customServiceAreas,
-                    customFanSpeedTags: config.customFanSpeedTags,
-                    fanWindPresets: config.fanWindPresets,
-                    fanRestoreSpeedOnPowerOn: config.fanRestoreSpeedOnPowerOn,
-                    composedEntities: config.composedEntities,
-                    disableMomentaryFlip: config.disableMomentaryFlip,
-                    vacuumAscendingRoomOrder: config.vacuumAscendingRoomOrder,
-                  });
-                  mappingsRestored++;
-                }
-              }
-            }
-
-            if (
-              options.restoreIdentity !== false &&
-              backupData.includesIdentity
-            ) {
-              const identityRestored = await restoreIdentityFiles(
-                zipDirectory,
-                bridge.id,
-                storageLocation,
-              );
-              if (identityRestored) {
-                identitiesRestored++;
-              }
-            }
-
-            // Restore bridge icons
-            if (backupData.includesIcons) {
-              const iconRestored = await restoreBridgeIcon(
-                zipDirectory,
-                bridge.id,
-                storageLocation,
-              );
-              if (iconRestored) {
-                iconsRestored++;
-              }
-            }
-          } catch (e) {
-            errors.push({
-              bridgeId: bridge.id,
-              error: e instanceof Error ? e.message : "Unknown error",
-            });
-          }
-        }
-
-        res.json({
-          bridgesRestored,
-          bridgesSkipped,
-          mappingsRestored,
-          identitiesRestored,
-          iconsRestored,
-          errors,
-          restartRequired: bridgesRestored > 0 || identitiesRestored > 0,
-        });
+        const options = JSON.parse(req.body.options || "{}") as RestoreOptions;
+        await restore(req.file.buffer, options, res);
       } catch (error) {
         const message =
           error instanceof Error ? error.message : "Failed to restore backup";
@@ -312,13 +473,12 @@ export function backupApi(
   );
 
   router.post("/restart", async (_, res) => {
+    if (restoring) {
+      res.status(409).json({ error: "A restore is already in progress" });
+      return;
+    }
     res.json({ message: "Restarting application..." });
-    // Signal the graceful shutdown path instead of exiting directly.
-    // The SIGTERM handler disposes bridges, HA client, and storage in
-    // reverse order before the process exits.
-    setTimeout(() => {
-      process.kill(process.pid, "SIGTERM");
-    }, 500);
+    scheduleRestart();
   });
 
   // --- Snapshot management endpoints ---
@@ -358,6 +518,8 @@ export function backupApi(
         `attachment; filename="${req.params.filename}"`,
       );
       const stream = fs.createReadStream(filepath);
+      // An unhandled stream error (a file deleted meanwhile) exits the process
+      stream.on("error", () => res.destroy());
       stream.pipe(res);
     } catch (error) {
       const message =
@@ -374,135 +536,11 @@ export function backupApi(
         return;
       }
 
-      const buffer = fs.readFileSync(filepath);
-      const options = (req.body || {}) as {
-        bridgeIds?: string[];
-        overwriteExisting?: boolean;
-        includeMappings?: boolean;
-        restoreIdentity?: boolean;
-      };
-
-      const { backupData, zipDirectory } = await extractBackupData(buffer);
-      const existingIds = new Set(bridgeStorage.bridges.map((b) => b.id));
-
-      const bridgeIds = options.bridgeIds;
-      const bridgesToRestore = bridgeIds
-        ? backupData.bridges.filter((b) => bridgeIds.includes(b.id))
-        : backupData.bridges;
-
-      let bridgesRestored = 0;
-      let bridgesSkipped = 0;
-      let mappingsRestored = 0;
-      let identitiesRestored = 0;
-      let iconsRestored = 0;
-      const errors: Array<{ bridgeId: string; error: string }> = [];
-
-      for (const bridge of bridgesToRestore) {
-        try {
-          const exists = existingIds.has(bridge.id);
-          if (exists && !options.overwriteExisting) {
-            bridgesSkipped++;
-            continue;
-          }
-
-          await bridgeStorage.add(bridge);
-          bridgesRestored++;
-
-          if (options.includeMappings !== false) {
-            const mappings = backupData.entityMappings[bridge.id];
-            if (mappings) {
-              for (const mapping of mappings) {
-                const config = mapping as EntityMappingConfig;
-                await mappingStorage.setMapping({
-                  bridgeId: bridge.id,
-                  entityId: config.entityId,
-                  matterDeviceType: config.matterDeviceType,
-                  customName: config.customName,
-                  disabled: config.disabled,
-                  filterLifeEntity: config.filterLifeEntity,
-                  cleaningModeEntity: config.cleaningModeEntity,
-                  humidityEntity: config.humidityEntity,
-                  pressureEntity: config.pressureEntity,
-                  batteryEntity: config.batteryEntity,
-                  disableBatteryMapping: config.disableBatteryMapping,
-                  roomEntities: config.roomEntities,
-                  disableLockPin: config.disableLockPin,
-                  lockUsercodeService: config.lockUsercodeService,
-                  lockUsercodeSlot: config.lockUsercodeSlot,
-                  lockPinMinLength: config.lockPinMinLength,
-                  lockPinMaxLength: config.lockPinMaxLength,
-                  powerEntity: config.powerEntity,
-                  energyEntity: config.energyEntity,
-                  meterSerialNumber: config.meterSerialNumber,
-                  pointOfDelivery: config.pointOfDelivery,
-                  voltageEntity: config.voltageEntity,
-                  currentEntity: config.currentEntity,
-                  batteryPowerEntity: config.batteryPowerEntity,
-                  batteryEnergyEntity: config.batteryEnergyEntity,
-                  chargingSwitchEntity: config.chargingSwitchEntity,
-                  currentLimitEntity: config.currentLimitEntity,
-                  suctionLevelEntity: config.suctionLevelEntity,
-                  mopIntensityEntity: config.mopIntensityEntity,
-                  temperatureEntity: config.temperatureEntity,
-                  valetudoIdentifier: config.valetudoIdentifier,
-                  coverSwapOpenClose: config.coverSwapOpenClose,
-                  coverSliderDebounceMs: config.coverSliderDebounceMs,
-                  disableClimateOnOff: config.disableClimateOnOff,
-                  disableClimateFanControl: config.disableClimateFanControl,
-                  climateAutoMode: config.climateAutoMode,
-                  customServiceAreas: config.customServiceAreas,
-                  customFanSpeedTags: config.customFanSpeedTags,
-                  fanWindPresets: config.fanWindPresets,
-                  composedEntities: config.composedEntities,
-                  disableMomentaryFlip: config.disableMomentaryFlip,
-                  vacuumAscendingRoomOrder: config.vacuumAscendingRoomOrder,
-                });
-                mappingsRestored++;
-              }
-            }
-          }
-
-          if (
-            options.restoreIdentity !== false &&
-            backupData.includesIdentity
-          ) {
-            const identityRestored = await restoreIdentityFiles(
-              zipDirectory,
-              bridge.id,
-              storageLocation,
-            );
-            if (identityRestored) {
-              identitiesRestored++;
-            }
-          }
-
-          if (backupData.includesIcons) {
-            const iconRestored = await restoreBridgeIcon(
-              zipDirectory,
-              bridge.id,
-              storageLocation,
-            );
-            if (iconRestored) {
-              iconsRestored++;
-            }
-          }
-        } catch (e) {
-          errors.push({
-            bridgeId: bridge.id,
-            error: e instanceof Error ? e.message : "Unknown error",
-          });
-        }
-      }
-
-      res.json({
-        bridgesRestored,
-        bridgesSkipped,
-        mappingsRestored,
-        identitiesRestored,
-        iconsRestored,
-        errors,
-        restartRequired: bridgesRestored > 0 || identitiesRestored > 0,
-      });
+      await restore(
+        fs.readFileSync(filepath),
+        (req.body || {}) as RestoreOptions,
+        res,
+      );
     } catch (error) {
       const message =
         error instanceof Error
@@ -541,11 +579,35 @@ export function backupApi(
 
   router.put("/settings", async (req, res) => {
     try {
-      const body = req.body as {
-        autoBackup?: boolean;
-        backupRetentionCount?: number;
+      const { autoBackup, backupRetentionCount } = (req.body ?? {}) as {
+        autoBackup?: unknown;
+        backupRetentionCount?: unknown;
       };
-      await settingsStorage.setBackupSettings(body);
+      const next: Partial<BackupSettings> = {};
+      if (autoBackup !== undefined) {
+        if (typeof autoBackup !== "boolean") {
+          res.status(400).json({ error: "autoBackup must be a boolean" });
+          return;
+        }
+        next.autoBackup = autoBackup;
+      }
+      if (backupRetentionCount !== undefined) {
+        // Same bounds as the settings form; anything else used to be stored
+        // as-is and could make retention delete every backup.
+        if (
+          typeof backupRetentionCount !== "number" ||
+          !Number.isInteger(backupRetentionCount) ||
+          backupRetentionCount < 1 ||
+          backupRetentionCount > 100
+        ) {
+          res.status(400).json({
+            error: "backupRetentionCount must be an integer between 1 and 100",
+          });
+          return;
+        }
+        next.backupRetentionCount = backupRetentionCount;
+      }
+      await settingsStorage.setBackupSettings(next);
       res.json(settingsStorage.backupSettings);
     } catch (error) {
       const message =
@@ -553,6 +615,20 @@ export function backupApi(
       res.status(500).json({ error: message });
     }
   });
+
+  // multer reports an oversized upload through next(err)
+  router.use(
+    (
+      err: unknown,
+      _req: Request,
+      res: express.Response,
+      _next: express.NextFunction,
+    ) => {
+      res.status(err instanceof multer.MulterError ? 413 : 400).json({
+        error: err instanceof Error ? err.message : "Upload failed",
+      });
+    },
+  );
 
   return router;
 }
@@ -562,17 +638,85 @@ interface ExtractedBackup {
   zipDirectory: unzipper.CentralDirectory;
 }
 
+// Own keys only: "__proto__" or "constructor" would hand back an
+// Object.prototype member.
+function ownMappings(data: BackupData, bridgeId: string): unknown {
+  return Object.hasOwn(data.entityMappings ?? {}, bridgeId)
+    ? data.entityMappings[bridgeId]
+    : undefined;
+}
+
+const totalTooLarge = () =>
+  new Error(
+    `Invalid backup: the archive contents are larger than ${MAX_TOTAL_BYTES / 1024 / 1024} MB`,
+  );
+
 async function extractBackupData(buffer: Buffer): Promise<ExtractedBackup> {
   const directory = await unzipper.Open.buffer(buffer);
+  // An honest oversized archive is refused before anything is written. A size
+  // of 0xffffffff without zip64 data comes back undefined and would turn every
+  // total check below into a NaN compare.
+  let declared = 0;
+  for (const file of directory.files) {
+    const size: unknown = file.uncompressedSize;
+    if (typeof size !== "number" || !Number.isFinite(size) || size < 0) {
+      throw new Error(`Invalid backup: ${file.path} has no valid size`);
+    }
+    declared += size;
+  }
+  if (declared > MAX_TOTAL_BYTES) throw totalTooLarge();
+  const total = { bytes: 0 };
+  for (const file of directory.files) archiveTotals.set(file, total);
   const backupFile = directory.files.find(
     (f: { path: string }) => f.path === "backup.json",
   );
   if (!backupFile) {
     throw new Error("Invalid backup: backup.json not found");
   }
-  const content = await backupFile.buffer();
+  const content = await readEntry(backupFile);
   const data = JSON.parse(content.toString()) as BackupData;
   return { backupData: data, zipDirectory: directory };
+}
+
+// The declared size comes from the archive, so the inflated bytes are counted
+// too. The archive total takes the larger of both.
+async function readEntry(file: unzipper.File): Promise<Buffer> {
+  const total = archiveTotals.get(file) ?? { bytes: 0 };
+  const tooLarge = () =>
+    new Error(
+      `Invalid backup: ${file.path} is larger than ${MAX_ENTRY_BYTES / 1024 / 1024} MB`,
+    );
+  if (file.uncompressedSize > MAX_ENTRY_BYTES) throw tooLarge();
+  if (total.bytes + file.uncompressedSize > MAX_TOTAL_BYTES) {
+    throw totalTooLarge();
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of file.stream()) {
+    size += chunk.length;
+    if (size > MAX_ENTRY_BYTES) throw tooLarge();
+    if (total.bytes + size > MAX_TOTAL_BYTES) throw totalTooLarge();
+    chunks.push(chunk);
+  }
+  total.bytes += Math.max(size, file.uncompressedSize);
+  return Buffer.concat(chunks);
+}
+
+// The store migrations run on a whole store, so the record goes through a
+// throwaway one.
+async function migrateBridge(
+  bridge: BridgeData,
+  version: number,
+): Promise<BridgeData> {
+  const backend = new StorageBackendMemory();
+  backend.initialize();
+  const storage = new StorageContext(backend, ["bridges"]);
+  await storage.set("ids", [bridge.id]);
+  await storage.set(bridge.id, bridge as unknown as Record<string, string>);
+  while (bridgeMigrations[version]) {
+    version = await bridgeMigrations[version](storage);
+  }
+  return (await storage.get(bridge.id)) as unknown as BridgeData;
 }
 
 function resolveWithin(baseDir: string, relative: string): string | null {
@@ -581,13 +725,145 @@ function resolveWithin(baseDir: string, relative: string): string | null {
   }
   const resolvedBase = path.resolve(baseDir);
   const resolvedTarget = path.resolve(resolvedBase, relative);
-  if (
-    resolvedTarget !== resolvedBase &&
-    !resolvedTarget.startsWith(resolvedBase + path.sep)
-  ) {
+  if (!resolvedTarget.startsWith(resolvedBase + path.sep)) {
     return null;
   }
   return resolvedTarget;
+}
+
+function validateRestoreTarget(base: string, relative: string): void {
+  const parts = relative.split(path.sep);
+  let target = base;
+  for (const [index, name] of parts.entries()) {
+    target = path.join(target, name);
+    const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+    if (
+      stat &&
+      !(index === parts.length - 1 ? stat.isFile() : stat.isDirectory())
+    ) {
+      throw new Error(
+        `Cannot restore over non-file or unsafe path: ${relative}`,
+      );
+    }
+  }
+}
+
+// install(replace) moves each replaced directory aside whole first, so files
+// the archive lacks do not survive. Rollback brings the directory back.
+async function withStagedFiles<T>(
+  storageLocation: string,
+  stage: (dir: string) => Promise<T>,
+  apply: (
+    install: (replace?: readonly string[]) => void,
+    staged: T,
+  ) => Promise<void>,
+): Promise<T> {
+  const work = fs.mkdtempSync(path.join(storageLocation, ".restore-"));
+  const incoming = path.join(work, "incoming");
+  const previous = path.join(work, "previous");
+  const undo: Array<() => void> = [];
+  let keepWork = false;
+  try {
+    fs.mkdirSync(incoming, { mode: 0o700 });
+    fs.mkdirSync(previous, { mode: 0o700 });
+    const staged = await stage(incoming);
+    const files = fs
+      .readdirSync(incoming, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) =>
+        path.relative(incoming, path.join(entry.parentPath, entry.name)),
+      );
+    for (const file of files) validateRestoreTarget(storageLocation, file);
+    await apply((replace = []) => {
+      for (const dir of replace) {
+        const target = path.join(storageLocation, dir);
+        if (!fs.existsSync(target)) continue;
+        const saved = path.join(previous, dir);
+        fs.renameSync(target, saved);
+        undo.push(() => {
+          fs.rmSync(target, { recursive: true, force: true });
+          fs.renameSync(saved, target);
+        });
+      }
+      for (const file of files) {
+        validateRestoreTarget(storageLocation, file);
+        const target = path.join(storageLocation, file);
+        const saved = path.join(previous, file);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        const exists = fs.existsSync(target);
+        // Keep the old inode so rollback needs no additional disk space for its contents.
+        if (exists) {
+          fs.mkdirSync(path.dirname(saved), { recursive: true });
+          try {
+            fs.linkSync(target, saved);
+          } catch {
+            // exFAT and some network shares have no hard links
+            fs.copyFileSync(target, saved);
+          }
+        }
+        fs.renameSync(path.join(incoming, file), target);
+        undo.push(() => {
+          if (exists) fs.renameSync(saved, target);
+          else fs.unlinkSync(target);
+        });
+      }
+    }, staged);
+    return staged;
+  } catch (error) {
+    const rollbackErrors: unknown[] = [];
+    for (const revert of undo.reverse()) {
+      try {
+        revert();
+      } catch (e) {
+        rollbackErrors.push(e);
+      }
+    }
+    if (rollbackErrors.length > 0) {
+      keepWork = true;
+      // out of reach of the stale sweep at the next start
+      let kept = path.join(
+        storageLocation,
+        path.basename(work).replace(".restore-", ".restore-failed-"),
+      );
+      try {
+        fs.renameSync(work, kept);
+      } catch {
+        kept = work;
+      }
+      throw new AggregateError(
+        [error, ...rollbackErrors],
+        `Restore rollback failed. Recovery files remain in ${kept}`,
+      );
+    }
+    throw error;
+  } finally {
+    if (!keepWork) {
+      try {
+        fs.rmSync(work, { recursive: true, force: true });
+      } catch (e) {
+        log.warn("Could not remove staged restore files:", e);
+      }
+    }
+  }
+}
+
+function isActive(bridge: Bridge): boolean {
+  return (
+    bridge.data.status === BridgeStatus.Running ||
+    bridge.data.status === BridgeStatus.Starting
+  );
+}
+
+function resumeBridge(bridge: Bridge): void {
+  if (isActive(bridge)) return;
+  void bridge
+    .start()
+    .catch((error) =>
+      log.error(
+        `Could not resume bridge ${bridge.id} after restore failed:`,
+        error,
+      ),
+    );
 }
 
 async function restoreIdentityFiles(
@@ -620,10 +896,128 @@ async function restoreIdentityFiles(
 
     fs.mkdirSync(targetDirPath, { recursive: true });
 
-    const content = await file.buffer();
-    fs.writeFileSync(targetPath, content);
+    fs.writeFileSync(targetPath, await readEntry(file), { mode: 0o600 });
   }
 
+  return true;
+}
+
+// Plugin configs of a bridge, plugin-<bridgeId>-<plugin>.json at the storage
+// root. They hold credentials, so only full backups carry them.
+async function restorePluginConfigs(
+  zipDirectory: unzipper.CentralDirectory,
+  bridgeId: string,
+  storageLocation: string,
+  bridges: BridgeData[],
+): Promise<void> {
+  const prefix = `plugins/plugin-${bridgeId}-`;
+  const otherPrefixes = bridges.flatMap((bridge) =>
+    typeof bridge?.id === "string" && bridge.id.startsWith(`${bridgeId}-`)
+      ? [`plugins/plugin-${bridge.id}-`]
+      : [],
+  );
+  for (const file of zipDirectory.files) {
+    const name = file.path.slice("plugins/".length);
+    if (
+      file.type !== "File" ||
+      !file.path.startsWith(prefix) ||
+      otherPrefixes.some((otherPrefix) => file.path.startsWith(otherPrefix)) ||
+      !name.endsWith(".json")
+    ) {
+      continue;
+    }
+    const targetPath = name.includes("/")
+      ? null
+      : resolveWithin(storageLocation, name);
+    if (!targetPath) {
+      throw new Error(
+        `Refusing to restore plugin file with unsafe path: ${file.path}`,
+      );
+    }
+    fs.writeFileSync(targetPath, await readEntry(file), { mode: 0o600 });
+  }
+}
+
+function appEntries(zipDirectory: unzipper.CentralDirectory): unzipper.File[] {
+  return zipDirectory.files.filter(
+    (file) =>
+      file.type === "File" &&
+      APP_BACKUP_FILES.some((name) => file.path === `app/${name}`),
+  );
+}
+
+// Lock PINs, login and entity identities live in the app namespace that the
+// running storages rewrite from memory, so every bridge stops first, the
+// pending identity write lands before the files and the restart follows.
+async function restoreAppFiles(
+  zipDirectory: unzipper.CentralDirectory,
+  storageLocation: string,
+  bridgeService: BridgeService,
+  identityStorage: EntityIdentityStorage,
+): Promise<boolean> {
+  const entries = appEntries(zipDirectory);
+  if (entries.length === 0) {
+    return false;
+  }
+  const stopped: Bridge[] = [];
+  try {
+    await withStagedFiles(
+      storageLocation,
+      async (dir) => {
+        fs.mkdirSync(path.join(dir, "app"));
+        for (const entry of entries) {
+          fs.writeFileSync(path.join(dir, entry.path), await readEntry(entry), {
+            mode: 0o600,
+          });
+        }
+      },
+      async (install) => {
+        const active = bridgeService.bridges.filter(isActive);
+        stopped.push(...active);
+        const results = await Promise.allSettled(
+          active.map((bridge) => bridge.stop()),
+        );
+        if (
+          bridgeService.bridges.some(isActive) ||
+          results.some((result) => result.status === "rejected")
+        ) {
+          throw new Error(
+            "Lock PINs, login and entity identities were not restored because a bridge did not stop. Stop all bridges and restore again.",
+          );
+        }
+        await identityStorage.flush();
+        install();
+      },
+    );
+  } catch (error) {
+    if (!(error instanceof AggregateError)) {
+      for (const bridge of stopped) resumeBridge(bridge);
+    }
+    throw error;
+  }
+  return true;
+}
+
+// The disabled-plugins choice of a bridge, written back to the manager's
+// per-bridge state file (#439). The target path is sanitized by
+// pluginStateFilePath, the zip entry is matched exactly.
+async function restorePluginState(
+  zipDirectory: unzipper.CentralDirectory,
+  bridgeId: string,
+  storageLocation: string,
+): Promise<boolean> {
+  const entry = zipDirectory.files.find(
+    (f: { path: string; type: string }) =>
+      f.path === `plugin-state/${bridgeId}.json` && f.type === "File",
+  );
+  if (!entry) {
+    return false;
+  }
+  fs.writeFileSync(
+    pluginStateFilePath(storageLocation, bridgeId),
+    await readEntry(entry),
+    { mode: 0o600 },
+  );
   return true;
 }
 
@@ -649,15 +1043,16 @@ async function restoreBridgeIcon(
 
   for (const file of iconFiles) {
     const fileName = file.path.substring(iconPrefix.length);
-    const targetPath = resolveWithin(iconsDir, fileName);
+    const targetPath = fileName.includes("/")
+      ? null
+      : resolveWithin(iconsDir, fileName);
     if (!targetPath) {
       throw new Error(
         `Refusing to restore bridge icon with unsafe path: ${file.path}`,
       );
     }
 
-    const content = await file.buffer();
-    fs.writeFileSync(targetPath, content);
+    fs.writeFileSync(targetPath, await readEntry(file), { mode: 0o600 });
   }
 
   return true;

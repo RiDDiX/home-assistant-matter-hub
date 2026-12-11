@@ -12,18 +12,21 @@ import type { MdnsOptions } from "./mdns.js";
 import type { StorageOptions } from "./storage.js";
 
 function resolveAppVersion(): string {
-  try {
-    const require = createRequire(import.meta.url);
-    // When installed globally via npm, this resolves to the published package.json
-    // and provides the real semantic version.
-    const pkg = require("home-assistant-matter-hub/package.json") as {
-      version?: string;
-    };
-    if (pkg.version && pkg.version !== "0.0.0") {
-      return pkg.version;
+  const require = createRequire(import.meta.url);
+  // The relative path is the package root next to dist/backend/cli.js, which
+  // also works for the npm package published as @riddix/hamh.
+  for (const id of [
+    "../../package.json",
+    "home-assistant-matter-hub/package.json",
+  ]) {
+    try {
+      const pkg = require(id) as { version?: string };
+      if (pkg.version && pkg.version !== "0.0.0") {
+        return pkg.version;
+      }
+    } catch {
+      // ignore, try the next one
     }
-  } catch {
-    // ignore, fall through to env var
   }
   if (process.env.APP_VERSION) {
     return process.env.APP_VERSION;
@@ -36,7 +39,19 @@ export type OptionsProps = ArgumentsCamelCase<StartOptions> & {
 };
 
 export class Options {
-  constructor(private readonly startOptions: OptionsProps) {}
+  constructor(private readonly startOptions: OptionsProps) {
+    // one of the two alone would start the web UI without any login
+    if (!startOptions.httpAuthUsername !== !startOptions.httpAuthPassword) {
+      throw new Error(
+        "HTTP authentication needs both http-auth-username and http-auth-password (HAMH_HTTP_AUTH_USERNAME and HAMH_HTTP_AUTH_PASSWORD), but only one of them is set. Set both to require a login, or neither to run without one.",
+      );
+    }
+    if (startOptions.httpAuthUsername?.includes(":")) {
+      throw new Error(
+        "The HTTP authentication username cannot contain a colon",
+      );
+    }
+  }
 
   get mdns(): MdnsOptions {
     return {
@@ -81,6 +96,9 @@ export class Options {
     return {
       port: this.startOptions.httpPort,
       whitelist: this.startOptions.httpIpWhitelist?.map((item) =>
+        item.toString(),
+      ),
+      allowedHosts: (this.startOptions.httpAllowedHosts ?? []).map((item) =>
         item.toString(),
       ),
       webUiDist: this.startOptions.webUiDist,

@@ -2,6 +2,12 @@ import { describe, expect, it } from "vitest";
 import { convertPressureToHpa } from "./pressure.js";
 
 describe("convertPressureToHpa", () => {
+  it("requires a recognized unit when inferring a pressure sensor", () => {
+    expect(convertPressureToHpa(1, "kPa", false)).toBe(10);
+    expect(convertPressureToHpa(1, "unknown", false)).toBeUndefined();
+    expect(convertPressureToHpa(1, 7, false)).toBeUndefined();
+  });
+
   it("should pass through hPa", () => {
     expect(convertPressureToHpa(1013, "hPa")).toBe(1013);
   });
@@ -26,6 +32,12 @@ describe("convertPressureToHpa", () => {
   it("should convert mmHg to hPa", () => {
     const result = convertPressureToHpa(760, "mmHg");
     expect(result).toBeCloseTo(1013.2, 0);
+  });
+
+  it("should convert bar, cbar and psi to hPa", () => {
+    expect(convertPressureToHpa(2.4, "bar")).toBe(2400);
+    expect(convertPressureToHpa(240, "cbar")).toBe(2400);
+    expect(convertPressureToHpa(14.5038, "psi")).toBeCloseTo(1000, 0);
   });
 
   it("should be case-insensitive", () => {

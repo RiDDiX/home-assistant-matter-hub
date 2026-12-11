@@ -4,15 +4,17 @@ import type {
 } from "@home-assistant-matter-hub/common";
 import { describe, expect, it } from "vitest";
 import {
+  isRoomMode,
+  ROOM_MODE_BASE,
+} from "../../../../behaviors/rvc-run-mode-server.js";
+import {
   getRoomIdFromMode,
   getRoomModeValue,
   isDreameVacuum,
   isEcovacsVacuum,
-  isRoomMode,
   isUnnamedRoom,
   isXiaomiMiotVacuum,
   parseVacuumRooms,
-  ROOM_MODE_BASE,
 } from "./parse-vacuum-rooms.js";
 
 describe("parseVacuumRooms", () => {
@@ -286,6 +288,19 @@ describe("parseVacuumRooms", () => {
       { id: 3, name: "Home Office" },
     ]);
   });
+
+  it("keeps the same room for a repeated id with and without unnamed rooms", () => {
+    const attributes: VacuumDeviceAttributes = {
+      rooms: [
+        { id: 5, name: "Room 7" },
+        { id: 5, name: "Kitchen" },
+      ],
+    };
+    const withUnnamed = parseVacuumRooms(attributes, true);
+    const withoutUnnamed = parseVacuumRooms(attributes, false);
+    expect(withUnnamed).toEqual([{ id: 5, name: "Room 7" }]);
+    expect(withoutUnnamed.filter((r) => r.id === 5)).toEqual([]);
+  });
 });
 
 describe("isUnnamedRoom", () => {
@@ -406,6 +421,13 @@ describe("isDreameVacuum", () => {
     expect(isDreameVacuum(attributes)).toBe(false);
   });
 
+  it("should not detect Ecovacs numeric id arrays as Dreame", () => {
+    const attributes: VacuumDeviceAttributes = {
+      rooms: { kitchen: 1, bedroom: [3, 5], living_room: 2 },
+    };
+    expect(isDreameVacuum(attributes)).toBe(false);
+  });
+
   it("should return false when no rooms attribute", () => {
     const attributes: VacuumDeviceAttributes = {};
     expect(isDreameVacuum(attributes)).toBe(false);
@@ -496,6 +518,13 @@ describe("isEcovacsVacuum", () => {
         kuche: 1,
         badezimmer: 7,
       },
+    };
+    expect(isEcovacsVacuum(attributes)).toBe(true);
+  });
+
+  it("should detect Ecovacs rooms with numeric id arrays", () => {
+    const attributes: VacuumDeviceAttributes = {
+      rooms: { kitchen: 1, bedroom: [3, 5], living_room: 2 },
     };
     expect(isEcovacsVacuum(attributes)).toBe(true);
   });

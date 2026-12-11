@@ -1,46 +1,71 @@
 import type {
   CleanAreaRoom,
   CustomServiceArea,
+  EntityMappingConfig,
+  HomeAssistantEntityState,
   VacuumDeviceAttributes,
   VacuumRoom,
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import type { ServiceArea } from "@matter/main/clusters";
 import {
+  trimToLength,
+  uniqueLabels,
+} from "../../../../../utils/trim-to-length.js";
+import {
   ServiceAreaServer,
   ServiceAreaServerWithMaps,
 } from "../../../../behaviors/service-area-server.js";
-import { parseVacuumRooms } from "../utils/parse-vacuum-rooms.js";
+import { parseVacuumRooms, toAreaId } from "../utils/parse-vacuum-rooms.js";
 
 const logger = Logger.get("VacuumServiceAreaServer");
 
-/**
- * Convert vacuum room ID to a Matter-compatible area ID.
- * Room IDs from HA can be strings or numbers, but Matter requires uint32.
- */
-function toAreaId(roomId: string | number): number {
-  if (typeof roomId === "number") {
-    return roomId;
-  }
-  // For string IDs, use a simple hash
-  let hash = 0;
-  for (let i = 0; i < roomId.length; i++) {
-    const char = roomId.charCodeAt(i);
-    hash = (hash << 5) - hash + char;
-    hash |= 0; // Convert to 32bit integer
-  }
-  return Math.abs(hash);
+// Matter caps map names at 64 and area names at 128 UTF-8 bytes, else the
+// endpoint fails.
+function mapNameOf(name: string): string {
+  return trimToLength(name, 64, "") ?? name;
+}
+
+// AreaInfo must differ per map, or overall without maps, so a repeated name
+// gets a number within its scope.
+function locationNames(names: string[], scopes?: string[]): string[] {
+  return uniqueLabels(names, 128, scopes);
+}
+
+// Matter: map on every area or none, names at most 64 bytes (#506).
+function customMapNames(customAreas: CustomServiceArea[]): string[] {
+  return customAreas.map((a) =>
+    typeof a.mapName === "string"
+      ? (trimToLength(a.mapName.trim(), 64, "") ?? "")
+      : "",
+  );
+}
+
+// The floor number is part of AreaInfo too.
+function customAreaNames(customAreas: CustomServiceArea[]): string[] {
+  const mapNames = customMapNames(customAreas);
+  const mapped = mapNames.every((name) => name.length > 0);
+  return locationNames(
+    customAreas.map((area) => area.name),
+    customAreas.map((area, index) =>
+      JSON.stringify([
+        mapped ? mapNames[index] : "",
+        toFloorNumber(area.floorNumber),
+      ]),
+    ),
+  );
 }
 
 /**
  * Extract unique maps (floors) from rooms that have mapName set.
  * Returns an empty array when no rooms carry floor info.
  */
-function extractMaps(rooms: VacuumRoom[]): ServiceArea.Map[] {
+function extractMaps(rooms: { mapName?: string }[]): ServiceArea.Map[] {
   const seen = new Map<string, number>();
   for (const room of rooms) {
-    if (room.mapName && !seen.has(room.mapName)) {
-      seen.set(room.mapName, seen.size + 1);
+    const name = room.mapName ? mapNameOf(room.mapName) : undefined;
+    if (name && !seen.has(name)) {
+      seen.set(name, seen.size + 1);
     }
   }
   return Array.from(seen.entries()).map(([name, mapId]) => ({ mapId, name }));
@@ -59,12 +84,18 @@ function roomsToAreas(
     mapLookup.set(m.name, m.mapId);
   }
 
-  return rooms.map((room) => ({
+  const names = locationNames(
+    rooms.map((room) => room.name),
+    rooms.map((room) => (room.mapName ? mapNameOf(room.mapName) : "")),
+  );
+  return rooms.map((room, index) => ({
     areaId: toAreaId(room.id),
-    mapId: room.mapName ? (mapLookup.get(room.mapName) ?? null) : null,
+    mapId: room.mapName
+      ? (mapLookup.get(mapNameOf(room.mapName)) ?? null)
+      : null,
     areaInfo: {
       locationInfo: {
-        locationName: room.name,
+        locationName: names[index],
         floorNumber: null,
         areaType: null,
       },
@@ -225,6 +256,15 @@ export function createDefaultServiceAreaServer() {
   });
 }
 
+// FloorNumber is a nullable int16, else the endpoint fails.
+function toFloorNumber(floor: unknown): number | null {
+  return typeof floor === "number" &&
+    Number.isInteger(floor) &&
+    Math.abs(floor) <= 32767
+    ? floor
+    : null;
+}
+
 /**
  * Create a ServiceAreaServer from user-defined custom service areas.
  * Each area maps to a custom HA service call (e.g., script.mow_zone_1).
@@ -235,13 +275,25 @@ export function createDefaultServiceAreaServer() {
 export function createCustomServiceAreaServer(
   customAreas: CustomServiceArea[],
 ) {
+  const mapNames = customMapNames(customAreas);
+  const mapped = mapNames.every((name) => name.length > 0);
+  if (!mapped && mapNames.some((name) => name.length > 0)) {
+    logger.warn(
+      "Custom service areas: mapName ignored, set it on every area or on none",
+    );
+  }
+  const maps = mapped
+    ? extractMaps(mapNames.map((mapName) => ({ mapName })))
+    : [];
+
+  const names = customAreaNames(customAreas);
   const supportedAreas: ServiceArea.Area[] = customAreas.map((area, index) => ({
     areaId: index + 1,
-    mapId: null,
+    mapId: maps.find((m) => m.name === mapNames[index])?.mapId ?? null,
     areaInfo: {
       locationInfo: {
-        locationName: area.name,
-        floorNumber: null,
+        locationName: names[index],
+        floorNumber: toFloorNumber(area.floorNumber),
         areaType: null,
       },
       landmarkInfo: null,
@@ -251,6 +303,15 @@ export function createCustomServiceAreaServer(
   logger.info(
     `Using ${customAreas.length} custom service areas: ${customAreas.map((a) => a.name).join(", ")}`,
   );
+
+  if (maps.length > 0) {
+    return ServiceAreaServerWithMaps({
+      supportedAreas,
+      supportedMaps: maps,
+      selectedAreas: [],
+      currentArea: null,
+    });
+  }
 
   return ServiceAreaServer({
     supportedAreas,
@@ -268,18 +329,21 @@ export function createCustomServiceAreaServer(
 export function createCleanAreaServiceAreaServer(
   cleanAreaRooms: CleanAreaRoom[],
 ) {
-  const supportedAreas: ServiceArea.Area[] = cleanAreaRooms.map((room) => ({
-    areaId: room.areaId,
-    mapId: null,
-    areaInfo: {
-      locationInfo: {
-        locationName: room.name,
-        floorNumber: null,
-        areaType: null,
+  const names = locationNames(cleanAreaRooms.map((room) => room.name));
+  const supportedAreas: ServiceArea.Area[] = cleanAreaRooms.map(
+    (room, index) => ({
+      areaId: room.areaId,
+      mapId: null,
+      areaInfo: {
+        locationInfo: {
+          locationName: names[index],
+          floorNumber: null,
+          areaType: null,
+        },
+        landmarkInfo: null,
       },
-      landmarkInfo: null,
-    },
-  }));
+    }),
+  );
 
   logger.info(
     `Using ${cleanAreaRooms.length} HA areas via CLEAN_AREA: ${cleanAreaRooms.map((r) => r.name).join(", ")}`,
@@ -292,7 +356,83 @@ export function createCleanAreaServiceAreaServer(
   });
 }
 
+/** A single service area exposed to Matter: its numeric id and display name. */
+export interface VacuumArea {
+  areaId: number;
+  name: string;
+}
+
 /**
- * Export toAreaId for use by RvcRunModeServer to convert area IDs back to room IDs
+ * The mapping and state a vacuum endpoint actually built its clusters from,
+ * after auto-resolution (CLEAN_AREA, Valetudo/Roborock room injection). The
+ * room switches (#355) must consume exactly this, never the raw storage, or
+ * they drift into a different area id space than the ServiceArea cluster.
  */
-export { toAreaId };
+export interface VacuumEffectiveConfig {
+  mapping?: EntityMappingConfig;
+  state: HomeAssistantEntityState;
+}
+
+/**
+ * Rooms HAMH resolved itself (Valetudo segments, roborock.get_maps) exist only
+ * in the build snapshot. Put them back on every HA update, else the run modes
+ * are rebuilt without them and controllers see only Idle and Cleaning (#497).
+ */
+export function withResolvedRooms(
+  state: HomeAssistantEntityState,
+  effective?: VacuumEffectiveConfig,
+): HomeAssistantEntityState {
+  const rooms = (effective?.state.attributes as VacuumDeviceAttributes)?.rooms;
+  const live = state.attributes as VacuumDeviceAttributes | undefined;
+  if (!rooms || !live || live.rooms || live.segments || live.room_mapping) {
+    return state;
+  }
+  return {
+    ...state,
+    attributes: { ...state.attributes, rooms } as typeof state.attributes,
+  };
+}
+
+/**
+ * Single source of truth for the service areas a vacuum exposes. Reproduces the
+ * exact branch order and area ids/names used to build the ServiceArea cluster in
+ * vacuum/index.ts, so the room switches (#355) cannot drift from the cluster.
+ *
+ * Returns [] for the default single "Home" area (no per-area switches there) and
+ * whenever no rooms are configured.
+ */
+export function getVacuumServiceAreas(
+  attributes: VacuumDeviceAttributes,
+  mapping?: EntityMappingConfig,
+): VacuumArea[] {
+  const cleanAreaRooms = mapping?.cleanAreaRooms;
+  if (cleanAreaRooms && cleanAreaRooms.length > 0) {
+    const names = locationNames(cleanAreaRooms.map((room) => room.name));
+    return cleanAreaRooms.map((room, index) => ({
+      areaId: room.areaId,
+      name: names[index],
+    }));
+  }
+
+  const customAreas = mapping?.customServiceAreas;
+  if (customAreas && customAreas.length > 0) {
+    return customAreaNames(customAreas).map((name, index) => ({
+      areaId: index + 1,
+      name,
+    }));
+  }
+
+  const roomEntities = mapping?.roomEntities;
+  const rooms =
+    roomEntities && roomEntities.length > 0
+      ? buttonEntitiesToRooms(roomEntities, attributes)
+      : parseVacuumRooms(attributes);
+  if (rooms.length > 0) {
+    return roomsToAreas(rooms).map((area) => ({
+      areaId: area.areaId,
+      name: area.areaInfo.locationInfo?.locationName ?? "",
+    }));
+  }
+
+  return [];
+}

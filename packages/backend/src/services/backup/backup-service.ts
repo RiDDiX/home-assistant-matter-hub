@@ -1,10 +1,15 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { BridgeData } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import archiver from "archiver";
+import { pluginStateFilePath } from "../../plugins/plugin-storage.js";
 import type { AppSettingsStorage } from "../storage/app-settings-storage.js";
-import type { BridgeStorage } from "../storage/bridge-storage.js";
+import {
+  BRIDGE_SCHEMA_VERSION,
+  type BridgeStorage,
+} from "../storage/bridge-storage.js";
 import type { EntityMappingStorage } from "../storage/entity-mapping-storage.js";
 
 export interface BackupMetadata {
@@ -20,6 +25,45 @@ export interface BackupServiceProps {
   appVersion: string;
 }
 
+// The app namespace files that hold lock PINs, the login and the entity
+// identities. Bridges and mappings already travel in backup.json.
+export const APP_BACKUP_FILES = [
+  "settings.data",
+  "lock-credentials.data",
+  "entity-identities.data",
+];
+
+export const FULL_BACKUP_WARNING =
+  "WARNING: This backup contains sensitive Matter pairing data and may include plugin passwords and tokens, lock credentials, and web login data. Store it securely and do not share it.";
+
+// Secrets that only go into a backup with identity data: the files above and
+// every plugin-<bridgeId>-<plugin>.json config of the given bridges.
+export function archiveSecretFiles(
+  archive: archiver.Archiver,
+  storageLocation: string,
+  bridgeIds: string[],
+): void {
+  for (const name of APP_BACKUP_FILES) {
+    const file = path.join(storageLocation, "app", name);
+    if (fs.existsSync(file)) {
+      archive.file(file, { name: `app/${name}` });
+    }
+  }
+  for (const file of fs.readdirSync(storageLocation)) {
+    if (
+      file.endsWith(".json") &&
+      bridgeIds.some((id) => file.startsWith(`plugin-${id}-`))
+    ) {
+      archive.file(path.join(storageLocation, file), {
+        name: `plugins/${file}`,
+      });
+    }
+  }
+}
+
+const isBackupFile = (file: string) =>
+  file.startsWith("hamh-") && file.endsWith(".zip");
+
 export class BackupService {
   private readonly log = Logger.get("BackupService");
   private readonly backupDir: string;
@@ -32,6 +76,15 @@ export class BackupService {
   ) {
     this.backupDir = path.join(props.storageLocation, "backups");
     fs.mkdirSync(this.backupDir, { recursive: true });
+    // A backup taken on shutdown can be killed before it prunes (#483), so
+    // sweep what the last run left behind instead of waiting for the next
+    // completed backup.
+    for (const file of fs.readdirSync(this.backupDir)) {
+      if (file.endsWith(".part")) {
+        fs.unlinkSync(path.join(this.backupDir, file));
+      }
+    }
+    this.enforceRetention();
   }
 
   async createBackup(auto: boolean): Promise<BackupMetadata> {
@@ -43,8 +96,11 @@ export class BackupService {
       .replace(/:/g, "-")
       .replace(/\.\d+Z$/, "");
     const prefix = auto ? "auto" : "manual";
-    const filename = `hamh-${prefix}-${version}-${dateStr}.zip`;
+    const filename = `hamh-${prefix}-${version}-${dateStr}_${randomUUID()}.zip`;
     const filepath = path.join(this.backupDir, filename);
+    // Write under a temporary name so a killed shutdown leaves no half-written
+    // archive behind that the backup list would treat as restorable (#483).
+    const tmpPath = `${filepath}.part`;
 
     const bridges = this.bridgeStorage.bridges as BridgeData[];
     const entityMappings: Record<string, unknown[]> = {};
@@ -67,6 +123,7 @@ export class BackupService {
 
     const backupData = {
       version: 2,
+      bridgeVersion: BRIDGE_SCHEMA_VERSION,
       createdAt: now.toISOString(),
       bridges,
       entityMappings,
@@ -77,10 +134,14 @@ export class BackupService {
     };
 
     await new Promise<void>((resolve, reject) => {
-      const output = fs.createWriteStream(filepath);
+      const output = fs.createWriteStream(tmpPath, {
+        flags: "wx",
+        mode: 0o600,
+      });
       const archive = archiver("zip", { zlib: { level: 9 } });
 
       output.on("close", () => resolve());
+      output.on("error", (err) => reject(err));
       archive.on("error", (err) => reject(err));
       archive.pipe(output);
 
@@ -97,7 +158,7 @@ export class BackupService {
           `Includes Identity: true`,
           `Includes Icons: ${includesIcons}`,
           "",
-          "WARNING: This backup contains sensitive Matter identity data (keypairs, fabric credentials). Keep it secure!",
+          FULL_BACKUP_WARNING,
           "",
         ].join("\n"),
         { name: "README.txt" },
@@ -111,7 +172,22 @@ export class BackupService {
         if (fs.existsSync(bridgeStoragePath)) {
           archive.directory(bridgeStoragePath, `identity/${bridge.id}`);
         }
+        // The manager's plugin state sits at the storage root, outside the
+        // identity directory (#439).
+        const pluginState = pluginStateFilePath(
+          this.props.storageLocation,
+          bridge.id,
+        );
+        if (fs.existsSync(pluginState)) {
+          archive.file(pluginState, { name: `plugin-state/${bridge.id}.json` });
+        }
       }
+
+      archiveSecretFiles(
+        archive,
+        this.props.storageLocation,
+        bridges.map((b) => b.id),
+      );
 
       if (includesIcons) {
         const iconFiles = fs.readdirSync(iconsDir);
@@ -126,7 +202,12 @@ export class BackupService {
       }
 
       archive.finalize();
+    }).catch((e) => {
+      fs.rmSync(tmpPath, { force: true });
+      throw e;
     });
+
+    fs.renameSync(tmpPath, filepath);
 
     const stat = fs.statSync(filepath);
     const metadata: BackupMetadata = {
@@ -141,7 +222,7 @@ export class BackupService {
       `Backup created: ${filename} (${Math.round(stat.size / 1024)} KB)`,
     );
 
-    await this.enforceRetention();
+    this.enforceRetention();
     return metadata;
   }
 
@@ -165,9 +246,7 @@ export class BackupService {
       return [];
     }
 
-    const files = fs
-      .readdirSync(this.backupDir)
-      .filter((f) => f.startsWith("hamh-") && f.endsWith(".zip"));
+    const files = fs.readdirSync(this.backupDir).filter(isBackupFile);
 
     return files
       .map((filename) => {
@@ -193,7 +272,11 @@ export class BackupService {
   }
 
   getBackupPath(filename: string): string | null {
-    if (filename.includes("..") || filename.includes("/")) {
+    if (
+      filename.includes("..") ||
+      filename.includes("/") ||
+      !isBackupFile(filename)
+    ) {
       return null;
     }
     const filepath = path.join(this.backupDir, filename);
@@ -216,12 +299,15 @@ export class BackupService {
     }
   }
 
-  private async enforceRetention(): Promise<void> {
+  private enforceRetention(): void {
     const settings = this.settingsStorage.backupSettings;
     const maxCount = settings.backupRetentionCount;
-    if (maxCount <= 0) return;
+    // A non-numeric stored value would make slice() below return every
+    // backup, so anything but a positive integer means "keep all".
+    if (!Number.isInteger(maxCount) || maxCount <= 0) return;
 
-    const backups = this.listBackups();
+    // manual backups are deliberate recovery points, only the user deletes them
+    const backups = this.listBackups().filter((b) => b.auto);
     if (backups.length <= maxCount) return;
 
     const toDelete = backups.slice(maxCount);
@@ -231,7 +317,7 @@ export class BackupService {
 
     if (toDelete.length > 0) {
       this.log.info(
-        `Retention: deleted ${toDelete.length} old backup(s), keeping ${maxCount}`,
+        `Retention: deleted ${toDelete.length} old automatic backup(s), keeping ${maxCount}`,
       );
     }
   }
@@ -245,7 +331,7 @@ export class BackupService {
       .replace(/\.zip$/, "");
     // version is everything before the date pattern (YYYY-MM-DD_HH-mm-ss)
     const dateMatch = withoutPrefix.match(
-      /^(.+)-(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})$/,
+      /^(.+)-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_[\da-f-]{36})?$/,
     );
     const version = dateMatch ? dateMatch[1] : withoutPrefix;
     return { version, auto };

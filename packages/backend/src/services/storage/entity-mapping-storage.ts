@@ -1,8 +1,12 @@
 import type {
+  CustomServiceArea,
   EntityMappingConfig,
   EntityMappingRequest,
+  FanWindPresets,
 } from "@home-assistant-matter-hub/common";
+import { Logger } from "@matter/general";
 import type { StorageContext, SupportedStorageTypes } from "@matter/main";
+import { RvcCleanMode } from "@matter/main/clusters";
 import { Service } from "../../core/ioc/service.js";
 import type { AppStorage } from "./app-storage.js";
 
@@ -32,10 +36,15 @@ const CURRENT_VERSION = 1;
 // dispose flushes any pending write.
 const PERSIST_DEBOUNCE_MS = 500;
 
+const logger = Logger.get("EntityMappingStorage");
+
 export class EntityMappingStorage extends Service {
   private storage!: StorageContext;
   private mappings: Map<string, Map<string, StoredMapping>> = new Map();
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  // Only a change writes, so a file this build could not read stays on disk
+  // until the user edits a mapping.
+  private dirty = false;
 
   constructor(private readonly appStorage: AppStorage) {
     super("EntityMappingStorage");
@@ -61,15 +70,22 @@ export class EntityMappingStorage extends Service {
     }
 
     const data = stored as unknown as StoredMappings;
-    if (data.version !== CURRENT_VERSION) {
+    if (data.version < CURRENT_VERSION) {
       await this.migrate(data);
       return;
     }
+    if (data.version > CURRENT_VERSION) {
+      // A file written by a newer build. Starting empty would let the next
+      // write persist an empty set over it.
+      logger.warn(
+        `Mapping file has unsupported version ${data.version}, reading the records that look readable`,
+      );
+    }
 
-    for (const [bridgeId, configs] of Object.entries(data.mappings)) {
+    for (const [bridgeId, configs] of Object.entries(data.mappings ?? {})) {
       const bridgeMap = new Map<string, StoredMapping>();
       for (const config of configs) {
-        bridgeMap.set(config.entityId, config);
+        bridgeMap.set(config.entityId, sanitizeLoaded(config));
       }
       this.mappings.set(bridgeId, bridgeMap);
     }
@@ -80,7 +96,7 @@ export class EntityMappingStorage extends Service {
       for (const [bridgeId, configs] of Object.entries(data.mappings)) {
         const bridgeMap = new Map<string, EntityMappingConfig>();
         for (const config of configs) {
-          bridgeMap.set(config.entityId, config);
+          bridgeMap.set(config.entityId, sanitizeLoaded(config));
         }
         this.mappings.set(bridgeId, bridgeMap);
       }
@@ -104,20 +120,30 @@ export class EntityMappingStorage extends Service {
       data.mappings[bridgeId] = Array.from(bridgeMap.values());
     }
 
-    await this.storage.set("data", data as unknown as StorageObjectType);
+    this.dirty = false;
+    try {
+      await this.storage.set("data", data as unknown as StorageObjectType);
+    } catch (e) {
+      this.dirty = true;
+      throw e;
+    }
   }
 
   private schedulePersist(): void {
+    this.dirty = true;
     if (this.persistTimer) return;
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
-      void this.persist();
+      // Still dirty on failure, the next change or dispose writes again.
+      this.persist().catch((e) =>
+        logger.warn("Failed to persist entity mappings:", e),
+      );
     }, PERSIST_DEBOUNCE_MS);
   }
 
   // Flush any pending debounced write, used on dispose and by tests.
   async flush(): Promise<void> {
-    await this.persist();
+    if (this.dirty) await this.persist();
   }
 
   getMappingsForBridge(bridgeId: string): EntityMappingConfig[] {
@@ -140,7 +166,47 @@ export class EntityMappingStorage extends Service {
       bridgeMap = new Map();
       this.mappings.set(request.bridgeId, bridgeMap);
     }
+    const config = this.applyMapping(request, bridgeMap);
+    await this.persist();
+    return config;
+  }
 
+  async restoreMappings(
+    bridgeId: string,
+    requests: EntityMappingRequest[],
+    saveBridge: () => Promise<void>,
+  ): Promise<void> {
+    const previous = this.mappings.get(bridgeId);
+    const next = new Map(previous);
+    for (const request of requests) this.applyMapping(request, next);
+
+    this.mappings.set(bridgeId, next);
+    let saved = false;
+    try {
+      await this.persist();
+      saved = true;
+      await saveBridge();
+    } catch (error) {
+      if (previous) this.mappings.set(bridgeId, previous);
+      else this.mappings.delete(bridgeId);
+      if (saved) {
+        try {
+          await this.persist();
+        } catch (rollbackError) {
+          throw new AggregateError(
+            [error, rollbackError],
+            "Bridge restore failed and its previous mappings could not be written back",
+          );
+        }
+      }
+      throw error;
+    }
+  }
+
+  private applyMapping(
+    request: EntityMappingRequest,
+    bridgeMap: Map<string, StoredMapping>,
+  ): EntityMappingConfig {
     // Filter roomEntities to only include non-empty strings
     const roomEntities = request.roomEntities?.filter((e) => e?.trim()) || [];
 
@@ -163,10 +229,13 @@ export class EntityMappingStorage extends Service {
       temperatureEntity: request.temperatureEntity?.trim() || undefined,
       humidityEntity: request.humidityEntity?.trim() || undefined,
       batteryEntity: request.batteryEntity?.trim() || undefined,
+      faultEntity: request.faultEntity?.trim() || undefined,
       disableBatteryMapping: request.disableBatteryMapping || undefined,
       chargingStateEntity: request.chargingStateEntity?.trim() || undefined,
+      readinessEntity: request.readinessEntity?.trim() || undefined,
       roomEntities: roomEntities.length > 0 ? roomEntities : undefined,
       disableLockPin: request.disableLockPin || undefined,
+      lockWithoutPin: request.lockWithoutPin || undefined,
       lockUsercodeService: request.lockUsercodeService?.trim() || undefined,
       lockUsercodeSlot: sanitizeUsercodeSlot(request.lockUsercodeSlot),
       lockPinMinLength: pinLengths.min,
@@ -184,39 +253,36 @@ export class EntityMappingStorage extends Service {
       pressureEntity: request.pressureEntity?.trim() || undefined,
       suctionLevelEntity: request.suctionLevelEntity?.trim() || undefined,
       mopIntensityEntity: request.mopIntensityEntity?.trim() || undefined,
-      customServiceAreas:
-        request.customServiceAreas?.filter(
-          (a) => a.name?.trim() && a.service?.trim(),
-        ) ?? undefined,
-      customFanSpeedTags:
-        request.customFanSpeedTags &&
-        Object.keys(request.customFanSpeedTags).length > 0
-          ? request.customFanSpeedTags
-          : undefined,
-      fanWindPresets:
-        request.fanWindPresets &&
-        ((request.fanWindPresets.natural?.length ?? 0) > 0 ||
-          (request.fanWindPresets.sleep?.length ?? 0) > 0)
-          ? request.fanWindPresets
-          : undefined,
+      customServiceAreas: sanitizeServiceAreas(request.customServiceAreas),
+      customFanSpeedTags: sanitizeFanSpeedTags(
+        request.customFanSpeedTags,
+        request.entityId,
+      ),
+      fanWindPresets: sanitizeWindPresets(request.fanWindPresets),
       fanRestoreSpeedOnPowerOn: request.fanRestoreSpeedOnPowerOn || undefined,
       currentRoomEntity: request.currentRoomEntity?.trim() || undefined,
       cleanedAreaEntity: request.cleanedAreaEntity?.trim() || undefined,
       vacuumAscendingRoomOrder: request.vacuumAscendingRoomOrder || undefined,
+      vacuumRoomSwitches: request.vacuumRoomSwitches || undefined,
       disableCustomAreaRoomModes:
         request.disableCustomAreaRoomModes || undefined,
+      vacuumDirectModeChange: request.vacuumDirectModeChange || undefined,
       valetudoIdentifier: request.valetudoIdentifier?.trim() || undefined,
       coverSwapOpenClose: request.coverSwapOpenClose || undefined,
+      coverOpenCloseAsPosition: request.coverOpenCloseAsPosition || undefined,
       coverExposeAsDimmableLight:
         request.coverExposeAsDimmableLight || undefined,
       selectExposeAsSwitch: request.selectExposeAsSwitch || undefined,
       selectSwitchOnOption: request.selectSwitchOnOption || undefined,
       selectSwitchOffOption: request.selectSwitchOffOption || undefined,
       coverSliderDebounceMs: sanitizeDebounceMs(request.coverSliderDebounceMs),
+      fanSliderDebounceMs: sanitizeDebounceMs(request.fanSliderDebounceMs),
       updateThrottleMs: sanitizeThrottleMs(request.updateThrottleMs),
       disableClimateOnOff: request.disableClimateOnOff || undefined,
       disableClimateFanControl: request.disableClimateFanControl || undefined,
       climateKeepModeOnIdle: request.climateKeepModeOnIdle || undefined,
+      climateForceTurnOn: request.climateForceTurnOn || undefined,
+      climateBlockOff: request.climateBlockOff || undefined,
       climateExposeFan: request.climateExposeFan || undefined,
       climateAutoMode: request.climateAutoMode || undefined,
       composedEntities:
@@ -238,10 +304,13 @@ export class EntityMappingStorage extends Service {
       !config.temperatureEntity &&
       !config.humidityEntity &&
       !config.batteryEntity &&
+      !config.faultEntity &&
       !config.disableBatteryMapping &&
       !config.chargingStateEntity &&
+      !config.readinessEntity &&
       !config.roomEntities &&
       !config.disableLockPin &&
+      !config.lockWithoutPin &&
       !config.lockUsercodeService &&
       config.lockUsercodeSlot === undefined &&
       config.lockPinMinLength === undefined &&
@@ -269,18 +338,24 @@ export class EntityMappingStorage extends Service {
       !config.currentRoomEntity &&
       !config.cleanedAreaEntity &&
       !config.vacuumAscendingRoomOrder &&
+      !config.vacuumRoomSwitches &&
       !config.disableCustomAreaRoomModes &&
+      !config.vacuumDirectModeChange &&
       !config.valetudoIdentifier &&
       !config.coverSwapOpenClose &&
+      !config.coverOpenCloseAsPosition &&
       !config.coverExposeAsDimmableLight &&
       !config.selectExposeAsSwitch &&
       !config.selectSwitchOnOption &&
       !config.selectSwitchOffOption &&
       !config.coverSliderDebounceMs &&
+      !config.fanSliderDebounceMs &&
       !config.updateThrottleMs &&
       !config.disableClimateOnOff &&
       !config.disableClimateFanControl &&
       !config.climateKeepModeOnIdle &&
+      !config.climateForceTurnOn &&
+      !config.climateBlockOff &&
       !config.climateExposeFan &&
       !config.climateAutoMode &&
       (!config.composedEntities || config.composedEntities.length === 0) &&
@@ -291,7 +366,6 @@ export class EntityMappingStorage extends Service {
       bridgeMap.set(request.entityId, config);
     }
 
-    await this.persist();
     return config;
   }
 
@@ -304,8 +378,9 @@ export class EntityMappingStorage extends Service {
   }
 
   async deleteBridgeMappings(bridgeId: string): Promise<void> {
-    this.mappings.delete(bridgeId);
-    await this.persist();
+    if (this.mappings.delete(bridgeId)) {
+      await this.persist();
+    }
   }
 
   // Stamp the tombstone the first time a mapping's entity is absent from HA.
@@ -400,4 +475,81 @@ function sanitizeThrottleMs(value: unknown): number | undefined {
     return undefined;
   }
   return Math.min(60000, Math.round(n));
+}
+
+// Fan speed modes are already tagged Vacuum, a cleaning type tag would clash.
+const MODE_TAGS: unknown[] = Object.values(RvcCleanMode.ModeTag).filter(
+  (tag) =>
+    tag !== RvcCleanMode.ModeTag.Vacuum &&
+    tag !== RvcCleanMode.ModeTag.Mop &&
+    tag !== RvcCleanMode.ModeTag.VacuumThenMop,
+);
+
+// A tag outside RvcCleanMode.ModeTag fails the vacuum endpoint on mount.
+function sanitizeFanSpeedTags(
+  value: unknown,
+  entityId: string,
+): Record<string, number> | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  if (Array.isArray(value)) {
+    logger.warn(`[${entityId}] Ignoring fan speed tags, not a name to tag map`);
+    return undefined;
+  }
+  const tags: Record<string, number> = {};
+  const dropped: string[] = [];
+  for (const [key, tag] of Object.entries(value)) {
+    if (Number.isInteger(tag) && MODE_TAGS.includes(tag)) {
+      tags[key] = tag as number;
+    } else {
+      dropped.push(key);
+    }
+  }
+  if (dropped.length > 0) {
+    logger.warn(
+      `[${entityId}] Ignoring fan speed tags ${dropped.join(", ")}, no supported speed tag`,
+    );
+  }
+  return Object.keys(tags).length > 0 ? tags : undefined;
+}
+
+function isFilledString(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+function sanitizeServiceAreas(value: unknown): CustomServiceArea[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter(
+    (a) => a && isFilledString(a.name) && isFilledString(a.service),
+  );
+}
+
+function sanitizeWindPresets(value: unknown): FanWindPresets | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { natural, sleep } = value as Record<string, unknown>;
+  const isString = (p: unknown): p is string => typeof p === "string";
+  const presets: FanWindPresets = {
+    ...(Array.isArray(natural) && { natural: natural.filter(isString) }),
+    ...(Array.isArray(sleep) && { sleep: sleep.filter(isString) }),
+  };
+  return presets.natural?.length || presets.sleep?.length ? presets : undefined;
+}
+
+// A hand-edited or file-restored store never passed applyMapping.
+function sanitizeLoaded(config: StoredMapping): StoredMapping {
+  const { customServiceAreas, customFanSpeedTags, fanWindPresets } = config;
+  return {
+    ...config,
+    ...(customServiceAreas !== undefined && {
+      customServiceAreas: sanitizeServiceAreas(customServiceAreas),
+    }),
+    ...(customFanSpeedTags !== undefined && {
+      customFanSpeedTags: sanitizeFanSpeedTags(
+        customFanSpeedTags,
+        config.entityId,
+      ),
+    }),
+    ...(fanWindPresets !== undefined && {
+      fanWindPresets: sanitizeWindPresets(fanWindPresets),
+    }),
+  };
 }

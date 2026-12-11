@@ -22,6 +22,7 @@ import type {
   HomeAssistantStates,
 } from "../../../../services/home-assistant/home-assistant-registry.js";
 import { AggregatorEndpoint } from "../../aggregator-endpoint.js";
+import { updateEntityRegistry } from "../../update-entity-state.js";
 import { createLegacyEndpointType } from "../create-legacy-endpoint-type.js";
 import { LegacyEndpoint } from "../legacy-endpoint.js";
 
@@ -40,6 +41,7 @@ let env: Environment;
 let counter = 0;
 let server: ServerNode | undefined;
 let firedEvents: Array<{ type: string; data?: Record<string, unknown> }>;
+let eventTypes: string[];
 
 function registryEntity(entityId: string): HomeAssistantEntityRegistry {
   return {
@@ -70,7 +72,7 @@ function state(
     state: value,
     attributes: {
       device_class: "doorbell",
-      event_types: ["pressed"],
+      event_types: eventTypes,
       event_type: eventType,
       // biome-ignore lint/suspicious/noExplicitAny: test fixture
     } as any,
@@ -99,9 +101,9 @@ function dataProvider(): BridgeDataProvider {
   } as any);
 }
 
-function registry(): BridgeRegistry {
+function registry(mountedEventType: string | null = null): BridgeRegistry {
   const states: Record<string, HomeAssistantEntityState> = {
-    [ENTITY]: state("2026-01-01T00:00:00", null),
+    [ENTITY]: state("2026-01-01T00:00:00", mountedEventType),
   };
   const haRegistry = {
     areas: new Map(),
@@ -119,6 +121,7 @@ beforeEach(() => {
   env.get(VariableService).set("storage.path", dir);
   env.set(BridgeDataProvider, dataProvider());
   firedEvents = [];
+  eventTypes = ["pressed"];
   env.set(HomeAssistantActions, {
     call(_action: HomeAssistantAction) {},
     fireEvent(type: string, data?: Record<string, unknown>) {
@@ -142,8 +145,15 @@ afterEach(async () => {
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function mount(mapping: EntityMappingConfig) {
-  const endpoint = await LegacyEndpoint.create(registry(), ENTITY, mapping);
+async function mount(
+  mapping: EntityMappingConfig,
+  mountedEventType: string | null = null,
+) {
+  const endpoint = await LegacyEndpoint.create(
+    registry(mountedEventType),
+    ENTITY,
+    mapping,
+  );
   expect(endpoint).toBeDefined();
   server = await ServerNode.create({
     // biome-ignore lint/suspicious/noExplicitAny: env valid at runtime
@@ -208,6 +218,68 @@ describe("doorbell override bring-up (#419)", () => {
     });
   });
 
+  // #467: refreshing the registry snapshot on a live endpoint writes the
+  // behavior state, which fires the same entity change a real press does. A
+  // device renamed in Home Assistant must not reach the controller as a button
+  // press, so the press is keyed on the event itself.
+  it("a registry refresh does not fire a press", async () => {
+    const endpoint = await mount({
+      entityId: ENTITY,
+      matterDeviceType: "doorbell",
+    });
+
+    const presses: number[] = [];
+    // biome-ignore lint/suspicious/noExplicitAny: runtime event access
+    (endpoint.events as any).switch.initialPress.on(
+      (e: { newPosition: number }) => presses.push(e.newPosition),
+    );
+
+    await endpoint.updateStates({
+      [ENTITY]: state("2026-01-01T00:00:01", "pressed"),
+    });
+    await delay(200);
+    expect(presses).toEqual([1]);
+    expect(firedEvents.filter((e) => e.type === "hamh_action")).toHaveLength(1);
+
+    // the device was renamed in HA, nothing about the event changed
+    await updateEntityRegistry(
+      endpoint,
+      { ...registryEntity(ENTITY), name: "Renamed" },
+      { id: DEVICE, name: "Renamed Doorbell" },
+    );
+    await delay(200);
+
+    expect(presses).toEqual([1]);
+    expect(firedEvents.filter((e) => e.type === "hamh_action")).toHaveLength(1);
+  });
+
+  // The endpoint is usually built from an entity that already carries the last
+  // event Home Assistant saw, so the dedup key has to be claimed at mount. This
+  // is the case the press-first test above cannot see.
+  it("a registry refresh does not replay the event the endpoint mounted with", async () => {
+    // mounted from an entity that already carries a past event
+    const endpoint = await mount(
+      { entityId: ENTITY, matterDeviceType: "doorbell" },
+      "pressed",
+    );
+
+    const presses: number[] = [];
+    // biome-ignore lint/suspicious/noExplicitAny: runtime event access
+    (endpoint.events as any).switch.initialPress.on(
+      (e: { newPosition: number }) => presses.push(e.newPosition),
+    );
+
+    await updateEntityRegistry(
+      endpoint,
+      { ...registryEntity(ENTITY), name: "Renamed" },
+      { id: DEVICE, name: "Renamed Doorbell" },
+    );
+    await delay(200);
+
+    expect(presses).toEqual([]);
+    expect(firedEvents.filter((e) => e.type === "hamh_action")).toHaveLength(0);
+  });
+
   it("keeps the generic switch default without an override", async () => {
     const type = createLegacyEndpointType({
       entity_id: ENTITY,
@@ -216,5 +288,147 @@ describe("doorbell override bring-up (#419)", () => {
     });
     expect(type).toBeDefined();
     expect(type!.deviceType).toBe(GENERIC_SWITCH);
+  });
+});
+
+describe("generic switch long press", () => {
+  const SWITCH_EVENTS = [
+    "initialPress",
+    "shortRelease",
+    "longPress",
+    "longRelease",
+    "multiPressComplete",
+  ];
+
+  async function mountRecording(types: string[]) {
+    eventTypes = types;
+    const endpoint = await mount({ entityId: ENTITY });
+    const log: string[] = [];
+    for (const name of SWITCH_EVENTS) {
+      // biome-ignore lint/suspicious/noExplicitAny: runtime event access
+      (endpoint.events as any).switch[name]?.on(() => log.push(name));
+    }
+    let second = 1;
+    const send = async (eventType: string) => {
+      await endpoint.updateStates({
+        [ENTITY]: state(`2026-01-01T00:00:0${second++}`, eventType),
+      });
+      await delay(200);
+    };
+    // biome-ignore lint/suspicious/noExplicitAny: read runtime state
+    const position = () => (endpoint.state as any).switch.currentPosition;
+    return { log, send, position };
+  }
+
+  // HA reports a long press after the fact and often never sends a release.
+  // Leaving the switch held let SwitchServer's position reactor emit a second
+  // InitialPress and LongPress and kept CurrentPosition at 1.
+  it.each([
+    ["simple", ["press", "long_press", "long_release"]],
+    ["multi", ["press", "double_press", "long_press", "long_release"]],
+  ])("long_press ends released (%s)", async (_variant, types) => {
+    const { log, send, position } = await mountRecording(types);
+
+    await send("long_press");
+    expect(log).toEqual(["initialPress", "longPress", "longRelease"]);
+    expect(position()).toBe(0);
+
+    // the release that follows is already covered
+    await send("long_release");
+    expect(log).toEqual(["initialPress", "longPress", "longRelease"]);
+    expect(position()).toBe(0);
+  });
+
+  it("a long_release without its long_press still sends the sequence", async () => {
+    const { log, send, position } = await mountRecording([
+      "press",
+      "long_press",
+      "long_release",
+    ]);
+
+    await send("long_release");
+    expect(log).toEqual(["initialPress", "longPress", "longRelease"]);
+    expect(position()).toBe(0);
+  });
+
+  const HUE = [
+    "initial_press",
+    "repeat",
+    "short_release",
+    "long_press",
+    "long_release",
+  ];
+  const actions = () =>
+    firedEvents
+      .filter((e) => e.type === "hamh_action")
+      .map((e) => e.data?.event_type);
+
+  // Hue reports one tap as initial_press then short_release, and a hold as
+  // initial_press, long_press, repeat... and long_release. Each phase used to
+  // fire its own press, so a toggle on single press toggled twice.
+  it("a Hue tap is one press and a Hue hold one long press", async () => {
+    const { log, send } = await mountRecording(HUE);
+
+    await send("initial_press");
+    await send("short_release");
+    expect(log).toEqual(["initialPress", "shortRelease"]);
+    expect(actions()).toEqual(["short_release"]);
+
+    log.length = 0;
+    await send("initial_press");
+    await send("long_press");
+    await send("repeat");
+    await send("repeat");
+    await send("long_release");
+    expect(log).toEqual(["initialPress", "longPress", "longRelease"]);
+    expect(actions()).toEqual(["short_release", "long_press", "long_release"]);
+  });
+
+  it("the Hue Tap switch, which only sends initial_press, still presses", async () => {
+    const { log, send } = await mountRecording(["initial_press"]);
+
+    await send("initial_press");
+    expect(log).toEqual(["initialPress", "shortRelease"]);
+    expect(actions()).toEqual(["initial_press"]);
+  });
+
+  it("a double press on the multi variant reports its count", async () => {
+    const { log, send } = await mountRecording(["press", "double_press"]);
+
+    await send("double_press");
+    expect(log).toEqual(["initialPress", "shortRelease", "multiPressComplete"]);
+    expect(
+      firedEvents.find((e) => e.type === "hamh_action")?.data,
+    ).toMatchObject({ event_type: "double_press", press_count: 2 });
+  });
+
+  it("numbered multi_press types report their own count", async () => {
+    const { send } = await mountRecording([
+      "multi_press_1",
+      "multi_press_2",
+      "multi_press_3",
+    ]);
+
+    await send("multi_press_1");
+    await send("multi_press_3");
+    expect(
+      firedEvents
+        .filter((e) => e.type === "hamh_action")
+        .map((e) => e.data?.press_count),
+    ).toEqual([1, 3]);
+  });
+});
+
+// Some integrations list null among event_types, the entity was skipped with
+// "Cannot read properties of null (reading 'toLowerCase')".
+describe("event_types with non-string entries", () => {
+  it.each([
+    [[null, "single_press"]],
+    [[null]],
+  ])("mounts the event entity for %j", async (types) => {
+    eventTypes = types as string[];
+    await mount({ entityId: ENTITY });
+    await server?.close();
+    await mount({ entityId: ENTITY, matterDeviceType: "doorbell" });
   });
 });

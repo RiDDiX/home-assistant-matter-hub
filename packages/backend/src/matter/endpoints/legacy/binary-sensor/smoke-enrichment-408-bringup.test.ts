@@ -8,8 +8,8 @@ import {
 } from "@home-assistant-matter-hub/common";
 import { Environment, VariableService } from "@matter/general";
 import { VendorId } from "@matter/main";
-import { SmokeCoAlarm } from "@matter/main/clusters";
-import { ServerNode } from "@matter/main/node";
+import { PowerSource, SmokeCoAlarm } from "@matter/main/clusters";
+import { DeviceTypeConformanceService, ServerNode } from "@matter/main/node";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { BridgeDataProvider } from "../../../../services/bridges/bridge-data-provider.js";
 import { BridgeRegistry } from "../../../../services/bridges/bridge-registry.js";
@@ -102,10 +102,11 @@ function registry(opts: {
   smoke: string;
   battery?: boolean;
   problem?: boolean;
+  deviceClass?: BinarySensorDeviceClass;
 }): BridgeRegistry {
   const states: Record<string, HomeAssistantEntityState> = {
     [SMOKE]: state(SMOKE, opts.smoke, {
-      device_class: BinarySensorDeviceClass.Smoke,
+      device_class: opts.deviceClass ?? BinarySensorDeviceClass.Smoke,
     }),
   };
   if (opts.battery) {
@@ -204,6 +205,9 @@ async function deliver(
   await delay(200);
 }
 
+// Slow CI runners can take longer than the fixed settle delay.
+const settled = <T>(read: () => T) => expect.poll(read, { timeout: 3000 });
+
 function alarm(endpoint: LegacyEndpoint): {
   smokeState: SmokeCoAlarm.AlarmState;
   batteryAlert: SmokeCoAlarm.AlarmState;
@@ -223,11 +227,15 @@ describe("smoke/CO alarm enrichment (#408)", () => {
 
     batteryPercent = 15;
     await deliver(endpoint, { smoke: "off", battery: "15" });
-    expect(alarm(endpoint).batteryAlert).toBe(SmokeCoAlarm.AlarmState.Warning);
+    await settled(() => alarm(endpoint).batteryAlert).toBe(
+      SmokeCoAlarm.AlarmState.Warning,
+    );
 
     batteryPercent = 80;
     await deliver(endpoint, { smoke: "off", battery: "80" });
-    expect(alarm(endpoint).batteryAlert).toBe(SmokeCoAlarm.AlarmState.Normal);
+    await settled(() => alarm(endpoint).batteryAlert).toBe(
+      SmokeCoAlarm.AlarmState.Normal,
+    );
   });
 
   it("reflects a same-device problem sensor in hardwareFaultAlert and expressedState", async () => {
@@ -238,9 +246,10 @@ describe("smoke/CO alarm enrichment (#408)", () => {
 
     faultOn = true;
     await deliver(endpoint, { smoke: "off", fault: "on" });
-    const s = alarm(endpoint);
-    expect(s.hardwareFaultAlert).toBe(true);
-    expect(s.expressedState).toBe(SmokeCoAlarm.ExpressedState.HardwareFault);
+    await settled(() => alarm(endpoint).hardwareFaultAlert).toBe(true);
+    expect(alarm(endpoint).expressedState).toBe(
+      SmokeCoAlarm.ExpressedState.HardwareFault,
+    );
   });
 
   it("prioritizes an active smoke alarm over a battery warning", async () => {
@@ -269,7 +278,7 @@ describe("smoke/CO alarm enrichment (#408)", () => {
     faultOn = true;
     await mount(smoke);
     await deliver(smoke, { smoke: "off", fault: "on" });
-    expect(alarm(smoke).hardwareFaultAlert).toBe(true);
+    await settled(() => alarm(smoke).hardwareFaultAlert).toBe(true);
   });
 
   it("leaves enrichment at defaults with no sibling sensors", async () => {
@@ -280,5 +289,52 @@ describe("smoke/CO alarm enrichment (#408)", () => {
     expect(s.batteryAlert).toBe(SmokeCoAlarm.AlarmState.Normal);
     expect(s.hardwareFaultAlert).toBe(false);
     expect(s.expressedState).toBe(SmokeCoAlarm.ExpressedState.Normal);
+  });
+
+  // SmokeCoAlarm mandates a PowerSource component. Without a battery the alarm
+  // gets the wired one on its own endpoint. CO and gas share CoAlarmType.
+  it.each([
+    BinarySensorDeviceClass.Smoke,
+    BinarySensorDeviceClass.CarbonMonoxide,
+    BinarySensorDeviceClass.Gas,
+  ])("gives a %s alarm without a battery a wired PowerSource", async (deviceClass) => {
+    const endpoint = await create(registry({ smoke: "off", deviceClass }));
+    await mount(endpoint);
+    // biome-ignore lint/suspicious/noExplicitAny: read cluster state off endpoint
+    const state = endpoint.state as any;
+    const deviceTypes = state.descriptor.deviceTypeList.map(
+      (d: { deviceType: number }) => Number(d.deviceType),
+    );
+
+    const verdict = server!.env
+      .get(DeviceTypeConformanceService)
+      .validateNodeScope(server!, { refuse: false });
+    expect(verdict.get(endpoint) ?? []).toEqual([]);
+
+    expect(deviceTypes).toEqual([0x76, 0x11, 0x13]);
+    expect(state.powerSource.featureMap.wired).toBe(true);
+    expect(state.powerSource.featureMap.battery).toBe(false);
+    expect(state.powerSource.status).toBe(PowerSource.PowerSourceStatus.Active);
+    expect(state.powerSource.wiredCurrentType).toBe(
+      PowerSource.WiredCurrentType.Ac,
+    );
+    expect(state.powerSource.endpointList).toEqual([endpoint.number]);
+  });
+
+  // The override path attaches a mapped battery itself. It has to replace the
+  // wired default, else the alarm claims mains and loses its battery level.
+  it("keeps the mapped battery of a smoke_co_alarm override", async () => {
+    batteryPercent = 80;
+    const endpoint = await LegacyEndpoint.create(
+      registry({ smoke: "off", battery: true }),
+      SMOKE,
+      { entityId: SMOKE, matterDeviceType: "smoke_co_alarm" },
+    );
+    await mount(endpoint!);
+    // biome-ignore lint/suspicious/noExplicitAny: read cluster state off endpoint
+    const powerSource = (endpoint!.state as any).powerSource;
+    expect(powerSource.featureMap.battery).toBe(true);
+    expect(powerSource.featureMap.wired).toBe(false);
+    expect(powerSource.batPercentRemaining).toBe(160);
   });
 });

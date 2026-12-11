@@ -4,14 +4,17 @@ export interface RetryOptions {
   maxDelayMs?: number;
   backoffMultiplier?: number;
   onRetry?: (attempt: number, error: unknown, delayMs: number) => void;
+  /** Return false to give up immediately, e.g. for a call that may have landed. */
+  shouldRetry?: (error: unknown) => boolean;
 }
 
-const defaultOptions: Required<Omit<RetryOptions, "onRetry">> = {
-  maxAttempts: 3,
-  baseDelayMs: 100,
-  maxDelayMs: 5000,
-  backoffMultiplier: 2,
-};
+const defaultOptions: Required<Omit<RetryOptions, "onRetry" | "shouldRetry">> =
+  {
+    maxAttempts: 3,
+    baseDelayMs: 100,
+    maxDelayMs: 5000,
+    backoffMultiplier: 2,
+  };
 
 export async function withRetry<T>(
   fn: () => Promise<T>,
@@ -26,7 +29,10 @@ export async function withRetry<T>(
     } catch (error) {
       lastError = error;
 
-      if (attempt === opts.maxAttempts) {
+      if (
+        attempt === opts.maxAttempts ||
+        options.shouldRetry?.(error) === false
+      ) {
         break;
       }
 
@@ -54,7 +60,12 @@ export class CircuitBreaker {
     private readonly resetTimeoutMs: number = 30000,
   ) {}
 
-  async execute<T>(fn: () => Promise<T>): Promise<T> {
+  // isFailure false: the error is an answer, not an outage, so it proves the
+  // link works and never trips the breaker.
+  async execute<T>(
+    fn: () => Promise<T>,
+    isFailure: (error: unknown) => boolean = () => true,
+  ): Promise<T> {
     if (this.state === "open") {
       if (Date.now() - this.lastFailureTime >= this.resetTimeoutMs) {
         this.state = "half-open";
@@ -68,7 +79,8 @@ export class CircuitBreaker {
       this.onSuccess();
       return result;
     } catch (error) {
-      this.onFailure();
+      if (isFailure(error)) this.onFailure();
+      else this.onSuccess();
       throw error;
     }
   }
@@ -89,10 +101,5 @@ export class CircuitBreaker {
 
   get isOpen(): boolean {
     return this.state === "open";
-  }
-
-  reset(): void {
-    this.failures = 0;
-    this.state = "closed";
   }
 }

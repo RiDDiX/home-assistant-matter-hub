@@ -9,6 +9,7 @@ import {
   Invoke,
   type SecureSession,
 } from "@matter/protocol";
+import { errText } from "../../../utils/err-text.js";
 
 // Per Matter 11.6 the camera drives the live-view handshake by invoking commands
 // on the CONTROLLER's WebRtcTransportRequestor cluster. matter.js models the
@@ -25,15 +26,14 @@ export interface RequestorRegistration {
   requestorEndpoint: EndpointNumber;
   /** Node environment, source of the ExchangeManager. */
   env: Environment;
+  /**
+   * Owner token, e.g. the WebRtcBridge behind the session. The registry is
+   * process wide, so a plugin teardown unregisters only its own sessions.
+   */
+  owner?: unknown;
 }
 
-export type RequestorCommand = "answer" | "iceCandidates" | "end";
-
-export interface RequestorIceCandidate {
-  candidate: string;
-  sdpMid: string | null;
-  sdpmLineIndex: number | null;
-}
+export type RequestorCommand = "answer" | "end";
 
 // The command request handed to Invoke({ commands: [...] }); shape mirrors the
 // matter.js client command request (cluster + command + endpoint + fields).
@@ -61,7 +61,7 @@ const pendingDeliveries = new Map<number, ReturnType<typeof setTimeout>>();
 
 let invokeTransport: RequestorInvoke = defaultInvoke;
 
-/** Track a controller session so later answer/ice/end can reach it. */
+/** Track a controller session so a later answer or end can reach it. */
 export function registerRequestor(
   sessionId: number,
   registration: RequestorRegistration,
@@ -80,11 +80,15 @@ export function unregisterRequestor(sessionId: number): void {
   }
 }
 
-/** Drop every registration and pending delivery, for plugin teardown. */
-export function unregisterAllRequestors(): void {
-  for (const id of [...registry.keys()]) unregisterRequestor(id);
-  for (const timer of pendingDeliveries.values()) clearTimeout(timer);
-  pendingDeliveries.clear();
+/**
+ * Drop the registrations and pending deliveries one owner holds. Sessions of
+ * other bridges' cameras stay live (#439 review).
+ */
+export function unregisterRequestorsByOwner(owner: unknown): void {
+  if (owner == null) return;
+  for (const [id, registration] of [...registry]) {
+    if (registration.owner === owner) unregisterRequestor(id);
+  }
 }
 
 /**
@@ -156,17 +160,6 @@ export function sendAnswer(sessionId: number, sdp: string): Promise<boolean> {
   return invokeRequestor(sessionId, "answer", {
     webRtcSessionId: sessionId,
     sdp,
-  });
-}
-
-/** Trickle local ICE candidates to the controller (§ 11.6.5.3). */
-export function sendIceCandidates(
-  sessionId: number,
-  candidates: RequestorIceCandidate[],
-): Promise<boolean> {
-  return invokeRequestor(sessionId, "iceCandidates", {
-    webRtcSessionId: sessionId,
-    iceCandidates: candidates,
   });
 }
 
@@ -260,8 +253,4 @@ async function defaultInvoke({
   } finally {
     await client.close().catch(() => {});
   }
-}
-
-function errText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }

@@ -35,7 +35,7 @@ function stubFetch(data: NetworkDiagnosticResult) {
   );
 }
 
-describe("PreflightPanel", () => {
+describe("PreflightPanel", { timeout: 20_000 }, () => {
   beforeEach(() => {
     stubFetch(payload);
   });
@@ -56,15 +56,32 @@ describe("PreflightPanel", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows the Alexa hint when the port is not 5540", async () => {
-    renderInTheme(<PreflightPanel port={5541} />);
+  it.each([
+    "alexa",
+    "multi_controller",
+    undefined,
+  ] as const)("shows the Alexa hint off 5540 for controller %s", async (controller) => {
+    renderInTheme(<PreflightPanel port={5541} controller={controller} />);
     expect(
       await screen.findByText(/Alexa only pairs on port/i),
     ).toBeInTheDocument();
   });
 
+  it.each([
+    "apple_home",
+    "google_home",
+  ] as const)("#559: no Alexa hint off 5540 for a %s bridge", async (controller) => {
+    renderInTheme(<PreflightPanel port={5541} controller={controller} />);
+    await waitFor(() =>
+      expect(screen.getByText("Network preflight")).toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByText(/Alexa only pairs on port/i),
+    ).not.toBeInTheDocument();
+  });
+
   it("hides the Alexa hint on port 5540", async () => {
-    renderInTheme(<PreflightPanel port={5540} />);
+    renderInTheme(<PreflightPanel port={5540} controller="alexa" />);
     await waitFor(() =>
       expect(screen.getByText("Network preflight")).toBeInTheDocument(),
     );

@@ -1,6 +1,7 @@
 import express from "express";
 import type { HomeAssistantClient } from "../services/home-assistant/home-assistant-client.js";
 import type { HomeAssistantRegistry } from "../services/home-assistant/home-assistant-registry.js";
+import { safeClone } from "../utils/json/endpoint-to-json.js";
 
 export interface HomeAssistantEntityInfo {
   entity_id: string;
@@ -117,7 +118,10 @@ export function homeAssistantApi(
         device_id: entity.device_id,
         device_name: device?.name,
         state: state?.state ?? "unknown",
-        attributes: state?.attributes ?? {},
+        attributes: safeClone(state?.attributes ?? {}) as Record<
+          string,
+          unknown
+        >,
         last_changed: state?.last_changed,
         last_updated: state?.last_updated,
       };
@@ -133,8 +137,13 @@ export function homeAssistantApi(
 
   router.get("/entities/:entityId", (req, res) => {
     const { entityId } = req.params;
-    const entity = haRegistry.entities[entityId];
-    const state = haRegistry.states[entityId];
+    // own keys only, or "constructor" answers with an Object.prototype member
+    const entity = Object.hasOwn(haRegistry.entities, entityId)
+      ? haRegistry.entities[entityId]
+      : undefined;
+    const state = Object.hasOwn(haRegistry.states, entityId)
+      ? haRegistry.states[entityId]
+      : undefined;
 
     if (!entity && !state) {
       res.status(404).json({ error: "Entity not found" });
@@ -152,7 +161,7 @@ export function homeAssistantApi(
       device_id: entity?.device_id,
       device_name: device?.name,
       state: state?.state ?? "unknown",
-      attributes: state?.attributes ?? {},
+      attributes: safeClone(state?.attributes ?? {}) as Record<string, unknown>,
       last_changed: state?.last_changed,
       last_updated: state?.last_updated,
     };
@@ -213,7 +222,9 @@ export function homeAssistantApi(
 
   router.get("/devices/:deviceId", (req, res) => {
     const { deviceId } = req.params;
-    const device = haRegistry.devices[deviceId];
+    const device = Object.hasOwn(haRegistry.devices, deviceId)
+      ? haRegistry.devices[deviceId]
+      : undefined;
 
     if (!device) {
       res.status(404).json({ error: "Device not found" });
@@ -234,7 +245,10 @@ export function homeAssistantApi(
         device_id: entity.device_id,
         device_name: device.name,
         state: state?.state ?? "unknown",
-        attributes: state?.attributes ?? {},
+        attributes: safeClone(state?.attributes ?? {}) as Record<
+          string,
+          unknown
+        >,
         last_changed: state?.last_changed,
         last_updated: state?.last_updated,
       };
@@ -291,7 +305,9 @@ export function homeAssistantApi(
    */
   router.get("/related-buttons/:entityId", (req, res) => {
     const { entityId } = req.params;
-    const entity = haRegistry.entities[entityId];
+    const entity = Object.hasOwn(haRegistry.entities, entityId)
+      ? haRegistry.entities[entityId]
+      : undefined;
 
     if (!entity) {
       res.status(404).json({ error: "Entity not found" });

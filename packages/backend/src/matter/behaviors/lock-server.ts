@@ -1,5 +1,5 @@
 import type { HomeAssistantEntityInformation } from "@home-assistant-matter-hub/common";
-import { Logger } from "@matter/general";
+import { Logger, Seconds, Time, type Timer, Timestamp } from "@matter/general";
 import { DoorLockServer as Base } from "@matter/main/behaviors";
 import { DoorLock } from "@matter/main/clusters";
 import {
@@ -8,7 +8,10 @@ import {
   StatusCode,
   StatusResponseError,
 } from "@matter/main/types";
-import type { HomeAssistantAction } from "../../services/home-assistant/home-assistant-actions.js";
+import {
+  type HomeAssistantAction,
+  HomeAssistantActions,
+} from "../../services/home-assistant/home-assistant-actions.js";
 import { LockCredentialStorage } from "../../services/storage/lock-credential-storage.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
@@ -46,7 +49,12 @@ export function normalizeSupportedIndex(
 export interface UsercodePassthrough {
   service: string;
   slot: number;
-  callAction: (action: HomeAssistantAction) => void;
+  /**
+   * Programs the physical lock and settles with it. The debounced fire and
+   * forget path reported success to the controller while the lock had rejected
+   * the code, which for a clear leaves a working keypad code behind.
+   */
+  program: (action: HomeAssistantAction) => Promise<void>;
 }
 
 // zha names the PIN field user_code, z-wave calls it usercode.
@@ -80,7 +88,15 @@ function usercodePassthroughFrom(
   return {
     service,
     slot: homeAssistant.state.mapping?.lockUsercodeSlot ?? 1,
-    callAction: (action) => homeAssistant.callAction(action),
+    program: async (action) => {
+      homeAssistant.assertAvailable();
+      const [domain, name] = action.action.split(".");
+      await homeAssistant.env
+        .get(HomeAssistantActions)
+        .callAction(domain, name, action.data, {
+          entity_id: homeAssistant.entityId,
+        });
+    },
   };
 }
 
@@ -104,17 +120,17 @@ function clampPinLength(value: number | undefined): number | undefined {
 
 // Per-entity PIN length override (#418). A lock that wants an exact length sets
 // min == max so controllers advertise the right bounds. Falls back to 4/8 when
-// unset or inconsistent (min > max).
-function effectivePinCodeLengths(homeAssistant: HomeAssistantEntityBehavior): {
+// unset or inconsistent (min > max). The web API checks its PINs with it too.
+export function effectivePinCodeLengths(
+  mapping: { lockPinMinLength?: number; lockPinMaxLength?: number } | undefined,
+): {
   min: number;
   max: number;
 } {
   const min =
-    clampPinLength(homeAssistant.state.mapping?.lockPinMinLength) ??
-    DEFAULT_MIN_PIN_LENGTH;
+    clampPinLength(mapping?.lockPinMinLength) ?? DEFAULT_MIN_PIN_LENGTH;
   const max =
-    clampPinLength(homeAssistant.state.mapping?.lockPinMaxLength) ??
-    DEFAULT_MAX_PIN_LENGTH;
+    clampPinLength(mapping?.lockPinMaxLength) ?? DEFAULT_MAX_PIN_LENGTH;
   if (min > max) {
     return { min: DEFAULT_MIN_PIN_LENGTH, max: DEFAULT_MAX_PIN_LENGTH };
   }
@@ -124,6 +140,16 @@ function effectivePinCodeLengths(homeAssistant: HomeAssistantEntityBehavior): {
 type EnvLike = {
   get: (type: typeof LockCredentialStorage) => LockCredentialStorage;
 };
+
+// Test stubs provide a bare storage object, so both the lookup and the signal
+// are optional here.
+function credentialChangesOf(env: EnvLike) {
+  try {
+    return env.get(LockCredentialStorage)?.changed;
+  } catch {
+    return undefined;
+  }
+}
 
 function asFabricIndex(value: number | undefined): FabricIndex | null {
   return value === undefined || value === 0 ? null : FabricIndex(value);
@@ -139,14 +165,31 @@ function hasStoredCredentialHelper(env: EnvLike, entityId: string): boolean {
   }
 }
 
-function verifyStoredPinHelper(
+/**
+ * Whether a remote unlock has to carry a PIN. Read live from storage, not from
+ * requirePinForRemoteOperation: that attribute is written by update(), which
+ * only runs on a Home Assistant state change, so a PIN added or cleared through
+ * a controller or the web API would not have been enforced until the entity
+ * happened to change.
+ */
+function pinIsRequired(
+  env: EnvLike,
+  homeAssistant: HomeAssistantEntityBehavior,
+): boolean {
+  if (homeAssistant.state.mapping?.disableLockPin === true) {
+    return false;
+  }
+  return hasStoredCredentialHelper(env, homeAssistant.entityId);
+}
+
+async function verifyStoredPinHelper(
   env: EnvLike,
   entityId: string,
   pin: string,
-): boolean {
+): Promise<boolean> {
   try {
     const storage = env.get(LockCredentialStorage);
-    return storage.verifyPin(entityId, pin);
+    return await storage.verifyPin(entityId, pin);
   } catch {
     return false;
   }
@@ -255,6 +298,7 @@ export async function applySetCredential(
   entityId: string,
   request: DoorLock.SetCredentialRequest,
   fabricIndex: number | undefined,
+  pinLengths: { min: number; max: number },
   passthrough?: UsercodePassthrough,
 ): Promise<DoorLock.SetCredentialResponse> {
   if (
@@ -275,9 +319,75 @@ export async function applySetCredential(
       nextCredentialIndex: null,
     };
   }
+  // Add and Modify were treated the same, so Add silently overwrote an occupied
+  // slot and any fabric could replace a PIN another fabric had created while
+  // creatorFabricIndex kept naming the original one. Same statuses matter.js
+  // uses in its own DoorLockServer.
+  const storage = env.get(LockCredentialStorage);
+  const existing = storage.getCredential(entityId);
+  const slotTaken = !!existing?.pinCodeHash;
+  if (request.operationType === DoorLock.DataOperationType.Add && slotTaken) {
+    return {
+      status: Status.Failure,
+      userIndex: null,
+      nextCredentialIndex: null,
+    };
+  }
+  if (request.operationType === DoorLock.DataOperationType.Modify) {
+    if (!slotTaken) {
+      return {
+        status: Status.InvalidCommand,
+        userIndex: null,
+        nextCredentialIndex: null,
+      };
+    }
+    if (
+      existing?.creatorFabricIndex !== undefined &&
+      fabricIndex !== existing.creatorFabricIndex
+    ) {
+      return {
+        status: Status.InvalidCommand,
+        userIndex: null,
+        nextCredentialIndex: null,
+      };
+    }
+  }
   if (request.credentialData) {
+    // An empty Uint8Array is truthy, so without this a controller could store a
+    // zero length PIN. That PIN makes hasCredential true, which turns
+    // requirePinForRemoteOperation on, and the empty PIN then satisfies it.
+    // Check the octet count against the lengths this lock advertises.
+    const length = request.credentialData.byteLength;
+    if (length < pinLengths.min || length > pinLengths.max) {
+      return {
+        status: Status.InvalidCommand,
+        userIndex: null,
+        nextCredentialIndex: null,
+      };
+    }
     const pinCode = new TextDecoder().decode(request.credentialData);
-    const storage = env.get(LockCredentialStorage);
+    // Program the physical lock before storing, so a lock that rejects the code
+    // fails the command instead of leaving a PIN the keypad does not know.
+    if (passthrough) {
+      try {
+        await passthrough.program(
+          buildUsercodeSetAction(
+            passthrough.service,
+            passthrough.slot,
+            pinCode,
+          ),
+        );
+      } catch (error) {
+        logger.warn(
+          `Programming the PIN on ${entityId} failed, credential not stored: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return {
+          status: Status.Failure,
+          userIndex: null,
+          nextCredentialIndex: null,
+        };
+      }
+    }
     await storage.setCredential({
       entityId,
       pinCode,
@@ -285,10 +395,6 @@ export async function applySetCredential(
       lastModifiedFabricIndex: fabricIndex,
       creatorFabricIndex: fabricIndex,
     });
-    // Fire and forget: a failed physical program still reports success.
-    passthrough?.callAction(
-      buildUsercodeSetAction(passthrough.service, passthrough.slot, pinCode),
-    );
   }
   return {
     status: Status.Success,
@@ -312,6 +418,33 @@ export async function applySetUser(
     throw new StatusResponseError("Invalid user index", StatusCode.Failure);
   }
   const storage = env.get(LockCredentialStorage);
+  const existing = storage.getCredential(entityId);
+  if (request.operationType === DoorLock.DataOperationType.Add && existing) {
+    throw new StatusResponseError("User slot is occupied", StatusCode.Failure);
+  }
+  if (request.operationType === DoorLock.DataOperationType.Modify) {
+    if (!existing) {
+      throw new StatusResponseError(
+        "User slot is available",
+        StatusCode.InvalidCommand,
+      );
+    }
+    // Only the fabric that created the slot may rename it, the same rule
+    // matter.js applies.
+    const renaming =
+      (request.userName !== null && request.userName !== undefined) ||
+      (request.userUniqueId !== null && request.userUniqueId !== undefined);
+    if (
+      renaming &&
+      existing.creatorFabricIndex !== undefined &&
+      fabricIndex !== existing.creatorFabricIndex
+    ) {
+      throw new StatusResponseError(
+        "Cannot modify a user of a different fabric",
+        StatusCode.InvalidCommand,
+      );
+    }
+  }
   await storage.setUser({
     entityId,
     userName: request.userName ?? undefined,
@@ -327,23 +460,44 @@ export async function applyClearCredential(
   passthrough?: UsercodePassthrough,
 ): Promise<void> {
   if (request.credential === null) {
-    const storage = env.get(LockCredentialStorage);
-    await storage.deleteCredential(entityId);
-    passthrough?.callAction(
-      buildUsercodeClearAction(passthrough.service, passthrough.slot),
-    );
+    await clearStoredAndPhysical(env, entityId, passthrough);
     return;
   }
   if (
     request.credential.credentialType === DoorLock.CredentialType.Pin &&
-    normalizeSupportedIndex(request.credential.credentialIndex) !== null
+    (normalizeSupportedIndex(request.credential.credentialIndex) !== null ||
+      request.credential.credentialIndex === 0xfffe)
   ) {
-    const storage = env.get(LockCredentialStorage);
-    await storage.deleteCredential(entityId);
-    passthrough?.callAction(
-      buildUsercodeClearAction(passthrough.service, passthrough.slot),
-    );
+    await clearStoredAndPhysical(env, entityId, passthrough);
   }
+}
+
+/**
+ * Clear the keypad code first and only forget the stored one once that worked.
+ * Reporting success on a failed clear leaves a code that still opens the door.
+ */
+async function clearStoredAndPhysical(
+  env: EnvLike,
+  entityId: string,
+  passthrough: UsercodePassthrough | undefined,
+): Promise<void> {
+  if (passthrough) {
+    try {
+      await passthrough.program(
+        buildUsercodeClearAction(passthrough.service, passthrough.slot),
+      );
+    } catch (error) {
+      logger.warn(
+        `Clearing the PIN on ${entityId} failed, credential kept: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      throw new StatusResponseError(
+        "Could not clear the PIN on the lock",
+        StatusCode.Failure,
+      );
+    }
+  }
+  const storage = env.get(LockCredentialStorage);
+  await storage.deleteCredential(entityId);
 }
 
 /**
@@ -362,68 +516,175 @@ export async function applyClearUser(
     return;
   }
   const storage = env.get(LockCredentialStorage);
-  const hadCredential = storage.hasCredential(entityId);
-  await storage.deleteCredential(entityId);
-  if (hadCredential) {
-    passthrough?.callAction(
-      buildUsercodeClearAction(passthrough.service, passthrough.slot),
-    );
+  const hadCredential = !!storage.getCredential(entityId)?.pinCodeHash;
+  await clearStoredAndPhysical(
+    env,
+    entityId,
+    hadCredential ? passthrough : undefined,
+  );
+}
+
+// UnlockWithTimeout relocks through HA once the timeout is up. The timer lives
+// in matter.js' autoRelockTimer, which its DoorLockServer stops on close, and
+// every later lock command clears or replaces it.
+function scheduleRelock(
+  server: {
+    readonly internal: { autoRelockTimer?: Timer };
+    readonly env: Base["env"];
+    readonly agent: Base["agent"];
+    readonly state: { config: LockServerConfig };
+  },
+  seconds = 0,
+) {
+  const { internal } = server;
+  internal.autoRelockTimer?.stop();
+  internal.autoRelockTimer = undefined;
+  if (seconds === 0) {
+    return;
   }
+  const actions = server.env.get(HomeAssistantActions);
+  const { entityId } = server.agent.get(HomeAssistantEntityBehavior);
+  const lock = server.state.config.lock(void 0, server.agent);
+  internal.autoRelockTimer = Time.getTimer("relock", Seconds(seconds), () =>
+    actions.call(lock, entityId),
+  ).start();
 }
 
 /**
- * Base DoorLock server, used when no PIN is configured for the entity.
+ * DoorLock server without PIN or User, for lockWithoutPin (#418).
  * Plain lock/unlock, no credential workflow.
  */
+// The bare matter.js DoorLockServer turns every feature on, PIN and User too.
+const PlainBase = Base.with();
+
 // biome-ignore lint/correctness/noUnusedVariables: Biome thinks this is unused, but it's used by the function below
-class LockServerBase extends Base {
+class LockServerBase extends PlainBase {
   declare state: LockServerBase.State;
 
   override async initialize() {
     await super.initialize();
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update);
+    this.reactTo(homeAssistant.onChange, this.update, { lock: true });
   }
 
   private update(entity: HomeAssistantEntityInformation) {
     if (!entity.state || !entity.state.attributes) {
       return;
     }
-    applyPatchState(this.state, {
-      lockState: this.state.config.getLockState(entity.state, this.agent),
-      lockType: DoorLock.LockType.DeadBolt,
-      operatingMode: DoorLock.OperatingMode.Normal,
-      actuatorEnabled: true,
-      // Matter DoorLock bitmap: true = mode NOT supported (inverted semantics)
-      supportedOperatingModes: {
-        noRemoteLockUnlock: true,
-        normal: false,
-        passage: true,
-        privacy: true,
-        vacation: true,
-        // AlwaysSet (bits 5-15) is mandatory per the Matter spec; matter.js
-        // requires supportedOperatingModes.alwaysSet to be 2047.
-        alwaysSet: 2047,
-      },
-    });
+    applyPatchState(
+      this.state,
+      plainLockState(this.state.config, entity, this.agent),
+    );
   }
 
   override lockDoor() {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const action = this.state.config.lock(void 0, this.agent);
     homeAssistant.callAction(action);
+    scheduleRelock(this);
   }
 
   override unlockDoor() {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const action = this.state.config.unlock(void 0, this.agent);
     homeAssistant.callAction(action);
+    scheduleRelock(this);
+  }
+
+  override unlockWithTimeout(request: DoorLock.UnlockWithTimeoutRequest) {
+    this.unlockDoor();
+    scheduleRelock(this, request.timeout);
   }
 }
 
 namespace LockServerBase {
-  export class State extends Base.State {
+  export class State extends PlainBase.State {
+    config!: LockServerConfig;
+  }
+}
+
+function plainLockState(
+  config: LockServerConfig,
+  entity: HomeAssistantEntityInformation,
+  agent: Base["agent"],
+) {
+  return {
+    lockState: config.getLockState(entity.state, agent),
+    lockType: DoorLock.LockType.DeadBolt,
+    operatingMode: DoorLock.OperatingMode.Normal,
+    actuatorEnabled: true,
+    // Matter DoorLock bitmap: true = mode NOT supported (inverted semantics)
+    supportedOperatingModes: {
+      noRemoteLockUnlock: true,
+      normal: false,
+      passage: true,
+      privacy: true,
+      vacation: true,
+      // AlwaysSet (bits 5-15) is mandatory per the Matter spec; matter.js
+      // requires supportedOperatingModes.alwaysSet to be 2047.
+      alwaysSet: 2047,
+    },
+  };
+}
+
+// Unbolting without PIN for locks with HA's OPEN feature and lockWithoutPin
+// set (#418). Unlock opens the latch and unbolt only unlocks, like the PIN
+// variant.
+const UnboltBase = Base.with("Unbolting");
+
+// biome-ignore lint/correctness/noUnusedVariables: used by the factory below
+class LockServerWithUnboltBase extends UnboltBase {
+  declare state: LockServerWithUnboltBase.State;
+
+  override async initialize() {
+    await super.initialize();
+    const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
+    this.update(homeAssistant.entity);
+    this.reactTo(homeAssistant.onChange, this.update, { lock: true });
+  }
+
+  private update(entity: HomeAssistantEntityInformation) {
+    if (!entity.state || !entity.state.attributes) {
+      return;
+    }
+    applyPatchState(
+      this.state,
+      plainLockState(this.state.config, entity, this.agent),
+    );
+  }
+
+  override lockDoor() {
+    const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
+    homeAssistant.callAction(this.state.config.lock(void 0, this.agent));
+    scheduleRelock(this);
+  }
+
+  override unlockDoor() {
+    const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
+    const unlatch = this.state.config.unlatch;
+    homeAssistant.callAction(
+      unlatch
+        ? unlatch(void 0, this.agent)
+        : this.state.config.unlock(void 0, this.agent),
+    );
+    scheduleRelock(this);
+  }
+
+  override unlockWithTimeout(request: DoorLock.UnlockWithTimeoutRequest) {
+    this.unlockDoor();
+    scheduleRelock(this, request.timeout);
+  }
+
+  override unboltDoor() {
+    const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
+    homeAssistant.callAction(this.state.config.unlock(void 0, this.agent));
+    scheduleRelock(this);
+  }
+}
+
+namespace LockServerWithUnboltBase {
+  export class State extends UnboltBase.State {
     config!: LockServerConfig;
   }
 }
@@ -446,6 +707,100 @@ function clearStaleSendPinOverTheAir(state: object) {
   }
 }
 
+type PinLockServer = LockServerWithPinBase | LockServerWithPinAndUnboltBase;
+
+// Required PinCredential defaults have to be in place before super.initialize(),
+// or matter.js fails validation with "Behaviors have errors".
+function applyPinDefaults(state: PinLockServer["state"]) {
+  clearStaleSendPinOverTheAir(state);
+  state.numberOfPinUsersSupported ??= 1;
+  state.maxPinCodeLength ??= DEFAULT_MAX_PIN_LENGTH;
+  state.minPinCodeLength ??= DEFAULT_MIN_PIN_LENGTH;
+  state.requirePinForRemoteOperation ??= false;
+  state.numberOfTotalUsersSupported ??= 1;
+  state.numberOfCredentialsSupportedPerUser ??= 1;
+}
+
+function pinLockState(
+  server: PinLockServer,
+  entity: HomeAssistantEntityInformation,
+) {
+  const homeAssistant = server.agent.get(HomeAssistantEntityBehavior);
+  const pinLengths = effectivePinCodeLengths(homeAssistant.state.mapping);
+  return {
+    ...plainLockState(server.state.config, entity, server.agent),
+    numberOfPinUsersSupported: 1,
+    numberOfTotalUsersSupported: 1,
+    numberOfCredentialsSupportedPerUser: 1,
+    maxPinCodeLength: pinLengths.max,
+    minPinCodeLength: pinLengths.min,
+    requirePinForRemoteOperation: pinIsRequired(server.env, homeAssistant),
+  };
+}
+
+/**
+ * The remote PIN gate of unlock, unlockWithTimeout and unbolt. matter.js counts
+ * wrong codes and locks out in its private #authorize, which these overrides
+ * never reach, so the same internal counter is kept here. Returns the PIN to
+ * pass on to Home Assistant, undefined when the lock needs none.
+ */
+async function assertRemotePin(
+  server: PinLockServer,
+  pinCode: DoorLock.UnlockDoorRequest["pinCode"],
+  operation: string,
+): Promise<string | undefined> {
+  const homeAssistant = server.agent.get(HomeAssistantEntityBehavior);
+  const { entityId } = homeAssistant;
+  if (!pinIsRequired(server.env, homeAssistant)) {
+    return undefined;
+  }
+  const { internal } = server;
+  if (
+    internal.lockoutEndsAt !== undefined &&
+    Time.nowMs < internal.lockoutEndsAt
+  ) {
+    logger.info(`${operation} REJECTED for ${entityId} - wrong code lockout`);
+    throw new StatusResponseError(
+      "Lock operations are ignored during the wrong code lockout",
+      StatusCode.Failure,
+    );
+  }
+  const pin = pinCode ? new TextDecoder().decode(pinCode) : undefined;
+  if (
+    pin !== undefined &&
+    (await verifyStoredPinHelper(server.env, entityId, pin))
+  ) {
+    internal.wrongCodeCount = 0;
+    logger.debug(`${operation} PIN verified for ${entityId}`);
+    return pin;
+  }
+  logger.info(
+    `${operation} REJECTED for ${entityId} - ${pin === undefined ? "no PIN provided" : "invalid PIN"}`,
+  );
+  // A missing PIN counts as a wrong one, as in matter.js.
+  const { wrongCodeEntryLimit, userCodeTemporaryDisableTime } = server.state;
+  if (
+    wrongCodeEntryLimit !== undefined &&
+    userCodeTemporaryDisableTime !== undefined &&
+    ++internal.wrongCodeCount >= wrongCodeEntryLimit
+  ) {
+    internal.wrongCodeCount = 0;
+    internal.lockoutEndsAt = Timestamp(
+      Time.nowMs + Seconds(userCodeTemporaryDisableTime),
+    );
+    server.events.doorLockAlarm.emit(
+      { alarmCode: DoorLock.AlarmCode.WrongCodeEntryLimit },
+      server.context,
+    );
+  }
+  throw new StatusResponseError(
+    pin === undefined
+      ? "PIN code required for remote operation"
+      : "Invalid PIN code",
+    StatusCode.Failure,
+  );
+}
+
 const PinCredentialBase = Base.with(
   "User",
   "PinCredential",
@@ -458,75 +813,43 @@ const PinCredentialBase = Base.with(
   credentialRulesSupport: { single: true, dual: false, tri: false },
 });
 
-// biome-ignore lint/correctness/noUnusedVariables: Biome thinks this is unused, but it's used by the function below
 class LockServerWithPinBase extends PinCredentialBase {
   declare state: LockServerWithPinBase.State;
 
   override async initialize() {
-    clearStaleSendPinOverTheAir(this.state);
-    // Set required PinCredential defaults BEFORE super.initialize() to prevent
-    // "Behaviors have errors" validation failures
-    if (this.state.numberOfPinUsersSupported === undefined) {
-      this.state.numberOfPinUsersSupported = 1;
-    }
-    if (this.state.maxPinCodeLength === undefined) {
-      this.state.maxPinCodeLength = 8;
-    }
-    if (this.state.minPinCodeLength === undefined) {
-      this.state.minPinCodeLength = 4;
-    }
-    if (this.state.requirePinForRemoteOperation === undefined) {
-      this.state.requirePinForRemoteOperation = false;
-    }
-    if (this.state.numberOfTotalUsersSupported === undefined) {
-      this.state.numberOfTotalUsersSupported = 1;
-    }
-    if (this.state.numberOfCredentialsSupportedPerUser === undefined) {
-      this.state.numberOfCredentialsSupportedPerUser = 1;
-    }
-
+    applyPinDefaults(this.state);
     await super.initialize();
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update);
+    this.reactTo(homeAssistant.onChange, this.update, { lock: true });
+    this.reactToCredentialChanges();
+  }
+
+  private reactToCredentialChanges() {
+    const changed = credentialChangesOf(this.env);
+    if (changed) {
+      this.reactTo(changed, this.credentialsChanged, {
+        offline: true,
+        lock: true,
+      });
+    }
+  }
+
+  private credentialsChanged(entityId: string) {
+    const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
+    if (entityId !== homeAssistant.entityId) {
+      return;
+    }
+    applyPatchState(this.state, {
+      requirePinForRemoteOperation: pinIsRequired(this.env, homeAssistant),
+    });
   }
 
   private update(entity: HomeAssistantEntityInformation) {
     if (!entity.state || !entity.state.attributes) {
       return;
     }
-
-    const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
-    const isPinDisabledByMapping =
-      homeAssistant.state.mapping?.disableLockPin === true;
-    const hasPinConfigured =
-      !isPinDisabledByMapping &&
-      hasStoredCredentialHelper(this.env, homeAssistant.entityId);
-    const pinLengths = effectivePinCodeLengths(homeAssistant);
-
-    applyPatchState(this.state, {
-      lockState: this.state.config.getLockState(entity.state, this.agent),
-      lockType: DoorLock.LockType.DeadBolt,
-      operatingMode: DoorLock.OperatingMode.Normal,
-      actuatorEnabled: true,
-      // Matter DoorLock bitmap: true = mode NOT supported (inverted semantics)
-      supportedOperatingModes: {
-        noRemoteLockUnlock: true,
-        normal: false,
-        passage: true,
-        privacy: true,
-        vacation: true,
-        // AlwaysSet (bits 5-15) is mandatory per the Matter spec; matter.js
-        // requires supportedOperatingModes.alwaysSet to be 2047.
-        alwaysSet: 2047,
-      },
-      numberOfPinUsersSupported: 1,
-      numberOfTotalUsersSupported: 1,
-      numberOfCredentialsSupportedPerUser: 1,
-      maxPinCodeLength: pinLengths.max,
-      minPinCodeLength: pinLengths.min,
-      requirePinForRemoteOperation: hasPinConfigured,
-    });
+    applyPatchState(this.state, pinLockState(this, entity));
   }
 
   override lockDoor(request: DoorLock.LockDoorRequest) {
@@ -549,9 +872,10 @@ class LockServerWithPinBase extends PinCredentialBase {
     }
 
     homeAssistant.callAction(action);
+    scheduleRelock(this);
   }
 
-  override unlockDoor(request: DoorLock.UnlockDoorRequest) {
+  override async unlockDoor(request: DoorLock.UnlockDoorRequest) {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const action = this.state.config.unlock(void 0, this.agent);
 
@@ -560,30 +884,18 @@ class LockServerWithPinBase extends PinCredentialBase {
       `unlockDoor called for ${homeAssistant.entityId}, PIN provided: ${hasPinProvided}, requirePin: ${this.state.requirePinForRemoteOperation}`,
     );
 
-    if (this.state.requirePinForRemoteOperation) {
-      if (!request.pinCode) {
-        logger.info(
-          `unlockDoor REJECTED for ${homeAssistant.entityId} - no PIN provided`,
-        );
-        throw new StatusResponseError(
-          "PIN code required for remote unlock",
-          StatusCode.Failure,
-        );
-      }
-      const providedPin = new TextDecoder().decode(request.pinCode);
-      if (
-        !verifyStoredPinHelper(this.env, homeAssistant.entityId, providedPin)
-      ) {
-        logger.info(
-          `unlockDoor REJECTED for ${homeAssistant.entityId} - invalid PIN`,
-        );
-        throw new StatusResponseError("Invalid PIN code", StatusCode.Failure);
-      }
-      logger.debug(`unlockDoor PIN verified for ${homeAssistant.entityId}`);
-      action.data = { ...action.data, code: providedPin };
+    const pin = await assertRemotePin(this, request.pinCode, "unlockDoor");
+    if (pin !== undefined) {
+      action.data = { ...action.data, code: pin };
     }
 
     homeAssistant.callAction(action);
+    scheduleRelock(this);
+  }
+
+  override async unlockWithTimeout(request: DoorLock.UnlockWithTimeoutRequest) {
+    await this.unlockDoor(request);
+    scheduleRelock(this, request.timeout);
   }
 
   override getUser(request: DoorLock.GetUserRequest): DoorLock.GetUserResponse {
@@ -624,6 +936,7 @@ class LockServerWithPinBase extends PinCredentialBase {
       homeAssistant.entityId,
       request,
       this.context.fabric,
+      effectivePinCodeLengths(homeAssistant.state.mapping),
       usercodePassthroughFrom(homeAssistant),
     );
   }
@@ -658,12 +971,14 @@ namespace LockServerWithPinBase {
   }
 }
 
-/**
- * Creates a basic LockServer without PIN credential support.
- * Use this when no PIN is configured for the entity.
- */
+/** Plain lock/unlock without PIN, see LockServerBase. */
 export function LockServer(config: LockServerConfig) {
   return LockServerBase.set({ config });
+}
+
+/** Unbolting without PIN, see LockServerWithUnboltBase. */
+export function LockServerWithUnbolt(config: LockServerConfig) {
+  return LockServerWithUnboltBase.set({ config });
 }
 
 /**
@@ -678,7 +993,7 @@ export function LockServerWithPin(config: LockServerConfig) {
 /**
  * DoorLock server with PIN + Unbolting, for HA locks with the OPEN feature.
  * Unlock pulls the latch (lock.open), unbolt just retracts the bolt
- * (lock.unlock). Apple Home shows an "Unlatch" button when this is present.
+ * (lock.unlock). Apple Home only sends unlock, so it always unlatches (#514).
  */
 const PinCredentialUnboltBase = Base.with(
   "User",
@@ -693,72 +1008,43 @@ const PinCredentialUnboltBase = Base.with(
   credentialRulesSupport: { single: true, dual: false, tri: false },
 });
 
-// biome-ignore lint/correctness/noUnusedVariables: Used by the factory function below
 class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
   declare state: LockServerWithPinAndUnboltBase.State;
 
   override async initialize() {
-    clearStaleSendPinOverTheAir(this.state);
-    if (this.state.numberOfPinUsersSupported === undefined) {
-      this.state.numberOfPinUsersSupported = 1;
-    }
-    if (this.state.maxPinCodeLength === undefined) {
-      this.state.maxPinCodeLength = 8;
-    }
-    if (this.state.minPinCodeLength === undefined) {
-      this.state.minPinCodeLength = 4;
-    }
-    if (this.state.requirePinForRemoteOperation === undefined) {
-      this.state.requirePinForRemoteOperation = false;
-    }
-    if (this.state.numberOfTotalUsersSupported === undefined) {
-      this.state.numberOfTotalUsersSupported = 1;
-    }
-    if (this.state.numberOfCredentialsSupportedPerUser === undefined) {
-      this.state.numberOfCredentialsSupportedPerUser = 1;
-    }
-
+    applyPinDefaults(this.state);
     await super.initialize();
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update);
+    this.reactTo(homeAssistant.onChange, this.update, { lock: true });
+    this.reactToCredentialChanges();
+  }
+
+  private reactToCredentialChanges() {
+    const changed = credentialChangesOf(this.env);
+    if (changed) {
+      this.reactTo(changed, this.credentialsChanged, {
+        offline: true,
+        lock: true,
+      });
+    }
+  }
+
+  private credentialsChanged(entityId: string) {
+    const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
+    if (entityId !== homeAssistant.entityId) {
+      return;
+    }
+    applyPatchState(this.state, {
+      requirePinForRemoteOperation: pinIsRequired(this.env, homeAssistant),
+    });
   }
 
   private update(entity: HomeAssistantEntityInformation) {
     if (!entity.state || !entity.state.attributes) {
       return;
     }
-    const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
-    const isPinDisabledByMapping =
-      homeAssistant.state.mapping?.disableLockPin === true;
-    const hasPinConfigured =
-      !isPinDisabledByMapping &&
-      hasStoredCredentialHelper(this.env, homeAssistant.entityId);
-    const pinLengths = effectivePinCodeLengths(homeAssistant);
-
-    applyPatchState(this.state, {
-      lockState: this.state.config.getLockState(entity.state, this.agent),
-      lockType: DoorLock.LockType.DeadBolt,
-      operatingMode: DoorLock.OperatingMode.Normal,
-      actuatorEnabled: true,
-      // Matter DoorLock bitmap: true = mode NOT supported (inverted semantics)
-      supportedOperatingModes: {
-        noRemoteLockUnlock: true,
-        normal: false,
-        passage: true,
-        privacy: true,
-        vacation: true,
-        // AlwaysSet (bits 5-15) is mandatory per the Matter spec; matter.js
-        // requires supportedOperatingModes.alwaysSet to be 2047.
-        alwaysSet: 2047,
-      },
-      numberOfPinUsersSupported: 1,
-      numberOfTotalUsersSupported: 1,
-      numberOfCredentialsSupportedPerUser: 1,
-      maxPinCodeLength: pinLengths.max,
-      minPinCodeLength: pinLengths.min,
-      requirePinForRemoteOperation: hasPinConfigured,
-    });
+    applyPatchState(this.state, pinLockState(this, entity));
   }
 
   override lockDoor(request: DoorLock.LockDoorRequest) {
@@ -773,9 +1059,10 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       action.data = { ...action.data, code: providedPin };
     }
     homeAssistant.callAction(action);
+    scheduleRelock(this);
   }
 
-  override unlockDoor(request: DoorLock.UnlockDoorRequest) {
+  override async unlockDoor(request: DoorLock.UnlockDoorRequest) {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     // Use unlatch action if available (lock.open = unlock + unlatch on most
     // locks), Apple Home's unlock then also unlatches, matching Google Home.
@@ -787,32 +1074,20 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
     logger.debug(
       `unlockDoor called for ${homeAssistant.entityId}, PIN provided: ${hasPinProvided}, requirePin: ${this.state.requirePinForRemoteOperation}, usingUnlatch: ${!!unlatchConfig}`,
     );
-    if (this.state.requirePinForRemoteOperation) {
-      if (!request.pinCode) {
-        logger.info(
-          `unlockDoor REJECTED for ${homeAssistant.entityId} - no PIN provided`,
-        );
-        throw new StatusResponseError(
-          "PIN code required for remote unlock",
-          StatusCode.Failure,
-        );
-      }
-      const providedPin = new TextDecoder().decode(request.pinCode);
-      if (
-        !verifyStoredPinHelper(this.env, homeAssistant.entityId, providedPin)
-      ) {
-        logger.info(
-          `unlockDoor REJECTED for ${homeAssistant.entityId} - invalid PIN`,
-        );
-        throw new StatusResponseError("Invalid PIN code", StatusCode.Failure);
-      }
-      logger.debug(`unlockDoor PIN verified for ${homeAssistant.entityId}`);
-      action.data = { ...action.data, code: providedPin };
+    const pin = await assertRemotePin(this, request.pinCode, "unlockDoor");
+    if (pin !== undefined) {
+      action.data = { ...action.data, code: pin };
     }
     homeAssistant.callAction(action);
+    scheduleRelock(this);
   }
 
-  override unboltDoor(request: DoorLock.UnboltDoorRequest) {
+  override async unlockWithTimeout(request: DoorLock.UnlockWithTimeoutRequest) {
+    await this.unlockDoor(request);
+    scheduleRelock(this, request.timeout);
+  }
+
+  override async unboltDoor(request: DoorLock.UnboltDoorRequest) {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     // Unbolt pulls the bolt but not the latch, so unlock, not open (#397).
     const action = this.state.config.unlock(void 0, this.agent);
@@ -820,29 +1095,12 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
     logger.debug(
       `unboltDoor called for ${homeAssistant.entityId}, PIN provided: ${hasPinProvided}, requirePin: ${this.state.requirePinForRemoteOperation}`,
     );
-    if (this.state.requirePinForRemoteOperation) {
-      if (!request.pinCode) {
-        logger.info(
-          `unboltDoor REJECTED for ${homeAssistant.entityId} - no PIN provided`,
-        );
-        throw new StatusResponseError(
-          "PIN code required for remote unlatch",
-          StatusCode.Failure,
-        );
-      }
-      const providedPin = new TextDecoder().decode(request.pinCode);
-      if (
-        !verifyStoredPinHelper(this.env, homeAssistant.entityId, providedPin)
-      ) {
-        logger.info(
-          `unboltDoor REJECTED for ${homeAssistant.entityId} - invalid PIN`,
-        );
-        throw new StatusResponseError("Invalid PIN code", StatusCode.Failure);
-      }
-      logger.debug(`unboltDoor PIN verified for ${homeAssistant.entityId}`);
-      action.data = { ...action.data, code: providedPin };
+    const pin = await assertRemotePin(this, request.pinCode, "unboltDoor");
+    if (pin !== undefined) {
+      action.data = { ...action.data, code: pin };
     }
     homeAssistant.callAction(action);
+    scheduleRelock(this);
   }
 
   override getUser(request: DoorLock.GetUserRequest): DoorLock.GetUserResponse {
@@ -883,6 +1141,7 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       homeAssistant.entityId,
       request,
       this.context.fabric,
+      effectivePinCodeLengths(homeAssistant.state.mapping),
       usercodePassthroughFrom(homeAssistant),
     );
   }
@@ -920,7 +1179,6 @@ namespace LockServerWithPinAndUnboltBase {
 /**
  * Creates a LockServer with PIN credential + Unbolting support.
  * Used when the HA lock entity supports the OPEN feature (unlatch).
- * Apple Home shows an "Unlatch" button when this is enabled.
  */
 export function LockServerWithPinAndUnbolt(config: LockServerConfig) {
   return LockServerWithPinAndUnboltBase.set({ config });

@@ -2,7 +2,8 @@ import {
   ColorConverter,
   type HomeAssistantEntityInformation,
 } from "@home-assistant-matter-hub/common";
-import { Logger } from "@matter/general";
+import { type Duration, Logger, Seconds } from "@matter/general";
+import { OnOffServer } from "@matter/main/behaviors";
 import { ColorControlServer as Base } from "@matter/main/behaviors/color-control";
 import { ColorControl } from "@matter/main/clusters";
 import type { ColorInstance } from "color";
@@ -58,7 +59,6 @@ const FeaturedBase = Base.with("ColorTemperature", "HueSaturation", "Xy");
 
 export class ColorControlServerBase extends FeaturedBase {
   declare state: ColorControlServerBase.State;
-  private pendingTransitionTime: number | undefined;
 
   override async [Symbol.asyncDispose]() {
     const entityId = this.agent.get(HomeAssistantEntityBehavior).entityId;
@@ -78,26 +78,36 @@ export class ColorControlServerBase extends FeaturedBase {
       const defaultMaxMireds = 500; // ~2000K
       const defaultMireds = 250; // ~4000K (neutral white)
 
-      if (
-        this.state.colorTempPhysicalMinMireds == null ||
-        this.state.colorTempPhysicalMinMireds === 0
-      ) {
-        this.state.colorTempPhysicalMinMireds = defaultMinMireds;
-      }
-      if (
-        this.state.colorTempPhysicalMaxMireds == null ||
-        this.state.colorTempPhysicalMaxMireds === 0
-      ) {
-        this.state.colorTempPhysicalMaxMireds = defaultMaxMireds;
-      }
+      // The physical range is not persisted, the current and start-up
+      // values are. A light that ran above 6800K (135 mireds, #477) came
+      // back after a restart with a persisted value below the default
+      // minimum, and coupleColorTempToLevelMinMireds must sit between the
+      // minimum and the current value. Widen the range to cover whatever
+      // was persisted, update() narrows it to the HA range right after.
+      const persisted = [
+        this.state.colorTemperatureMireds,
+        this.state.startUpColorTemperatureMireds,
+      ].filter((v): v is number => v != null && v > 0);
+      const minMireds = Math.min(
+        this.state.colorTempPhysicalMinMireds || defaultMinMireds,
+        ...persisted,
+      );
+      const maxMireds = Math.max(
+        this.state.colorTempPhysicalMaxMireds || defaultMaxMireds,
+        ...persisted,
+      );
+      const clampedDefault = Math.max(
+        Math.min(defaultMireds, maxMireds),
+        minMireds,
+      );
+      this.state.colorTempPhysicalMinMireds = minMireds;
+      this.state.colorTempPhysicalMaxMireds = maxMireds;
       if (this.state.colorTemperatureMireds == null) {
-        this.state.colorTemperatureMireds = defaultMireds;
+        this.state.colorTemperatureMireds = clampedDefault;
       }
-      if (this.state.coupleColorTempToLevelMinMireds == null) {
-        this.state.coupleColorTempToLevelMinMireds = defaultMinMireds;
-      }
+      this.state.coupleColorTempToLevelMinMireds = minMireds;
       if (this.state.startUpColorTemperatureMireds == null) {
-        this.state.startUpColorTemperatureMireds = defaultMireds;
+        this.state.startUpColorTemperatureMireds = clampedDefault;
       }
 
       logger.debug(
@@ -133,12 +143,23 @@ export class ColorControlServerBase extends FeaturedBase {
     await super.initialize();
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update);
+    this.reactTo(homeAssistant.onChange, this.update, { lock: true });
+    this.reactTo(homeAssistant.events.actionFailed, this.dropOptimistic);
+  }
+
+  private dropOptimistic() {
+    optimisticColorState.delete(
+      this.agent.get(HomeAssistantEntityBehavior).entityId,
+    );
   }
 
   private update(entity: HomeAssistantEntityInformation) {
     if (!entity.state || !entity.state.attributes) {
       return;
+    }
+    // Switched on outside Matter: a color staged while off is stale now (#510)
+    if (entity.state.state === "on" && !this.isLightOff()) {
+      pendingColorStaging.delete(entity.entity_id);
     }
     const config = this.state.config;
     const currentKelvin = config.getCurrentKelvin(entity.state, this.agent);
@@ -305,16 +326,10 @@ export class ColorControlServerBase extends FeaturedBase {
     });
   }
 
-  override moveToColorTemperature(
-    request: ColorControl.MoveToColorTemperatureRequest,
-  ) {
-    this.pendingTransitionTime = request.transitionTime;
-    return super.moveToColorTemperature(request);
-  }
-
   override stepColorTemperatureLogic(
     stepMode: ColorControl.StepMode,
     stepSize: number,
+    transitionTime: Duration,
   ) {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const current = homeAssistant.entity.state;
@@ -385,7 +400,7 @@ export class ColorControlServerBase extends FeaturedBase {
 
     const targetMireds = ColorConverter.temperatureKelvinToMireds(targetKelvin);
     const action = this.state.config.setTemperature(targetKelvin, this.agent);
-    this.applyTransition(action);
+    this.applyTransition(action, transitionTime);
     applyPatchState(this.state, {
       colorTemperatureMireds: targetMireds,
       colorMode: ColorControl.ColorMode.ColorTemperatureMireds,
@@ -403,7 +418,10 @@ export class ColorControlServerBase extends FeaturedBase {
     homeAssistant.callAction(action);
   }
 
-  override moveToColorTemperatureLogic(targetMireds: number) {
+  override moveToColorTemperatureLogic(
+    targetMireds: number,
+    transitionTime: Duration,
+  ) {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const current = homeAssistant.entity.state;
     const currentKelvin = this.state.config.getCurrentKelvin(
@@ -423,7 +441,7 @@ export class ColorControlServerBase extends FeaturedBase {
     }
 
     const action = this.state.config.setTemperature(targetKelvin, this.agent);
-    this.applyTransition(action);
+    this.applyTransition(action, transitionTime);
     applyPatchState(this.state, {
       colorTemperatureMireds: targetMireds,
       colorMode: ColorControl.ColorMode.ColorTemperatureMireds,
@@ -441,24 +459,33 @@ export class ColorControlServerBase extends FeaturedBase {
     homeAssistant.callAction(action);
   }
 
-  override moveToHueLogic(targetHue: number) {
-    this.moveToHueAndSaturationLogic(targetHue, this.state.currentSaturation);
-  }
-
-  override moveToSaturationLogic(targetSaturation: number) {
-    this.moveToHueAndSaturationLogic(this.state.currentHue, targetSaturation);
-  }
-
-  override moveToHueAndSaturation(
-    request: ColorControl.MoveToHueAndSaturationRequest,
+  override moveToHueLogic(
+    targetHue: number,
+    _direction: ColorControl.Direction,
+    transitionTime: Duration,
   ) {
-    this.pendingTransitionTime = request.transitionTime;
-    return super.moveToHueAndSaturation(request);
+    this.moveToHueAndSaturationLogic(
+      targetHue,
+      this.state.currentSaturation,
+      transitionTime,
+    );
+  }
+
+  override moveToSaturationLogic(
+    targetSaturation: number,
+    transitionTime: Duration,
+  ) {
+    this.moveToHueAndSaturationLogic(
+      this.state.currentHue,
+      targetSaturation,
+      transitionTime,
+    );
   }
 
   override moveToHueAndSaturationLogic(
     targetHue: number,
     targetSaturation: number,
+    transitionTime: Duration,
   ) {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const haColor = this.state.config.getColor(
@@ -473,7 +500,7 @@ export class ColorControlServerBase extends FeaturedBase {
     }
     const color = ColorConverter.fromMatterHS(targetHue, targetSaturation);
     const action = this.state.config.setColor(color, this.agent);
-    this.applyTransition(action);
+    this.applyTransition(action, transitionTime);
     applyPatchState(this.state, {
       currentHue: targetHue,
       currentSaturation: targetSaturation,
@@ -494,24 +521,31 @@ export class ColorControlServerBase extends FeaturedBase {
     homeAssistant.callAction(action);
   }
 
-  override moveToColor(request: ColorControl.MoveToColorRequest) {
-    this.pendingTransitionTime = request.transitionTime;
-    return super.moveToColor(request);
-  }
-
-  override moveToColorLogic(targetX: number, targetY: number) {
+  override moveToColorLogic(
+    targetX: number,
+    targetY: number,
+    transitionTime: Duration,
+  ) {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     if (targetX === this.state.currentX && targetY === this.state.currentY) {
       return;
     }
     const color = ColorConverter.fromXY(targetX / 65536, targetY / 65536);
     const action = this.state.config.setColor(color, this.agent);
-    this.applyTransition(action);
+    this.applyTransition(action, transitionTime);
     applyPatchState(this.state, {
       currentX: targetX,
       currentY: targetY,
       colorMode: ColorControl.ColorMode.CurrentXAndCurrentY,
       enhancedColorMode: ColorControl.EnhancedColorMode.CurrentXAndCurrentY,
+    });
+    // HA gets hs_color and update() skips xy together with hue/sat, so the
+    // hue/sat guard keeps a stale HA state from reverting currentX/Y
+    const [currentHue, currentSaturation] = ColorConverter.toMatterHS(color);
+    optimisticColorState.set(homeAssistant.entityId, {
+      currentHue,
+      currentSaturation,
+      timestamp: Date.now(),
     });
 
     if (this.isLightOff()) {
@@ -521,16 +555,22 @@ export class ColorControlServerBase extends FeaturedBase {
     homeAssistant.callAction(action);
   }
 
+  // Matter's OnOff, not HA's state: it flips with the On or Off command while
+  // HA lags a few hundred ms. Alexa sends the color right after On (#510).
   private isLightOff(): boolean {
+    if (this.agent.has(OnOffServer)) {
+      return !this.agent.get(OnOffServer).state.onOff;
+    }
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     return homeAssistant.entity.state.state === "off";
   }
 
-  private applyTransition(action: { data?: object }) {
-    const tenths = this.pendingTransitionTime;
-    this.pendingTransitionTime = undefined;
-    if (tenths && tenths > 0) {
-      action.data = { ...action.data, transition: tenths / 10 };
+  private applyTransition(action: { data?: object }, transitionTime: Duration) {
+    if (transitionTime > 0) {
+      action.data = {
+        ...action.data,
+        transition: Seconds.fractionalOf(transitionTime),
+      };
     }
   }
 
@@ -561,6 +601,8 @@ export namespace ColorControlServerBase {
 export function ColorControlServer(config: ColorControlConfig) {
   return ColorControlServerBase.set({
     options: { executeIfOff: true },
+    // Mandatory for color lights. matter.js only serves it when a default is set.
+    remainingTime: 0,
     config,
   });
 }

@@ -3,19 +3,23 @@ import type {
   HomeAssistantEntityState,
   VacuumDeviceAttributes,
 } from "@home-assistant-matter-hub/common";
-import {
-  DestroyedDependencyError,
-  Logger,
-  TransactionDestroyedError,
-} from "@matter/general";
+import { Logger } from "@matter/general";
 import type { EndpointType } from "@matter/main";
 import debounce from "debounce";
+import { isEqual } from "lodash-es";
 import type { BridgeRegistry } from "../../services/bridges/bridge-registry.js";
 import type { HomeAssistantStates } from "../../services/home-assistant/home-assistant-registry.js";
-import { HomeAssistantEntityBehavior } from "../behaviors/home-assistant-entity-behavior.js";
 import { EntityEndpoint, getMappedEntityIds } from "./entity-endpoint.js";
-import { supportsCleaningModes } from "./legacy/vacuum/behaviors/vacuum-rvc-clean-mode-server.js";
+import { resolveCleaningModeOptions } from "./legacy/create-legacy-endpoint-type.js";
+import {
+  type VacuumEffectiveConfig,
+  withResolvedRooms,
+} from "./legacy/vacuum/behaviors/vacuum-service-area-server.js";
 import { ServerModeVacuumDevice } from "./legacy/vacuum/server-mode-vacuum-device.js";
+import { resolveVacuumCompanionMapping } from "./legacy/vacuum/utils/resolve-vacuum-companion-mapping.js";
+import { resolveVacuumFaultMapping } from "./legacy/vacuum/utils/resolve-vacuum-fault-mapping.js";
+import { resolveVacuumJobMapping } from "./legacy/vacuum/utils/resolve-vacuum-job-mapping.js";
+import { updateEntityState } from "./update-entity-state.js";
 
 const logger = Logger.get("ServerModeVacuumEndpoint");
 
@@ -78,133 +82,50 @@ export class ServerModeVacuumEndpoint extends EntityEndpoint {
         }
       }
 
-      // Auto-detect vacuum select entities (cleaning mode, suction, mop intensity)
-      const vacuumEntities = registry.findVacuumSelectEntities(
-        entity.device_id,
-      );
-      if (
-        !effectiveMapping?.cleaningModeEntity &&
-        vacuumEntities.cleaningModeEntity
-      ) {
-        effectiveMapping = {
-          ...effectiveMapping,
-          entityId: effectiveMapping?.entityId ?? entityId,
-          cleaningModeEntity: vacuumEntities.cleaningModeEntity,
-        };
-        logger.info(
-          `${entityId}: Auto-assigned cleaningMode ${vacuumEntities.cleaningModeEntity}`,
-        );
-      }
-      if (
-        !effectiveMapping?.suctionLevelEntity &&
-        vacuumEntities.suctionLevelEntity
-      ) {
-        effectiveMapping = {
-          ...effectiveMapping,
-          entityId: effectiveMapping?.entityId ?? entityId,
-          suctionLevelEntity: vacuumEntities.suctionLevelEntity,
-        };
-        logger.info(
-          `${entityId}: Auto-assigned suctionLevel ${vacuumEntities.suctionLevelEntity}`,
-        );
-      }
-      if (
-        !effectiveMapping?.mopIntensityEntity &&
-        vacuumEntities.mopIntensityEntity
-      ) {
-        effectiveMapping = {
-          ...effectiveMapping,
-          entityId: effectiveMapping?.entityId ?? entityId,
-          mopIntensityEntity: vacuumEntities.mopIntensityEntity,
-        };
-        logger.info(
-          `${entityId}: Auto-assigned mopIntensity ${vacuumEntities.mopIntensityEntity}`,
-        );
-      }
-      if (
-        !effectiveMapping?.currentRoomEntity &&
-        vacuumEntities.currentRoomEntity
-      ) {
-        effectiveMapping = {
-          ...effectiveMapping,
-          entityId: effectiveMapping?.entityId ?? entityId,
-          currentRoomEntity: vacuumEntities.currentRoomEntity,
-        };
-        logger.info(
-          `${entityId}: Auto-assigned currentRoom ${vacuumEntities.currentRoomEntity}`,
-        );
-      }
-
-      // HA 2026.3 CLEAN_AREA: resolve HA area mapping before vendor-specific room detection.
-      // When CLEAN_AREA is supported and area_mapping is configured, this takes priority
-      // over all vendor-specific room detection methods.
-      const supportedFeatures =
-        (state.attributes as VacuumDeviceAttributes).supported_features ?? 0;
-      const cleanAreaRooms = await registry.resolveCleanAreaRooms(
-        entityId,
-        supportedFeatures,
-      );
-      if (cleanAreaRooms.length > 0) {
-        effectiveMapping = {
-          ...effectiveMapping,
-          entityId: effectiveMapping?.entityId ?? entityId,
-          cleanAreaRooms,
-        };
-        logger.info(
-          `${entityId}: Using ${cleanAreaRooms.length} HA areas via CLEAN_AREA`,
-        );
-      }
-
-      // Auto-detect rooms when no rooms in attributes and no CLEAN_AREA mapping
-      const vacAttrs = state.attributes as VacuumDeviceAttributes;
-      if (
-        cleanAreaRooms.length === 0 &&
-        !vacAttrs.rooms &&
-        !vacAttrs.segments &&
-        !vacAttrs.room_mapping
-      ) {
-        // Try Valetudo map segments sensor (sensor.*_map_segments on same device)
-        const valetudoRooms = registry.findValetudoMapSegments(
+      // A docked vacuum otherwise reports charging whenever it is below full,
+      // so take the device's own charging signal when it has one (#450).
+      if (!effectiveMapping?.chargingStateEntity) {
+        const chargingEntityId = registry.findChargingEntityForDevice(
           entity.device_id,
         );
-        if (valetudoRooms.length > 0) {
-          const roomsObj: Record<string, string> = {};
-          for (const r of valetudoRooms) {
-            roomsObj[String(r.id)] = r.name;
-          }
-          state = {
-            ...state,
-            attributes: {
-              ...state.attributes,
-              rooms: roomsObj,
-            } as typeof state.attributes,
+        // mappedEntityIds is a claim on this node, so only take a charging
+        // sensor the node does not expose in its own right.
+        if (
+          chargingEntityId &&
+          chargingEntityId !== entityId &&
+          !registry.entityIds.includes(chargingEntityId)
+        ) {
+          effectiveMapping = {
+            ...effectiveMapping,
+            entityId: effectiveMapping?.entityId ?? entityId,
+            chargingStateEntity: chargingEntityId,
           };
           logger.info(
-            `${entityId}: Auto-detected ${valetudoRooms.length} Valetudo segments`,
+            `${entityId}: Auto-assigned charging state ${chargingEntityId}`,
           );
-        } else {
-          // Try Roborock integration service call
-          const roborockRooms = await registry.resolveRoborockRooms(entityId);
-          if (roborockRooms.length > 0) {
-            const roomsObj: Record<string, string> = {};
-            for (const r of roborockRooms) {
-              roomsObj[String(r.id)] = r.name;
-            }
-            state = {
-              ...state,
-              attributes: {
-                ...state.attributes,
-                rooms: roomsObj,
-              } as typeof state.attributes,
-            };
-            logger.info(
-              `${entityId}: Auto-detected ${roborockRooms.length} Roborock rooms`,
-            );
-          }
         }
       }
+
+      ({ mapping: effectiveMapping, state } =
+        await resolveVacuumCompanionMapping(
+          registry,
+          entityId,
+          entity.device_id,
+          state,
+          effectiveMapping,
+          logger,
+          (message) => logger.info(message),
+        ));
     } else {
       logger.warn(`${entityId}: No device_id, cannot auto-assign battery`);
+    }
+
+    if (entityId.startsWith("vacuum.")) {
+      effectiveMapping = resolveVacuumFaultMapping(
+        registry,
+        entityId,
+        effectiveMapping,
+      );
     }
 
     const payload = {
@@ -214,33 +135,17 @@ export class ServerModeVacuumEndpoint extends EntityEndpoint {
       deviceRegistry,
     };
 
-    // Resolve cleaning mode options for accurate RvcCleanMode generation.
-    // Reads actual entity options so only supported types get modes.
-    const vacAttrsForClean = state.attributes as VacuumDeviceAttributes;
-    let cleaningModeOptions: string[] | undefined;
-    if (effectiveMapping?.cleaningModeEntity) {
-      const cmState = registry.initialState(
-        effectiveMapping.cleaningModeEntity,
-      );
-      cleaningModeOptions = (
-        cmState?.attributes as { options?: string[] } | undefined
-      )?.options;
-    }
-    // Fallback: if no options from entity (unavailable / not loaded),
-    // use hardcoded defaults so mop modes are still generated.
-    // The runtime getCurrentMode/setCleanMode reads the entity live.
-    if (
-      !cleaningModeOptions &&
-      (effectiveMapping?.cleaningModeEntity ||
-        supportsCleaningModes(vacAttrsForClean))
-    ) {
-      cleaningModeOptions = [
-        "vacuum",
-        "mop",
-        "vacuum_and_mop",
-        "vacuum_then_mop",
-      ];
-    }
+    effectiveMapping = resolveVacuumJobMapping(
+      registry,
+      entityId,
+      effectiveMapping,
+    );
+
+    const cleaningModeOptions = resolveCleaningModeOptions(
+      registry,
+      payload,
+      effectiveMapping,
+    );
 
     const customName = effectiveMapping?.customName;
     const endpointType = ServerModeVacuumDevice(
@@ -249,7 +154,7 @@ export class ServerModeVacuumEndpoint extends EntityEndpoint {
         customName,
         mapping: effectiveMapping,
       },
-      registry.isServerModeVacuumOnOffEnabled(),
+      registry.isVacuumOnOffEnabled(),
       cleaningModeOptions,
     );
 
@@ -264,6 +169,7 @@ export class ServerModeVacuumEndpoint extends EntityEndpoint {
       customName,
       mappedIds,
       endpointId,
+      { mapping: effectiveMapping, state },
     );
   }
 
@@ -277,6 +183,7 @@ export class ServerModeVacuumEndpoint extends EntityEndpoint {
     customName?: string,
     mappedEntityIds?: string[],
     endpointId?: string,
+    readonly vacuumEffective?: VacuumEffectiveConfig,
   ) {
     super(type, entityId, customName, mappedEntityIds, endpointId);
     // Debounce state updates to batch rapid changes into a single transaction.
@@ -308,19 +215,23 @@ export class ServerModeVacuumEndpoint extends EntityEndpoint {
     // even when the actual device state/attributes are identical.
     // Skipping these prevents unnecessary Matter subscription reports
     // and reduces MRP traffic that can cause session loss.
-    if (
-      !mappedChanged &&
-      state.state === this.lastState?.state &&
-      JSON.stringify(state.attributes) ===
-        JSON.stringify(this.lastState?.attributes)
-    ) {
-      return;
+    if (!mappedChanged) {
+      // Same state object ref: the HA diff never touched this entity.
+      if (state === this.lastState) return;
+      // Reused attributes ref skips the deep compare on the hot path.
+      if (
+        state.state === this.lastState?.state &&
+        (state.attributes === this.lastState?.attributes ||
+          isEqual(state.attributes, this.lastState?.attributes))
+      ) {
+        return;
+      }
     }
 
     if (mappedChanged) {
       this.pendingMappedChange = true;
       logger.debug(
-        `Mapped entity change detected for ${this.entityId}, forcing update`,
+        `Mapped entity change detected for ${this.entityId} (${this.changedMappedIds.join(", ")}), forcing update`,
       );
     }
     logger.debug(
@@ -331,43 +242,24 @@ export class ServerModeVacuumEndpoint extends EntityEndpoint {
   }
 
   private async flushPendingUpdate(state: HomeAssistantEntityState) {
-    try {
-      await this.construction.ready;
-    } catch {
-      return;
+    // When only a mapped entity changed (e.g. battery sensor), the primary
+    // entity state is structurally identical. matter.js uses isDeepEqual on
+    // setStateOf, so the entity$Changed event would never fire. Bump
+    // last_updated to force a structural difference.
+    let effectiveState = withResolvedRooms(state, this.vacuumEffective);
+    if (this.pendingMappedChange) {
+      this.pendingMappedChange = false;
+      effectiveState = {
+        ...effectiveState,
+        last_updated: new Date().toISOString(),
+      };
     }
-
+    // debounce drops this promise, a rejection would otherwise surface as an
+    // unhandled rejection without the entity id
     try {
-      const current = this.stateOf(HomeAssistantEntityBehavior).entity;
-      // When only a mapped entity changed (e.g. battery sensor), the primary
-      // entity state is structurally identical. matter.js uses isDeepEqual on
-      // setStateOf, so the entity$Changed event would never fire. Bump
-      // last_updated to force a structural difference.
-      let effectiveState = state;
-      if (this.pendingMappedChange) {
-        this.pendingMappedChange = false;
-        effectiveState = { ...state, last_updated: new Date().toISOString() };
-      }
-      await this.setStateOf(HomeAssistantEntityBehavior, {
-        entity: { ...current, state: effectiveState },
-      });
-    } catch (error) {
-      if (
-        error instanceof TransactionDestroyedError ||
-        error instanceof DestroyedDependencyError
-      ) {
-        return;
-      }
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      if (
-        errorMessage.includes(
-          "Endpoint storage inaccessible because endpoint is not a node and is not owned by another endpoint",
-        )
-      ) {
-        return;
-      }
-      throw error;
+      await updateEntityState(this, effectiveState);
+    } catch (e) {
+      logger.warn(`State update failed for ${this.entityId}:`, e);
     }
   }
 }

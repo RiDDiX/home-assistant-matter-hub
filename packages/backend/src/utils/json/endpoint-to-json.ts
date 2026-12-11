@@ -1,10 +1,16 @@
 import type { EndpointData } from "@home-assistant-matter-hub/common";
 import type { Endpoint } from "@matter/main";
 
-function safeClone(value: unknown, depth = 0): unknown {
-  if (depth > 20 || value === null || value === undefined) return value;
+// plugin objects land in behavior state, never echo their credentials
+// entity_picture is a proxy URL with the access token in its query
+const SECRET_KEY = /token|secret|password|entity_picture/i;
+
+export function safeClone(value: unknown, depth = 0): unknown {
+  if (value === null || value === undefined) return value;
   if (typeof value === "bigint") return Number(value);
   if (typeof value !== "object") return value;
+  // past the limit a raw object would go out unredacted
+  if (depth > 20) return "[truncated]";
   if (Array.isArray(value)) {
     return value.map((item) => {
       try {
@@ -16,6 +22,10 @@ function safeClone(value: unknown, depth = 0): unknown {
   }
   const result: Record<string, unknown> = {};
   for (const key of Object.keys(value as Record<string, unknown>)) {
+    if (SECRET_KEY.test(key)) {
+      result[key] = "[redacted]";
+      continue;
+    }
     try {
       result[key] = safeClone(
         (value as Record<string, unknown>)[key],

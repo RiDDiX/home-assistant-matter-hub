@@ -119,7 +119,6 @@
     "enterNewPassword": "Adja meg az új jelszót",
     "enableAuth": "Hitelesítés engedélyezése",
     "disableAuth": "Hitelesítés letiltása",
-    "disableAuthMessage": "Ez eltávolítja a jelszavas védelmet a webes felületről. A hálózaton bárki hozzáférhet a bridge konfigurációjához és módosíthatja azt.",
     "disableAuthConfirm": "Hitelesítés letiltása",
     "usernamePasswordRequired": "A felhasználónév és a jelszó megadása kötelező",
     "authSaveFailed": "A hitelesítési beállítások mentése nem sikerült",
@@ -158,7 +157,9 @@
     "bridgeStatusRunning": "{{running}} fut",
     "bridgeStatusFailed": "{{failed}} sikertelen",
     "devicesFailed": "{{count}} sikertelen",
-    "uptimeFormat": "{{time}}"
+    "uptimeFormat": "{{time}}",
+    "deviceCount": "{{count}} Eszközök",
+    "fabricCount": "{{count}} Fabricok"
   },
   "bridge": {
     "name": "Bridge neve",
@@ -371,7 +372,8 @@
     "sortType": "Eszköztípus",
     "sortName": "Név",
     "deviceCount": "{{count}} eszköz",
-    "filteredCount": "{{total}} eszközből {{filtered}}"
+    "filteredCount": "{{total}} eszközből {{filtered}}",
+    "fabricCount": "{{count}} Fabricok"
   },
   "diagnostics": {
     "title": "Élő diagnosztika",
@@ -427,7 +429,6 @@
     "namePlaceholder": "Bejárati ajtó",
     "nameHelperText": "Barátságos név ehhez a hitelesítő adathoz",
     "entityRequired": "Az entitás azonosító kötelező",
-    "pinLength": "A PIN-kódnak 4-8 számjegyűnek kell lennie",
     "pinDigitsOnly": "A PIN-kód csak számjegyeket tartalmazhat",
     "saveFailed": "A mentés sikertelen",
     "loadFailed": "A hitelesítő adatok betöltése sikertelen",
@@ -485,7 +486,6 @@
     "configBackupNote": "A Bridge-eket a visszaállítás után újra párosítani kell.",
     "fullBackup": "Teljes biztonsági mentés (identitással)",
     "fullBackupDesc": "Tartalmazza a Matter identitásfájlokat (kulcspárok, fabric hitelesítő adatok).",
-    "fullBackupWarning": "Megőrzi a párosítási állapotot a visszaállítások során. NE OSZD MEG!",
     "restoreFromBackup": "Visszaállítás biztonsági mentésből",
     "restoreDesc": "Tölts fel egy korábban létrehozott mentésfájlt a Bridge-ek és konfigurációk visszaállításához.",
     "restoreTitle": "Mentés visszaállítása",
@@ -516,8 +516,7 @@
     "settings": "Biztonsági mentés beállításai",
     "autoBackupLabel": "Automatikus biztonsági mentés",
     "autoBackupDesc": "Automatikusan teljes biztonsági mentés készítése az alkalmazás leállásakor vagy újraindításakor.",
-    "retentionCount": "Mentések megtartása",
-    "retentionCountDesc": "A megtartandó mentések száma (a legrégebbiek automatikusan törlődnek)"
+    "retentionCount": "Mentések megtartása"
   },
   "networkMap": {
     "title": "Hálózati térkép",
@@ -559,13 +558,14 @@
     "stepReview": "Áttekintés és létrehozás",
     "autoCompose": "Eszközök automatikus összeállítása",
     "autoForceSyncFlag": "Automatikus kényszerített szinkronizálás",
-    "invertCover": "Árnyékoló irányának megfordítása",
-    "invertCoverDescription": "Felcseréli a nyitás/zárás irányt az árnyékolóknál. Használd ezt, ha az árnyékolóid rossz pozíciót mutatnak a Matter vezérlőkben.",
+    "invertCover": "Árnyékoló nyitás/zárás felcserélése",
+    "invertCoverDescription": "Felcseréli a nyitás és zárás parancsokat a bridge összes árnyékolójánál, és a Home Assistant százalékértékeit jelenti. Ha csak a százalék fordított, használd helyette a bridge funkciójelzői között a \"Use Home Assistant Percentage for Covers\" opciót.",
     "includeHidden": "Rejtett entitások belefoglalása",
     "includeHiddenDescription": "A Home Assistantban rejtettként megjelölt entitások is megjelenjenek.",
     "bridgeName": "Bridge neve",
     "portLabel": "Port",
     "portAutoAssign": "Automatikusan a következő szabad portra rendelve",
+    "portInvalid": "Adjon meg egy portot 1 és 65535 között.",
     "nameRequired": "Adjon meg egy Bridge nevet",
     "createFailed": "Nem sikerült létrehozni a Bridge-et",
     "bridgeInfoDescription": "Adjon nevet és portot a Bridge-nek.",

@@ -6,7 +6,6 @@ interface AllBridgeFeatureFlags {
   readonly coverUseHomeAssistantPercentage: boolean;
   readonly coverSwapOpenClose: boolean;
   readonly includeHiddenEntities: boolean;
-  readonly vacuumIncludeUnnamedRooms: boolean;
   /**
    * Server Mode: Expose devices directly as standalone Matter devices instead of bridged devices.
    * This is required for Apple Home to properly support Siri voice commands for Robot Vacuums (RVC).
@@ -15,6 +14,15 @@ interface AllBridgeFeatureFlags {
    */
   readonly serverMode: boolean;
   /**
+   * Apple Adaptive Temperature: Enable Apple Home Adaptive Temperature (iOS 26+)
+   * for climate entities on this bridge. Implies Server Mode, plain Thermostat
+   * device type (disables FanControl and OnOff), Apple 0x1349 MEI preset
+   * extensions, and allowlisted thermostat Vendor/Product IDs (0x115F / 0x4801).
+   * Best with one thermostat per bridge for independent room assignment.
+   * Default: false (disabled)
+   */
+  readonly appleAdaptiveTemperature: boolean;
+  /**
    * Auto Battery Mapping: Automatically assign battery sensors from the same Home Assistant device
    * to the main entity. When enabled, battery sensors will be merged into their parent devices
    * instead of appearing as separate devices in Matter controllers.
@@ -22,25 +30,23 @@ interface AllBridgeFeatureFlags {
    */
   readonly autoBatteryMapping: boolean;
   /**
-   * Auto Humidity Mapping: Automatically combine humidity sensors with temperature sensors
-   * from the same Home Assistant device. When enabled, humidity sensors will be merged into
-   * temperature sensors to create combined TemperatureHumiditySensor devices.
+   * Auto Humidity Mapping: Include a humidity endpoint from the same Home
+   * Assistant device as a selected temperature sensor.
    * Default: true (enabled)
    */
   readonly autoHumidityMapping: boolean;
   /**
-   * Auto Pressure Mapping: Automatically combine pressure sensors with temperature sensors
-   * from the same Home Assistant device. When enabled, pressure sensors will be merged into
-   * temperature sensors to create combined sensor devices.
+   * Auto Pressure Mapping: Include a pressure endpoint from the same Home
+   * Assistant device as a selected temperature sensor.
    * Default: true (enabled)
    */
   readonly autoPressureMapping: boolean;
   /**
-   * Auto Composed Devices: master toggle for all auto-mapping features.
-   * When enabled, related entities from the same Home Assistant device are
-   * combined into a single Matter endpoint (battery, humidity, pressure,
-   * power, energy), one device in the controller app instead of five.
-   * Default: false (disabled)
+   * Auto Composed Devices: a temperature sensor with humidity/pressure becomes
+   * a parent with a sub-endpoint per reading, battery on the parent. Forces
+   * battery, humidity and pressure auto-mapping on; unlocks Composed
+   * Sub-Entities and air purifier grouping. Switch power/energy merging does
+   * not depend on it. Default: false
    */
   readonly autoComposedDevices: boolean;
   /**
@@ -60,6 +66,14 @@ interface AllBridgeFeatureFlags {
    */
   readonly productNameFromNodeLabel: boolean;
   /**
+   * Product Name from Model: Report the Home Assistant device model (e.g.
+   * "Smart Lock Pro") as the Matter productName instead of the model_id
+   * (e.g. "178"). Apple Home shows productName as the model.
+   * customProductName and productNameFromNodeLabel still take precedence.
+   * Default: false (disabled)
+   */
+  readonly productNameFromModel: boolean;
+  /**
    * Prefer Entity Registry Name: Use the entity registry name (or original_name)
    * as nodeLabel instead of the composed friendly_name. Since Home Assistant
    * 2026.4, friendly_name is prefixed with the device name, which breaks voice
@@ -72,18 +86,25 @@ interface AllBridgeFeatureFlags {
    */
   readonly preferEntityRegistryName: boolean;
   /**
+   * Prefer Entity Alias: Use the first Home Assistant entity alias (entity
+   * settings, Voice assistants, Aliases) as nodeLabel. nodeLabel resolves as
+   * customName → first alias → registry name (with preferEntityRegistryName)
+   * → friendly_name → entity_id. Blank and null aliases are skipped, an entity
+   * without an alias keeps its normal name. A per-entity customName still
+   * takes precedence.
+   * Default: false (disabled)
+   */
+  readonly preferEntityAlias: boolean;
+  /**
    * Vacuum OnOff Cluster: Add an OnOff cluster to robot vacuum endpoints.
    * Amazon Alexa REQUIRES PowerController (mapped from OnOff) for robotic vacuums.
    * Without it, the vacuum commissions but never appears in the Alexa app.
    *
-   * In Server Mode: OnOff is included automatically when this flag is unset.
-   * Set to false explicitly to disable (e.g. Apple Home shows "Updating").
-   *
-   * In Bridge Mode: OnOff is excluded by default. Set to true to enable for Alexa.
+   * OnOff is off by default in both modes and only included when this flag is
+   * true (it is not part of RVC device type 0x74, and Alexa rejects it, #185/#183).
    *
    * NOTE: This field intentionally has no schema default so that RJSF does not
-   * write false into new bridge configs, which would override the server-mode
-   * default-to-true logic in isServerModeVacuumOnOffEnabled().
+   * write false into new bridge configs.
    */
   readonly vacuumOnOff: boolean;
   /**
@@ -114,6 +135,7 @@ interface AllBridgeFeatureFlags {
    * that stream slider updates. Per-entity override wins over this. 0 = unset.
    */
   readonly coverSliderDebounceMs: number;
+  readonly fanSliderDebounceMs: number;
   /**
    * Fast Session Recovery: when a controller drops all subscriptions, clean up
    * the dead session and re-announce after 5s instead of 60s (#386). Shortens
@@ -121,6 +143,12 @@ interface AllBridgeFeatureFlags {
    * Default: false (disabled)
    */
   readonly fastSessionRecovery: boolean;
+  /** Advertise Matter 1.5.1 instead of 1.6.1, pairing diagnostic for older Alexa stacks (#449). */
+  readonly advertiseSpecVersion151: boolean;
+  /** Accept SetTcAcknowledgements instead of rejecting it, pairing experiment for Echo stalls (#449). */
+  readonly supportTermsAndConditions: boolean;
+  /** Open a Matter TCP listener like camera bridges do, pairing experiment for Echo stalls (#449). */
+  readonly enableMatterTcp: boolean;
   /**
    * Stable Device Identity: anchor each device's Matter endpoint id, uniqueId
    * and serialNumber to the Home Assistant entity registry unique_id instead of
@@ -136,12 +164,42 @@ interface AllBridgeFeatureFlags {
    * blind session rotation would. Targets the Apple "Updating" wedge where the
    * controller keeps acking pushed reports but stops consuming data. A false
    * positive costs only a transparent re-CASE, the same as blind rotation.
+   * Not for Google Home: Google hubs send no requests between subscriptions,
+   * so it rotates a healthy session about every 50min (#526).
    * Default: false (disabled)
    */
   readonly wedgeWatchdog: boolean;
+  /**
+   * Composed devices: put the primary entity on the parent endpoint instead of
+   * on a sub-endpoint, so the parent advertises [<app device type>, 0x0013]
+   * like a standalone device does. Without it the parent is a bare Bridged Node
+   * and Apple Home has no device type to derive the accessory category from, so
+   * it picks one of the children (#469). Changes the endpoint tree of an
+   * existing composed device, which means it has to be removed and re-added in
+   * the controller. Opt-in because #218 saw Apple Home stop listing the
+   * sub-endpoints of a composed device once the parent had its own application
+   * device type.
+   * Default: false (disabled)
+   */
+  readonly composedPrimaryOnParent: boolean;
 }
 
 export type BridgeFeatureFlags = Partial<AllBridgeFeatureFlags>;
+
+// appleAdaptiveTemperature runs the bridge in server mode without storing
+// serverMode, so turning it off again leaves the user's own choice in place
+export function isServerModeBridge(flags?: BridgeFeatureFlags): boolean {
+  return flags?.serverMode === true || flags?.appleAdaptiveTemperature === true;
+}
+
+/** Matter cover percent is 100 - HA percent unless one of the cover flags is set. */
+export function isCoverPositionInverted(flags?: BridgeFeatureFlags): boolean {
+  return (
+    flags?.coverDoNotInvertPercentage !== true &&
+    flags?.coverUseHomeAssistantPercentage !== true &&
+    flags?.coverSwapOpenClose !== true
+  );
+}
 
 export type BridgeIconType =
   | "light"
@@ -191,7 +249,7 @@ export interface BridgeConfig {
    * matter sessions older than this many hours so iPhone clients
    * re-establish CASE and re-subscribe, which unsticks Apple Home
    * "Updating" tiles (#287). 0 disables. Range 0..168.
-   * Falls back to HAMH_MATTER_SESSION_MAX_AGE_HOURS, then 4.
+   * Falls back to HAMH_MATTER_SESSION_MAX_AGE_HOURS, then 0 (off).
    */
   readonly sessionMaxAgeHours?: number;
 }

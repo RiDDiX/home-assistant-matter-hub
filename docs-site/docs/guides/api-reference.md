@@ -70,6 +70,20 @@ Returns the auto-recovery settings: `autoRecoveryEnabled` (boolean) and `recover
 
 Updates the auto-recovery settings. Body accepts `autoRecoveryEnabled` and `recoveryIntervalMs` (10000-3600000 ms). Applied live and persisted across restarts.
 
+### GET /api/settings/ignored-controllers
+
+Returns the controllers every bridge turns away ([#565](https://github.com/RiDDiX/home-assistant-matter-hub/issues/565)), a list of `{ compressedFabricId, nodeId, label? }`. `compressedFabricId` is the fabric as matter.js logs it in `fabric: <16 hex digits> (#index)`, the same on every bridge of that fabric. `nodeId` is the controller's node id as a decimal string, as in `peer=` of the HAMH log; a JSON number would round a 64-bit id.
+
+### POST /api/settings/ignored-controllers
+
+Adds one controller, body `{ compressedFabricId, nodeId, label? }`, and returns the new list. `compressedFabricId` is hex with or without `0x`, `nodeId` is decimal or `0x` hex. Adding a listed controller again sets the new label, or keeps the stored one when `label` is missing or empty. At most 64 entries, `label` up to 64 characters. Every bridge closes the controller's sessions at once, except on a bridge that is being paired into the controller's fabric: there the fabric's ignored controllers are let through during pairing and for 10 minutes after, so the commissioner can read the devices. This is a bridge-side workaround, the controller keeps retrying and may show devices as offline.
+
+### DELETE /api/settings/ignored-controllers/:compressedFabricId/:nodeId
+
+Removes one controller and returns the new list.
+
+POST and DELETE work on the stored list and run one after the other, so two clients don't overwrite each other. The list is persisted across restarts.
+
 ---
 
 ## Matter / Bridge API
@@ -116,7 +130,7 @@ Delete a bridge. Returns `204 No Content`.
 | `/api/matter/bridges/:bridgeId/actions/stop` | POST | Stop a running bridge |
 | `/api/matter/bridges/:bridgeId/actions/restart` | POST | Restart a bridge |
 | `/api/matter/bridges/:bridgeId/actions/refresh` | POST | Refresh devices without restart |
-| `/api/matter/bridges/:bridgeId/actions/factory-reset` | POST | Factory reset (removes fabrics) |
+| `/api/matter/bridges/:bridgeId/actions/factory-reset` | POST | Factory reset (removes fabrics). Answers 409 when the bridge is not running. Since v2.1.0 a failed reset answers 500, keeps the device identities and leaves the bridge Failed |
 | `/api/matter/bridges/:bridgeId/actions/force-sync` | POST | Push current state to controllers |
 | `/api/matter/bridges/:bridgeId/actions/open-commissioning-window` | POST | Open pairing window for multi-fabric |
 | `/api/matter/bridges/actions/start-all` | POST | Start all bridges |
@@ -184,7 +198,7 @@ List entities with pagination and filtering.
 
 ### GET /api/home-assistant/entities/:entityId
 
-Get a specific entity. Returns `404` if not found.
+Get a specific entity. Returns `404` if not found. The `access_token` and `entity_picture` attributes of cameras read `[redacted]`, also on the entities list and the device routes.
 
 ### GET /api/home-assistant/devices
 
@@ -200,7 +214,7 @@ Get all domains with entity counts.
 
 ### POST /api/home-assistant/refresh
 
-Force refresh the HA entity registry.
+Force refresh the HA entity registry. Bridges pick up a change it finds on the next registry refresh interval (60 s by default).
 
 ### GET /api/home-assistant/related-buttons/:entityId
 
@@ -257,7 +271,7 @@ Preview an import without applying changes.
 
 ### POST /api/bridges/import
 
-Import bridge configurations.
+Import bridge configurations. Imported bridges are created and started right away; with `overwriteExisting` an existing bridge with the same id is updated in place. A port that another bridge uses moves to the next free port, and a bridge that fails validation is reported in `errors`.
 
 **Request:**
 ```json
@@ -278,11 +292,11 @@ Base path: `/api/backup`
 
 ### GET /api/backup/download
 
-Download a full backup ZIP (bridges + entity mappings).
+Download a backup ZIP with bridge configurations and entity mappings.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `includeIdentity` | boolean | `false` | Include Matter identity files |
+| `includeIdentity` | boolean | `false` | Include Matter pairing files, plugin configuration, and app-wide data. This ZIP can contain plaintext passwords and tokens. |
 
 ### POST /api/backup/restore/preview
 
@@ -291,6 +305,7 @@ Preview a backup restore. Upload as `multipart/form-data` with `file` field.
 ### POST /api/backup/restore
 
 Restore from a backup. Upload as `multipart/form-data` with `file` and `options` fields.
+Since v2.1.0-alpha.1002, set `restoreAppData: true` in the JSON options to restore the app-wide web login, settings, lock credentials, and saved device identities. Older versions restore this data with every restore that brings back Matter identities. This can restart the app and affect bridges outside the chosen selection. The option defaults to `false` for both uploads and stored backup restores.
 
 ### POST /api/backup/restart
 

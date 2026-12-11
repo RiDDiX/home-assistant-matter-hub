@@ -108,38 +108,31 @@ export class SafePluginRunner {
   }
 
   /**
-   * Run a synchronous plugin function with try/catch + circuit breaker.
+   * Run a shutdown-class hook with timeout only. An open breaker never blocks
+   * it and its failures never count toward the breaker: cleanup has to run
+   * exactly when a plugin is at its most broken, or timers and sockets leak.
    */
-  runSync<T>(
+  async runCleanup<T>(
     pluginName: string,
     operation: string,
-    fn: () => T,
-  ): T | undefined {
-    const state = this.getState(pluginName);
-    if (state.disabled) {
-      return undefined;
-    }
-
+    fn: () => Promise<T> | T,
+    timeoutMs: number = DEFAULT_TIMEOUT_MS,
+  ): Promise<T | undefined> {
+    const timeout = this.createTimeout<T>(pluginName, operation, timeoutMs);
     try {
-      const result = fn();
-      state.failures = 0;
+      const result = await Promise.race([
+        Promise.resolve().then(fn),
+        timeout.promise,
+      ]);
+      timeout.clear();
       return result;
     } catch (error) {
-      state.failures++;
-      state.lastError = error instanceof Error ? error.message : String(error);
-
+      timeout.clear();
       logger.error(
-        `Plugin "${pluginName}" failed during ${operation} (sync, failure ${state.failures}/${CIRCUIT_BREAKER_THRESHOLD}): ${state.lastError}`,
+        `Plugin "${pluginName}" failed during ${operation}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
       );
-
-      if (state.failures >= CIRCUIT_BREAKER_THRESHOLD) {
-        state.disabled = true;
-        state.disabledAt = Date.now();
-        logger.error(
-          `Plugin "${pluginName}" DISABLED after ${CIRCUIT_BREAKER_THRESHOLD} consecutive failures.`,
-        );
-      }
-
       return undefined;
     }
   }

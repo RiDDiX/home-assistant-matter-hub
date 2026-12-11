@@ -3,6 +3,7 @@ import {
   CoverDeviceState,
   CoverSupportedFeatures,
   type HomeAssistantEntityState,
+  isCoverPositionInverted,
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import type { Agent } from "@matter/main";
@@ -13,10 +14,7 @@ import {
   type WindowCoveringConfig,
   WindowCoveringServer,
 } from "../../../../behaviors/window-covering-server.js";
-import {
-  adjustPositionForReading as adjustReading,
-  adjustPositionForWriting as adjustWriting,
-} from "./cover-position-utils.js";
+import { adjustPosition } from "./cover-position-utils.js";
 
 const logger = Logger.get("CoverWindowCoveringServer");
 
@@ -70,51 +68,45 @@ export const deviceClassMapping = (entity: HomeAssistantEntityState) => {
   const mapping = DEVICE_CLASS_TO_MATTER_TYPE[raw.toLowerCase()];
   if (!mapping) return undefined;
 
-  // TiltBlindTiltOnly only fits tilt-only covers: fall back to Rollershade
-  // for lift-only blinds (#312) and TiltBlindLift for lift+tilt (#323).
+  // The Type has to agree with the feature map or controllers drop the device
+  // (#304). Lift is always in it (see the cover endpoint), so a tilt-capable
+  // cover can only be TiltBlindLift, and tilt-only never applies.
   const supportedFeatures = attributes(entity).supported_features ?? 0;
-  const hasLift =
-    (supportedFeatures & CoverSupportedFeatures.support_open) !== 0;
   const hasTilt = coverHasTilt(supportedFeatures);
+  if (hasTilt) {
+    // EndProductType has to belong to the Type, so the lift-only products
+    // move to their tilting counterpart, and the rare rest stays Unknown.
+    // Matter 1.6.1 allows Shutter and RollerShutter only on one axis.
+    const tiltProducts: Partial<
+      Record<WindowCovering.EndProductType, WindowCovering.EndProductType>
+    > = {
+      [WindowCovering.EndProductType.RollerShutter]:
+        WindowCovering.EndProductType.ExteriorVenetianBlind,
+      [WindowCovering.EndProductType.InteriorBlind]:
+        WindowCovering.EndProductType.InteriorBlind,
+      [WindowCovering.EndProductType.CentralCurtain]:
+        WindowCovering.EndProductType.VerticalBlindStripCurtain,
+      [WindowCovering.EndProductType.RollerShade]:
+        WindowCovering.EndProductType.SheerShade,
+    };
+    return {
+      type: WindowCovering.WindowCoveringType.TiltBlindLift,
+      // a tilting roof window is no sheer shade, Unknown is honest there
+      endProductType:
+        raw.toLowerCase() === "window"
+          ? WindowCovering.EndProductType.Unknown
+          : (tiltProducts[mapping.endProductType] ??
+            WindowCovering.EndProductType.Unknown),
+    };
+  }
   if (mapping.type === WindowCovering.WindowCoveringType.TiltBlindTiltOnly) {
-    if (!hasTilt) {
-      return {
-        type: WindowCovering.WindowCoveringType.Rollershade,
-        endProductType: mapping.endProductType,
-      };
-    }
-    if (hasLift) {
-      return {
-        type: WindowCovering.WindowCoveringType.TiltBlindLift,
-        endProductType: mapping.endProductType,
-      };
-    }
+    // InteriorBlind needs LF & TL per spec, a lift-only blind cannot claim it
+    return {
+      type: WindowCovering.WindowCoveringType.Rollershade,
+      endProductType: WindowCovering.EndProductType.Unknown,
+    };
   }
   return mapping;
-};
-
-/**
- * Platforms known to use Matter-compatible position semantics (0=open, 100=closed).
- * These integrations report position as "% closed" which matches Matter's expectations.
- * NOTE: Overkiz/Somfy was removed - it uses standard HA semantics (0=closed, 100=open).
- * See GitHub Issue #90.
- */
-const MATTER_SEMANTIC_PLATFORMS: string[] = [
-  // Currently empty - no known platforms use Matter semantics by default
-  // Add platforms here only if confirmed to use 0=open, 100=closed
-];
-
-/**
- * Checks if the entity uses Matter-compatible position semantics (0=open, 100=closed).
- * Currently no platforms are known to use this by default.
- */
-const usesMatterSemantics = (agent: Agent): boolean => {
-  const homeAssistant = agent.get(HomeAssistantEntityBehavior);
-  const platform = homeAssistant.entity.registry?.platform?.toLowerCase();
-  if (platform && MATTER_SEMANTIC_PLATFORMS.includes(platform)) {
-    return true;
-  }
-  return false;
 };
 
 /**
@@ -123,8 +115,7 @@ const usesMatterSemantics = (agent: Agent): boolean => {
  */
 const adjustPositionForReading = (position: number, agent: Agent) => {
   const { featureFlags } = agent.env.get(BridgeDataProvider);
-  const matterSem = usesMatterSemantics(agent);
-  const result = adjustReading(position, featureFlags, matterSem);
+  const result = adjustPosition(position, featureFlags);
   logger.debug(`adjustPositionForReading: HA=${position}%, result=${result}%`);
   return result;
 };
@@ -135,8 +126,7 @@ const adjustPositionForReading = (position: number, agent: Agent) => {
  */
 const adjustPositionForWriting = (position: number, agent: Agent) => {
   const { featureFlags } = agent.env.get(BridgeDataProvider);
-  const matterSem = usesMatterSemantics(agent);
-  return adjustWriting(position, featureFlags, matterSem);
+  return adjustPosition(position, featureFlags);
 };
 
 /**
@@ -167,20 +157,16 @@ const shouldSwapOpenClose = (agent: Agent): boolean => {
  * fires and which space the stored positions live in. Resolved here, through
  * the very same helpers the real paths use, so it can never desync from them:
  * swapDispatch comes from shouldSwapOpenClose (per-entity mapping first), while
- * spaceInverted follows adjustPosition, which reads the BRIDGE flags only. A
- * per-entity swap therefore moves the dispatch without moving the space, and
- * printing one number for both misled three diagnosis rounds (#429).
+ * spaceInverted follows isCoverPositionInverted, which reads the BRIDGE flags
+ * only. A per-entity swap therefore moves the dispatch without moving the
+ * space, and printing one number for both misled three diagnosis rounds (#429).
  */
 const diagnosticFlags = (agent: Agent): string => {
   const { featureFlags } = agent.env.get(BridgeDataProvider);
   const useHaPercentage =
     featureFlags?.coverUseHomeAssistantPercentage === true;
   const doNotInvert = featureFlags?.coverDoNotInvertPercentage === true;
-  const skipInversion =
-    useHaPercentage || doNotInvert || usesMatterSemantics(agent);
-  const spaceInverted =
-    !skipInversion && featureFlags?.coverSwapOpenClose !== true;
-  return `useHaPercentage=${useHaPercentage} doNotInvert=${doNotInvert} swapDispatch=${shouldSwapOpenClose(agent)} spaceInverted=${spaceInverted}`;
+  return `useHaPercentage=${useHaPercentage} doNotInvert=${doNotInvert} swapDispatch=${shouldSwapOpenClose(agent)} spaceInverted=${isCoverPositionInverted(featureFlags)}`;
 };
 
 /**
@@ -239,27 +225,35 @@ const liftFallsBackToTilt = (agent: Agent): boolean => {
   return liftShouldUseTilt(supportedFeatures);
 };
 
-const openLiftAction = (agent: Agent) => ({
-  action: shouldSwapOpenClose(agent) ? "cover.close_cover" : "cover.open_cover",
-});
+// Per cover, open/close go out as set_cover_position 100/0 at the HA end the
+// open/close service would hit. Cover Time Based only stops on an open/close
+// while moving but reverses on a position (#512).
+const liftEndAction = (end: "open" | "close", agent: Agent) => {
+  const homeAssistant = agent.get(HomeAssistantEntityBehavior);
+  if (
+    homeAssistant.state.mapping?.coverOpenCloseAsPosition &&
+    supportsPositionControl(agent)
+  ) {
+    return {
+      action: "cover.set_cover_position",
+      data: { position: end === "open" ? 100 : 0 },
+    };
+  }
+  return { action: `cover.${end}_cover` };
+};
 
-const closeLiftAction = (agent: Agent) => ({
-  action: shouldSwapOpenClose(agent) ? "cover.open_cover" : "cover.close_cover",
-});
+const openLiftAction = (agent: Agent) =>
+  liftEndAction(shouldSwapOpenClose(agent) ? "close" : "open", agent);
+
+const closeLiftAction = (agent: Agent) =>
+  liftEndAction(shouldSwapOpenClose(agent) ? "open" : "close", agent);
 
 const setTiltPositionAction = (position: number, agent: Agent) => {
   // For binary tilt covers (no tilt position support), translate to open/close tilt
   if (!supportsTiltPositionControl(agent)) {
-    const adjustedPosition = adjustPositionForWriting(position, agent);
-    const shouldOpen = adjustedPosition != null && adjustedPosition >= 50;
-    const swapped = shouldSwapOpenClose(agent);
-    if (shouldOpen) {
-      return {
-        action: swapped ? "cover.close_cover_tilt" : "cover.open_cover_tilt",
-      };
-    }
+    const shouldOpen = adjustPositionForWriting(position, agent) >= 50;
     return {
-      action: swapped ? "cover.open_cover_tilt" : "cover.close_cover_tilt",
+      action: shouldOpen ? "cover.open_cover_tilt" : "cover.close_cover_tilt",
     };
   }
   return {
@@ -270,31 +264,29 @@ const setTiltPositionAction = (position: number, agent: Agent) => {
 
 // Covers with open_tilt use the dedicated services; a set-tilt-position-only
 // cover has none, so tilt open/close falls back to set_cover_tilt_position at
-// the fully open (0) / closed (100) value, invert applied like the slider (#405).
-const openTiltAction = (agent: Agent) => {
+// the HA end itself (open = 100, closed = 0), no Matter conversion (#405, #448).
+const tiltEndAction = (end: "open" | "close", agent: Agent) => {
   if (!supportsOpenCloseTilt(agent)) {
-    return setTiltPositionAction(0, agent);
+    return {
+      action: "cover.set_cover_tilt_position",
+      data: { tilt_position: end === "open" ? 100 : 0 },
+    };
   }
-  return {
-    action: shouldSwapOpenClose(agent)
-      ? "cover.close_cover_tilt"
-      : "cover.open_cover_tilt",
-  };
+  return { action: `cover.${end}_cover_tilt` };
 };
 
-const closeTiltAction = (agent: Agent) => {
-  if (!supportsOpenCloseTilt(agent)) {
-    return setTiltPositionAction(100, agent);
-  }
-  return {
-    action: shouldSwapOpenClose(agent)
-      ? "cover.open_cover_tilt"
-      : "cover.close_cover_tilt",
-  };
-};
+const openTiltAction = (agent: Agent) =>
+  tiltEndAction(shouldSwapOpenClose(agent) ? "close" : "open", agent);
+
+const closeTiltAction = (agent: Agent) =>
+  tiltEndAction(shouldSwapOpenClose(agent) ? "open" : "close", agent);
 
 const config: WindowCoveringConfig = {
   getCurrentLiftPosition: (entity, agent) => {
+    // Lift writes go to tilt here (#350), so lift has to read tilt back
+    if (liftShouldUseTilt(attributes(entity).supported_features ?? 0)) {
+      return config.getCurrentTiltPosition(entity, agent);
+    }
     let position = attributes(entity).current_position;
     if (position == null) {
       const coverState = entity.state as CoverDeviceState;
@@ -368,12 +360,8 @@ const config: WindowCoveringConfig = {
       // HA semantics: 0=closed, 100=open
       // If adjusted position < 50, cover should be more closed → close
       // If adjusted position >= 50, cover should be more open → open
-      const shouldOpen = adjustedPosition != null && adjustedPosition >= 50;
-      const swapped = shouldSwapOpenClose(agent);
-      if (shouldOpen) {
-        return { action: swapped ? "cover.close_cover" : "cover.open_cover" };
-      }
-      return { action: swapped ? "cover.open_cover" : "cover.close_cover" };
+      const shouldOpen = adjustedPosition >= 50;
+      return { action: shouldOpen ? "cover.open_cover" : "cover.close_cover" };
     }
     return {
       action: "cover.set_cover_position",

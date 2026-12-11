@@ -102,7 +102,6 @@
     "enterNewPassword": "Ange nytt lösenord",
     "enableAuth": "Aktivera autentisering",
     "disableAuth": "Avaktivera autentisering",
-    "disableAuthMessage": "Detta tar bort lösenordsskyddet från webbgränssnittet. Alla i ditt nätverk kommer att kunna komma åt och ändra din bryggkonfiguration.",
     "disableAuthConfirm": "Inaktivera autentisering",
     "usernamePasswordRequired": "Användarnamn och lösenord krävs",
     "authSaveFailed": "Kunde inte spara autentiseringsinställningarna",
@@ -141,7 +140,9 @@
     "bridgeStatusRunning": "{{running}} Körs",
     "bridgeStatusFailed": "{{failed}} misslyckades",
     "devicesFailed": "{{count}} misslyckades",
-    "uptimeFormat": "{{time}}"
+    "uptimeFormat": "{{time}}",
+    "deviceCount": "{{count}} Enheter",
+    "fabricCount": "{{count}} Märken"
   },
   "bridge": {
     "name": "Brygg-namn",
@@ -352,7 +353,8 @@
     "sortType": "Enhetstyp",
     "sortName": "Namn",
     "deviceCount": "{{count}} Enheter",
-    "filteredCount": "{{filtered}} av {{total}} enheter"
+    "filteredCount": "{{filtered}} av {{total}} enheter",
+    "fabricCount": "{{count}} Märken"
   },
   "diagnostics": {
     "title": "Live diagnostik",
@@ -408,7 +410,6 @@
     "namePlaceholder": "Ytterdörr",
     "nameHelperText": "Vänligt namn för denna autentiseringsuppgift",
     "entityRequired": "Enhets-ID krävs",
-    "pinLength": "PIN-koden måste vara 4-8 siffror",
     "pinDigitsOnly": "PIN-koden får endast innehålla siffror",
     "saveFailed": "Misslyckades med att spara",
     "loadFailed": "Misslyckades med att ladda inloggningsuppgifterna",
@@ -466,7 +467,6 @@
     "configBackupNote": "Bryggorna kommer att behöva tas i bruk igen efter återställning.",
     "fullBackup": "Full säkerhetskopia (med identitet)",
     "fullBackupDesc": "Inkluderar ärendeidentitetsfiler (nyckelpar, fabric-inloggningsuppgifter).",
-    "fullBackupWarning": "Bevarar driftsättningstillståndet vid återställningar. DELA INTE!",
     "restoreFromBackup": "Återställ från säkerhetskopia",
     "restoreDesc": "Ladda upp en tidigare skapad säkerhetskopia för att återställa bryggor och konfigurationer.",
     "restoreTitle": "Återställ säkerhetskopia",
@@ -497,8 +497,7 @@
     "settings": "Säkerhetskopieringsinställningar",
     "autoBackupLabel": "Automatisk säkerhetskopiering",
     "autoBackupDesc": "Skapar automatiskt en fullständig säkerhetskopia när programmet stängs av eller startas om.",
-    "retentionCount": "Behåll säkerhetskopior",
-    "retentionCountDesc": "Antal säkerhetskopior att behålla (de äldsta raderas automatiskt)"
+    "retentionCount": "Behåll säkerhetskopior"
   },
   "networkMap": {
     "title": "Nätverkskarta",
@@ -540,13 +539,14 @@
     "stepReview": "Granska & skapa",
     "autoCompose": "Auto Komponera enheter",
     "autoForceSyncFlag": "Automatisk tvångssynkronisering",
-    "invertCover": "Invertera rullgardin",
-    "invertCoverDescription": "Byt öppnings-/stängningsriktning för omslag. Använd detta om dina omslag visar fel position i Matter-kontrollerna.",
+    "invertCover": "Byt öppna/stäng för rullgardiner",
+    "invertCoverDescription": "Byter kommandona öppna och stäng för alla rullgardiner på den här bryggan och rapporterar procentvärdena från Home Assistant. Om bara procentvärdet är omvänt, använd i stället \"Use Home Assistant Percentage for Covers\" under bryggans funktionsflaggor.",
     "includeHidden": "Inkludera gömda enheter",
     "includeHiddenDescription": "Visa även enheter som är markerade som dolda i Home Assistant.",
     "bridgeName": "Brygg namn",
     "portLabel": "Port",
     "portAutoAssign": "Tilldelas automatiskt till nästa tillgängliga port",
+    "portInvalid": "Ange en port mellan 1 och 65535.",
     "nameRequired": "Ange ett namn på en brygga",
     "createFailed": "Misslyckades att skapa brygga",
     "bridgeInfoDescription": "Ge din brygga ett namn och en port.",

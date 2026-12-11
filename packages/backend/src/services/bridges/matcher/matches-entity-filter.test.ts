@@ -4,7 +4,11 @@ import {
   HomeAssistantMatcherType,
 } from "@home-assistant-matter-hub/common";
 import { describe, expect, it } from "vitest";
-import { testMatcher } from "./matches-entity-filter.js";
+import {
+  FilterTimeoutError,
+  testMatcher,
+  withinFilterBudget,
+} from "./matches-entity-filter.js";
 
 const registry: HomeAssistantEntityRegistry = {
   id: "id",
@@ -877,5 +881,80 @@ describe("matchEntityFilter.testMatcher", () => {
         registry,
       ),
     ).toBeFalsy();
+  });
+
+  it.each([
+    [["test_label"], undefined, true],
+    [[], ["test_label"], false],
+    [["test_label"], ["test_label"], true],
+    [[], [], false],
+  ])("label behaves as entity_label (entity %j, device %j)", (entityLabels, deviceLabels, expected) => {
+    const entity = { ...registry, labels: entityLabels };
+    const device = { ...deviceRegistry, labels: deviceLabels };
+    for (const type of [
+      HomeAssistantMatcherType.Label,
+      HomeAssistantMatcherType.EntityLabel,
+    ]) {
+      expect(testMatcher({ type, value: "test_label" }, device, entity)).toBe(
+        expected,
+      );
+    }
+  });
+
+  it("keeps regex results stable across cached calls", () => {
+    const matcher = {
+      type: HomeAssistantMatcherType.Regex,
+      value: "^light\\.my_entity$",
+    };
+    const other = { ...registry, entity_id: "light.other" };
+    expect(testMatcher(matcher, undefined, registry)).toBe(true);
+    expect(testMatcher(matcher, undefined, other)).toBe(false);
+    expect(testMatcher(matcher, undefined, registry)).toBe(true);
+
+    const invalid = {
+      type: HomeAssistantMatcherType.Regex,
+      value: "[cached(invalid",
+    };
+    expect(testMatcher(invalid, undefined, registry)).toBe(false);
+    expect(testMatcher(invalid, undefined, registry)).toBe(false);
+
+    // past the cache bound, matching still works
+    for (let i = 0; i < 600; i++) {
+      testMatcher(
+        { type: HomeAssistantMatcherType.Pattern, value: `light.n${i}*` },
+        undefined,
+        registry,
+      );
+    }
+    expect(testMatcher(matcher, undefined, registry)).toBe(true);
+  });
+});
+
+describe("withinFilterBudget", () => {
+  const slow = { type: HomeAssistantMatcherType.Regex, value: "(.*)*x" };
+  const longId = { ...registry, entity_id: `sensor.${"a".repeat(43)}` };
+
+  it("returns the result of a normal pass", () => {
+    expect(
+      withinFilterBudget(() => testMatcher(slow, undefined, registry)),
+    ).toBe(false);
+  });
+
+  it("stops a backtracking pattern at the budget", () => {
+    const started = Date.now();
+    expect(() =>
+      withinFilterBudget(() => testMatcher(slow, undefined, longId), 100),
+    ).toThrow(FilterTimeoutError);
+    expect(Date.now() - started).toBeLessThan(1000);
+    // matching keeps working afterwards
+    expect(
+      withinFilterBudget(() =>
+        testMatcher(
+          { type: HomeAssistantMatcherType.Regex, value: "^sensor\\." },
+          undefined,
+          longId,
+        ),
+      ),
+    ).toBe(true);
   });
 });

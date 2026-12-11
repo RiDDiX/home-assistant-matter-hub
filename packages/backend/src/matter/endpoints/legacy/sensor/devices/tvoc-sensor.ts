@@ -8,6 +8,7 @@ import { AirQualityServer } from "@matter/main/behaviors";
 import { AirQuality } from "@matter/main/clusters";
 import { AirQualitySensorDevice } from "@matter/main/devices";
 import { applyPatchState } from "../../../../../utils/apply-patch-state.js";
+import { numericState } from "../../../../../utils/numeric-state.js";
 import { BasicInformationServer } from "../../../../behaviors/basic-information-server.js";
 import { HomeAssistantEntityBehavior } from "../../../../behaviors/home-assistant-entity-behavior.js";
 import { IdentifyServer } from "../../../../behaviors/identify-server.js";
@@ -60,7 +61,10 @@ class TvocAirQualityServer extends TvocAirQualityServerBase {
     await super.initialize();
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update, { offline: true });
+    this.reactTo(homeAssistant.onChange, this.update, {
+      offline: true,
+      lock: true,
+    });
   }
 
   private update(entity: HomeAssistantEntityInformation) {
@@ -77,8 +81,8 @@ class TvocAirQualityServer extends TvocAirQualityServerBase {
       `[${entity.entity_id}] TVOC update: state="${state}", device_class="${deviceClass}"`,
     );
 
-    if (state != null && !Number.isNaN(+state)) {
-      const value = +state;
+    const value = numericState(state);
+    if (value != null) {
       // Use device_class to select the correct threshold scale:
       // - volatile_organic_compounds: µg/m³ (UBA guidelines)
       // - volatile_organic_compounds_parts: ppb / VOC Index (Sensirion scale)

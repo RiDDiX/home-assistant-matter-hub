@@ -1,18 +1,32 @@
 import type { HomeAssistantEntityInformation } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import { ModeSelectServer as Base } from "@matter/main/behaviors";
+import { StatusCode, StatusResponseError } from "@matter/main/types";
 import type { HomeAssistantAction } from "../../services/home-assistant/home-assistant-actions.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
+import { isSentinelState } from "../../utils/sentinel-state.js";
+import { uniqueLabels } from "../../utils/trim-to-length.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
+import { clampCurrentMode } from "./utils/clamp-current-mode.js";
 
 const logger = Logger.get("ModeSelectServer");
 
+// SupportedModes holds at most 255 entries, later options are not exposed
+const MAX_MODES = 255;
+
 export function buildSupportedModes(options: string[]) {
-  return options.map((label, index) => ({
-    label: label.length > 64 ? label.substring(0, 64) : label,
-    mode: index,
+  return uniqueLabels(options.slice(0, MAX_MODES), 64).map((label, mode) => ({
+    label,
+    mode,
     semanticTags: [],
   }));
+}
+
+export function findCurrentMode(options: string[], current?: string | null) {
+  const index = current
+    ? options.findIndex((o) => o.toLowerCase() === current.toLowerCase())
+    : -1;
+  return index >= 0 && index < MAX_MODES ? index : 0;
 }
 
 export interface SelectModeConfig {
@@ -28,10 +42,11 @@ class ModeSelectServerBase extends Base {
   declare state: ModeSelectServerBase.State;
 
   override async initialize() {
+    clampCurrentMode(this.state, this.state.supportedModes[0]?.mode ?? 0);
     await super.initialize();
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update);
+    this.reactTo(homeAssistant.onChange, this.update, { lock: true });
   }
 
   private update(entity: HomeAssistantEntityInformation) {
@@ -42,18 +57,20 @@ class ModeSelectServerBase extends Base {
     const options = config.getOptions(entity);
     const current = config.getCurrentOption(entity);
 
-    if (options.length === 0) {
+    if (options.every(isSentinelState)) {
       return;
     }
 
-    const currentIndex = current
-      ? options.findIndex((o) => o.toLowerCase() === current.toLowerCase())
-      : -1;
-
-    applyPatchState(this.state, {
+    const next = {
       supportedModes: buildSupportedModes(options),
-      currentMode: currentIndex >= 0 ? currentIndex : 0,
-    });
+      // No matching option or an unavailable state keeps the last mode
+      currentMode:
+        current == null || isSentinelState(current)
+          ? this.state.currentMode
+          : findCurrentMode(options, current),
+    };
+    clampCurrentMode(next, 0);
+    applyPatchState(this.state, next);
   }
 
   override changeToMode(request: { newMode: number }) {
@@ -62,20 +79,27 @@ class ModeSelectServerBase extends Base {
     const options = config.getOptions(homeAssistant.entity);
     const { newMode } = request;
 
-    if (newMode < 0 || newMode >= options.length) {
-      logger.warn(
+    // Fail like the matter.js base, a silent return reported success
+    if (newMode < 0 || newMode >= Math.min(options.length, MAX_MODES)) {
+      throw new StatusResponseError(
         `[${homeAssistant.entityId}] Invalid mode ${newMode}, options: [${options.join(", ")}]`,
+        StatusCode.InvalidCommand,
       );
-      return;
     }
 
     const option = options[newMode];
+    if (isSentinelState(option)) {
+      throw new StatusResponseError(
+        `[${homeAssistant.entityId}] Mode ${newMode} "${option}" is no real option`,
+        StatusCode.InvalidCommand,
+      );
+    }
     logger.info(
       `[${homeAssistant.entityId}] changeToMode(${newMode}) -> "${option}"`,
     );
 
-    applyPatchState(this.state, { currentMode: newMode });
     homeAssistant.callAction(config.selectOption(option));
+    applyPatchState(this.state, { currentMode: newMode });
   }
 }
 

@@ -1,9 +1,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { Logger } from "@matter/general";
 import { getSupportedPluginDeviceTypes } from "./plugin-device-factory.js";
 import type { PluginRegistry } from "./plugin-registry.js";
-import { FilePluginStorage } from "./plugin-storage.js";
+import { FilePluginStorage, pluginStateFilePath } from "./plugin-storage.js";
 import {
   type CircuitBreakerState,
   SafePluginRunner,
@@ -24,6 +25,21 @@ const logger = Logger.get("PluginManager");
 export const PLUGIN_API_VERSION = 1;
 
 const MAX_PLUGIN_DEVICE_ID_LENGTH = 100;
+
+// Node caches a package's ES modules for the life of the process, so a newer
+// copy of one imported here only runs after a full restart of the app.
+const importedPackages = new Set<string>();
+export function isPluginImported(packageName: string): boolean {
+  return importedPackages.has(packageName);
+}
+
+// Older builds kept the enable choice inside the plugin's own storage file,
+// where a plugin-owned key of the same name collides. Migrated on first read.
+const LEGACY_ENABLED_KEY = "__enabled";
+
+// The storage key plugins read their persisted config from in onStart. A
+// parked save has to land there before the enable start runs (#439).
+const PLUGIN_CONFIG_KEY = "config";
 
 function validatePluginDevice(device: unknown): string | undefined {
   if (!device || typeof device !== "object") return "device must be an object";
@@ -62,6 +78,23 @@ interface PluginInstance {
   metadata: PluginMetadata;
   devices: Map<string, PluginDevice>;
   started: boolean;
+  // onStart cannot be cancelled: one that outlived its timeout still runs and
+  // still needs its onShutdown, so the stop paths key on this, not started.
+  startCalled: boolean;
+  // Config saved while the plugin was disabled, applied on enable so the
+  // save cannot remount devices behind the disable.
+  pendingConfig?: Record<string, unknown>;
+  // Transitions chain here so they run one at a time per plugin: a disable
+  // arriving during a slow start waits for the start to settle.
+  queue: Promise<unknown>;
+  // Bumped on disable and on every start. A registration carrying an older
+  // epoch comes from a superseded start and is dropped.
+  epoch: number;
+  // Fresh context per start so late registrations carry their start's epoch.
+  contextAt: (epoch: number) => PluginContext;
+  // True while a reversible stop (disable, bridge shutdown) unmounts the
+  // devices, so the endpoints keep their persisted numbers.
+  suspending: boolean;
 }
 
 /**
@@ -70,26 +103,64 @@ interface PluginInstance {
  * Each bridge gets its own PluginManager instance. Plugins register devices
  * which are then exposed as Matter endpoints on the bridge.
  */
+// The entry the manifest points at, as a real file path. Node ESM cannot
+// import a directory, so the package "main" has to be resolved by hand. Both
+// sides are canonicalized before the containment check: path.resolve does not
+// follow symlinks, so a lexical check alone would let a symlinked main load
+// code from outside the package.
+export function resolvePluginEntry(
+  packagePath: string,
+  manifest: { name?: string; main?: string },
+): string {
+  const containmentError = () =>
+    new Error(
+      `Plugin "${manifest.name}" main entry must stay inside the package directory`,
+    );
+  const packageRoot = fs.realpathSync(path.resolve(packagePath));
+  const entryPath = path.resolve(packageRoot, manifest.main ?? "");
+  const contains = (candidate: string) =>
+    candidate === packageRoot ||
+    candidate.startsWith(`${packageRoot}${path.sep}`);
+  if (!contains(entryPath)) {
+    throw containmentError();
+  }
+  if (!fs.existsSync(entryPath) || !fs.statSync(entryPath).isFile()) {
+    throw new Error(
+      `Plugin "${manifest.name}" main entry does not exist: ${manifest.main}`,
+    );
+  }
+  const realEntry = fs.realpathSync(entryPath);
+  if (!contains(realEntry)) {
+    throw containmentError();
+  }
+  return realEntry;
+}
+
 export class PluginManager {
   private readonly instances = new Map<string, PluginInstance>();
   private readonly domainMappings = new Map<string, PluginDomainMapping>();
   private readonly domainMappingOwners = new Map<string, string>();
   private readonly storageDir: string;
   private readonly bridgeId: string;
+  private readonly stateFile: string;
   private readonly homeAssistant?: { url: string; accessToken: string };
   private readonly runner = new SafePluginRunner();
   private registry?: PluginRegistry;
 
-  /** Callback invoked when a plugin registers a new device */
+  /** Callback invoked when a plugin registers a new device, false when it did not mount */
   onDeviceRegistered?: (
     pluginName: string,
     device: PluginDevice,
-  ) => Promise<void>;
+  ) => Promise<boolean | undefined>;
 
-  /** Callback invoked when a plugin removes a device */
+  /**
+   * Callback invoked when a plugin removes a device. keepIdentity marks a
+   * reversible stop: the endpoint closes but keeps its persisted number.
+   */
   onDeviceUnregistered?: (
     pluginName: string,
     deviceId: string,
+    options?: { keepIdentity?: boolean },
   ) => Promise<void>;
 
   /** Callback invoked when a plugin updates device state */
@@ -107,6 +178,7 @@ export class PluginManager {
   ) {
     this.bridgeId = bridgeId;
     this.storageDir = storageDir;
+    this.stateFile = pluginStateFilePath(storageDir, bridgeId);
     this.homeAssistant = homeAssistant;
   }
 
@@ -167,10 +239,12 @@ export class PluginManager {
         );
       }
 
+      const entryPath = resolvePluginEntry(packagePath, manifest);
+
       const module = await this.runner.run(
         manifest.name,
         "import",
-        () => import(packagePath),
+        () => import(pathToFileURL(entryPath).href),
         15_000,
       );
       if (!module) {
@@ -178,6 +252,7 @@ export class PluginManager {
           `Plugin at ${packagePath} failed to load (timeout or error)`,
         );
       }
+      importedPackages.add(manifest.name);
       const PluginClass: MatterHubPluginConstructor =
         module.default ?? module.MatterHubPlugin;
 
@@ -188,6 +263,11 @@ export class PluginManager {
       }
 
       const plugin = new PluginClass(config);
+      if (plugin.name !== manifest.name) {
+        logger.warn(
+          `Plugin class name "${plugin.name}" differs from package name "${manifest.name}", saved config will not survive a restart`,
+        );
+      }
       const metadata: PluginMetadata = {
         name: plugin.name,
         version: plugin.version,
@@ -216,8 +296,63 @@ export class PluginManager {
       this.bridgeId,
       plugin.name,
     );
+    // A disable from a previous run survives the restart (#439). The choice
+    // lives in the manager's own state file; a boolean under the legacy key
+    // in the plugin's storage is honored once and handed back to the plugin.
+    let enabled = this.readEnabledState()[plugin.name];
+    const legacy = await storage.get<unknown>(LEGACY_ENABLED_KEY);
+    if (typeof legacy === "boolean") {
+      if (enabled === undefined) {
+        enabled = legacy;
+        this.persistEnabled(plugin.name, legacy);
+      }
+      await storage.delete(LEGACY_ENABLED_KEY);
+      storage.flush();
+    }
+    if (enabled === false) {
+      metadata.enabled = false;
+      logger.info(`Plugin "${plugin.name}" stays disabled (persisted)`);
+      // onStart never runs, so the listing would be empty and a save would
+      // wipe storage
+      if (metadata.source === "builtin") {
+        metadata.config =
+          (await storage.get<Record<string, unknown>>(PLUGIN_CONFIG_KEY)) ??
+          metadata.config;
+      }
+    }
     const devices = new Map<string, PluginDevice>();
     const pluginLogger = Logger.get(`Plugin:${plugin.name}`);
+
+    const registerDeviceAt =
+      (epoch: number) => async (device: PluginDevice) => {
+        const live = this.instances.get(plugin.name);
+        if (!live || !live.metadata.enabled || live.epoch !== epoch) {
+          pluginLogger.warn(
+            `Dropped a device registration from a disabled or superseded start of "${plugin.name}"`,
+          );
+          return;
+        }
+        const validationError = validatePluginDevice(device);
+        if (validationError) {
+          pluginLogger.warn(`Rejected device registration: ${validationError}`);
+          return;
+        }
+        const known = devices.has(device.id);
+        if (known) {
+          pluginLogger.warn(
+            `Device "${device.id}" already registered, updating`,
+          );
+        }
+        devices.set(device.id, device);
+        const mounted = await this.onDeviceRegistered?.(plugin.name, device);
+        // A failed first mount must not list a device without an endpoint. A
+        // failed update keeps the entry, its old endpoint is still mounted.
+        if (mounted === false) {
+          if (!known) devices.delete(device.id);
+          return;
+        }
+        pluginLogger.debug(`Registered device: ${device.name} (${device.id})`);
+      };
 
     const context: PluginContext = {
       bridgeId: this.bridgeId,
@@ -225,21 +360,7 @@ export class PluginManager {
       log: pluginLogger,
       homeAssistant: this.homeAssistant,
 
-      registerDevice: async (device: PluginDevice) => {
-        const validationError = validatePluginDevice(device);
-        if (validationError) {
-          pluginLogger.warn(`Rejected device registration: ${validationError}`);
-          return;
-        }
-        if (devices.has(device.id)) {
-          pluginLogger.warn(
-            `Device "${device.id}" already registered, updating`,
-          );
-        }
-        devices.set(device.id, device);
-        await this.onDeviceRegistered?.(plugin.name, device);
-        pluginLogger.debug(`Registered device: ${device.name} (${device.id})`);
-      },
+      registerDevice: registerDeviceAt(0),
 
       unregisterDevice: async (deviceId: string) => {
         if (!devices.has(deviceId)) {
@@ -247,7 +368,13 @@ export class PluginManager {
           return;
         }
         devices.delete(deviceId);
-        await this.onDeviceUnregistered?.(plugin.name, deviceId);
+        // Always keep the number. Plugins unregister to rebuild after a
+        // config edit too, and deleting there re-mints every device, so
+        // controllers drop them from groups (#438). Cost of keeping it: one
+        // parked number per device that never comes back.
+        await this.onDeviceUnregistered?.(plugin.name, deviceId, {
+          keepIdentity: true,
+        });
         pluginLogger.debug(`Unregistered device: ${deviceId}`);
       },
 
@@ -299,6 +426,14 @@ export class PluginManager {
       metadata,
       devices,
       started: false,
+      startCalled: false,
+      queue: Promise.resolve(),
+      epoch: 0,
+      contextAt: (epoch) => ({
+        ...context,
+        registerDevice: registerDeviceAt(epoch),
+      }),
+      suspending: false,
     });
     logger.info(
       `Registered plugin: ${plugin.name} v${plugin.version} (${metadata.source})`,
@@ -310,27 +445,58 @@ export class PluginManager {
    */
   async startAll(): Promise<void> {
     for (const [name, instance] of this.instances) {
-      if (!instance.metadata.enabled) continue;
-      if (this.runner.isDisabled(name)) {
-        logger.warn(
-          `Plugin "${name}" is disabled (circuit breaker), skipping start`,
-        );
-        instance.metadata.enabled = false;
-        continue;
-      }
-      logger.info(`Starting plugin: ${name}`);
-      await this.runner.run(name, "onStart", () =>
-        instance.plugin.onStart(instance.context),
+      await this.inTransition(instance, () => this.startPlugin(name, instance));
+    }
+  }
+
+  // One transition at a time per plugin: a disable during a slow start waits
+  // for the start to settle instead of interleaving with it.
+  private inTransition<T>(
+    instance: PluginInstance,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const run = instance.queue.then(fn, fn);
+    instance.queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async startPlugin(
+    name: string,
+    instance: PluginInstance,
+  ): Promise<void> {
+    if (!instance.metadata.enabled) return;
+    if (this.runner.isDisabled(name)) {
+      logger.warn(
+        `Plugin "${name}" is disabled (circuit breaker), skipping start`,
       );
-      if (this.runner.isDisabled(name)) {
-        instance.metadata.enabled = false;
-      } else if (this.runner.getState(name).failures === 0) {
-        instance.started = true;
-      }
-      // onStart may merge persisted config, keep the listing in sync
-      if (instance.plugin.getCurrentConfig) {
-        instance.metadata.config = instance.plugin.getCurrentConfig();
-      }
+      instance.metadata.enabled = false;
+      return;
+    }
+    logger.info(`Starting plugin: ${name}`);
+    const epoch = ++instance.epoch;
+    instance.startCalled = true;
+    await this.runner.run(name, "onStart", () =>
+      instance.plugin.onStart(instance.contextAt(epoch)),
+    );
+    if (this.runner.isDisabled(name)) {
+      instance.metadata.enabled = false;
+    } else if (this.runner.getState(name).failures === 0) {
+      instance.started = true;
+    }
+    this.syncCurrentConfig(name, instance);
+  }
+
+  // onStart may merge persisted config, keep the listing in sync. Runs outside
+  // the runner, so a throw must not fail the bridge start or the enable.
+  private syncCurrentConfig(name: string, instance: PluginInstance): void {
+    if (!instance.plugin.getCurrentConfig) return;
+    try {
+      instance.metadata.config = instance.plugin.getCurrentConfig();
+    } catch (e) {
+      logger.warn(`Plugin "${name}" getCurrentConfig failed:`, e);
     }
   }
 
@@ -352,21 +518,31 @@ export class PluginManager {
   }
 
   /**
-   * Shut down all plugins via SafePluginRunner.
+   * Shut down all plugins. Runs outside the circuit breaker: cleanup must
+   * happen even for a plugin the breaker took down.
    */
   async shutdownAll(reason?: string): Promise<void> {
     for (const [name, instance] of this.instances) {
-      if (instance.started && instance.plugin.onShutdown) {
-        await this.runner.run(name, "onShutdown", () =>
-          instance.plugin.onShutdown!(reason),
-        );
-      }
-      const storage = instance.context.storage;
-      if (storage instanceof FilePluginStorage) {
-        storage.flush();
-      }
-      instance.started = false;
-      logger.info(`Plugin "${name}" shut down`);
+      await this.inTransition(instance, async () => {
+        instance.epoch++;
+        instance.suspending = true;
+        try {
+          if (instance.startCalled && instance.plugin.onShutdown) {
+            await this.runner.runCleanup(name, "onShutdown", () =>
+              instance.plugin.onShutdown!(reason),
+            );
+          }
+        } finally {
+          instance.suspending = false;
+        }
+        const storage = instance.context.storage;
+        if (storage instanceof FilePluginStorage) {
+          storage.flush();
+        }
+        instance.started = false;
+        instance.startCalled = false;
+        logger.info(`Plugin "${name}" shut down`);
+      });
     }
     this.instances.clear();
   }
@@ -398,39 +574,167 @@ export class PluginManager {
     return this.runner.getAllStates();
   }
 
-  resetPlugin(pluginName: string): void {
-    this.runner.resetCircuitBreaker(pluginName);
-    const instance = this.instances.get(pluginName);
-    if (instance) {
-      instance.metadata.enabled = true;
-    }
+  // Only enablePlugin starts a plugin, a bare breaker reset left it enabled
+  // but never mounted.
+  resetPlugin(pluginName: string): Promise<PluginMetadata | undefined> {
+    return this.enablePlugin(pluginName);
   }
 
-  disablePlugin(pluginName: string): void {
+  /**
+   * Disable a plugin: stop it, unmount its devices, and persist the choice so
+   * a bridge restart does not bring it back (#439). The shutdown runs outside
+   * the circuit breaker, a broken plugin still has to release its resources.
+   * Returns the resulting metadata, or undefined for an unknown name.
+   */
+  async disablePlugin(pluginName: string): Promise<PluginMetadata | undefined> {
     const instance = this.instances.get(pluginName);
-    if (instance) {
+    if (!instance) return undefined;
+    return this.inTransition(instance, async () => {
       instance.metadata.enabled = false;
-    }
-    for (const [domain, owner] of this.domainMappingOwners) {
-      if (owner === pluginName) {
-        this.domainMappings.delete(domain);
-        this.domainMappingOwners.delete(domain);
+      instance.epoch++;
+      this.persistEnabled(pluginName, false);
+      instance.suspending = true;
+      try {
+        if (instance.startCalled && instance.plugin.onShutdown) {
+          await this.runner.runCleanup(pluginName, "onShutdown", () =>
+            instance.plugin.onShutdown!("Plugin disabled"),
+          );
+        }
+        instance.started = false;
+        instance.startCalled = false;
+        await this.sweepDevices(pluginName, instance);
+      } finally {
+        instance.suspending = false;
       }
+      for (const [domain, owner] of this.domainMappingOwners) {
+        if (owner === pluginName) {
+          this.domainMappings.delete(domain);
+          this.domainMappingOwners.delete(domain);
+        }
+      }
+      return instance.metadata;
+    });
+  }
+
+  // Unmount whatever a shutdown left registered, keeping the numbers.
+  private async sweepDevices(
+    pluginName: string,
+    instance: PluginInstance,
+  ): Promise<void> {
+    for (const deviceId of [...instance.devices.keys()]) {
+      instance.devices.delete(deviceId);
+      await this.onDeviceUnregistered?.(pluginName, deviceId, {
+        keepIdentity: true,
+      });
     }
   }
 
-  enablePlugin(pluginName: string): void {
-    this.runner.resetCircuitBreaker(pluginName);
+  /**
+   * Enable a plugin, persist the choice, and start it right away so its
+   * devices come back without a bridge restart. Returns the resulting
+   * metadata, or undefined for an unknown name.
+   */
+  async enablePlugin(pluginName: string): Promise<PluginMetadata | undefined> {
     const instance = this.instances.get(pluginName);
-    if (instance) {
+    if (!instance) return undefined;
+    return this.inTransition(instance, async () => {
+      this.runner.resetCircuitBreaker(pluginName);
       instance.metadata.enabled = true;
+      this.persistEnabled(pluginName, true);
+      if (instance.started) return instance.metadata;
+      // A start that failed or timed out may still hold what it set up.
+      if (instance.startCalled) {
+        instance.epoch++;
+        instance.suspending = true;
+        try {
+          if (instance.plugin.onShutdown) {
+            await this.runner.runCleanup(pluginName, "onShutdown", () =>
+              instance.plugin.onShutdown!("Plugin restarting"),
+            );
+          }
+          await this.sweepDevices(pluginName, instance);
+        } finally {
+          instance.suspending = false;
+        }
+      }
+      instance.startCalled = false;
+      // A save parked during the disable becomes the config this start
+      // reads, or the old config would mount first and the parked one
+      // remount everything right behind it. Cleared only once persisted, so
+      // a failed start cannot lose it.
+      const pending = instance.pendingConfig;
+      if (pending) {
+        try {
+          await instance.context.storage.set(PLUGIN_CONFIG_KEY, pending);
+          await instance.context.storage.flush?.();
+          instance.metadata.config = pending;
+          instance.pendingConfig = undefined;
+        } catch (e) {
+          logger.warn(
+            `Failed to persist the parked config for "${pluginName}", it stays parked:`,
+            e,
+          );
+        }
+      }
+      logger.info(`Starting plugin: ${pluginName}`);
+      const epoch = ++instance.epoch;
+      instance.startCalled = true;
+      await this.runner.run(pluginName, "onStart", () =>
+        instance.plugin.onStart(instance.contextAt(epoch)),
+      );
+      if (this.runner.isDisabled(pluginName)) {
+        instance.metadata.enabled = false;
+        return instance.metadata;
+      }
+      if (this.runner.getState(pluginName).failures === 0) {
+        instance.started = true;
+      }
+      this.syncCurrentConfig(pluginName, instance);
+      if (instance.started && instance.plugin.onConfigure) {
+        await this.runner.run(pluginName, "onConfigure", () =>
+          instance.plugin.onConfigure!(),
+        );
+      }
+      return instance.metadata;
+    });
+  }
+
+  private readEnabledState(): Record<string, boolean> {
+    try {
+      if (fs.existsSync(this.stateFile)) {
+        return JSON.parse(fs.readFileSync(this.stateFile, "utf-8"));
+      }
+    } catch (e) {
+      logger.warn(`Failed to read the plugin state file:`, e);
+    }
+    return {};
+  }
+
+  private persistEnabled(pluginName: string, enabled: boolean): void {
+    try {
+      const state = this.readEnabledState();
+      state[pluginName] = enabled;
+      fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
+      const tmp = `${this.stateFile}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
+      fs.renameSync(tmp, this.stateFile);
+    } catch (e) {
+      logger.warn(
+        `Failed to persist enabled=${enabled} for "${pluginName}":`,
+        e,
+      );
     }
   }
 
   getConfigSchema(pluginName: string): PluginConfigSchema | undefined {
     const instance = this.instances.get(pluginName);
     if (!instance) return undefined;
-    return instance.plugin.getConfigSchema?.();
+    try {
+      return instance.plugin.getConfigSchema?.();
+    } catch (e) {
+      logger.warn(`Plugin "${pluginName}" getConfigSchema failed:`, e);
+      return undefined;
+    }
   }
 
   getDomainMappings(): Map<string, PluginDomainMapping> {
@@ -443,26 +747,54 @@ export class PluginManager {
   ): Promise<boolean> {
     const instance = this.instances.get(pluginName);
     if (!instance) return false;
-    config = { ...config };
-    // The listing redacts secret fields to the placeholder; a save carrying
-    // it back means "keep what is stored", never store the placeholder itself.
-    const schema = instance.plugin.getConfigSchema?.();
-    if (schema) {
-      for (const [key, prop] of Object.entries(schema.properties)) {
-        if (prop.secret && config[key] === SECRET_UNCHANGED) {
-          const stored = instance.metadata.config[key];
-          if (stored == null) delete config[key];
-          else config[key] = stored;
+    return this.inTransition(instance, async () => {
+      config = { ...config };
+      // The listing redacts secret fields to the placeholder; a save carrying
+      // it back means "keep what is stored", never store the placeholder
+      // itself.
+      const schema = this.getConfigSchema(pluginName);
+      if (schema) {
+        for (const [key, prop] of Object.entries(schema.properties)) {
+          if (prop.secret && config[key] === SECRET_UNCHANGED) {
+            const stored = instance.metadata.config[key];
+            if (stored == null) delete config[key];
+            else config[key] = stored;
+          }
         }
       }
-    }
-    instance.metadata.config = config;
-    this.registry?.updateConfig(pluginName, config);
-    if (instance.plugin.onConfigChanged) {
-      await this.runner.run(pluginName, "onConfigChanged", () =>
-        instance.plugin.onConfigChanged!(config),
-      );
-    }
-    return true;
+      instance.metadata.config = config;
+      const saved = this.registry?.updateConfig(pluginName, config);
+      if (saved === false && instance.metadata.source !== "builtin") {
+        logger.warn(
+          `No installed package named "${pluginName}", the saved config will not survive a restart`,
+        );
+      }
+      if (instance.plugin.onConfigChanged) {
+        if (!instance.metadata.enabled) {
+          instance.pendingConfig = config;
+          // Built-ins keep their config only in plugin storage, a restart
+          // before the enable would bring back the old one.
+          if (instance.metadata.source === "builtin") {
+            try {
+              await instance.context.storage.set(PLUGIN_CONFIG_KEY, config);
+              await instance.context.storage.flush?.();
+            } catch (e) {
+              logger.warn(
+                `Failed to persist the parked config for "${pluginName}":`,
+                e,
+              );
+            }
+          }
+          logger.info(
+            `Plugin "${pluginName}" is disabled, the config applies on enable`,
+          );
+        } else {
+          await this.runner.run(pluginName, "onConfigChanged", () =>
+            instance.plugin.onConfigChanged!(config),
+          );
+        }
+      }
+      return true;
+    });
   }
 }

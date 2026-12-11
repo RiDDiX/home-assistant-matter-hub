@@ -2,9 +2,13 @@ import type {
   HomeAssistantEntityInformation,
   HomeAssistantEntityState,
 } from "@home-assistant-matter-hub/common";
-import { Logger } from "@matter/general";
+import { Logger, Seconds, type Timer } from "@matter/general";
 import type { Agent } from "@matter/main";
-import { OnOffServer as Base } from "@matter/main/behaviors";
+import {
+  OnOffServer as Base,
+  type OnOffBaseServer,
+} from "@matter/main/behaviors";
+import type { OnOff } from "@matter/main/clusters";
 import type { HomeAssistantAction } from "../../services/home-assistant/home-assistant-actions.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
@@ -65,17 +69,27 @@ export interface OnOffConfig {
   isOn?: ValueGetter<boolean>;
   turnOn?: OnOffCallback | null;
   turnOff?: OnOffCallback | null;
+  // scene/script style: onOff resets to the HA state ~1 s after an on
+  momentary?: boolean;
 }
 
 // biome-ignore lint/correctness/noUnusedVariables: Biome thinks this is unused, but it's used by the function below
 class OnOffServerBase extends Base {
   declare state: OnOffServerBase.State;
+  declare internal: OnOffServerBase.Internal;
 
   override async initialize() {
     await super.initialize();
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update);
+    this.reactTo(homeAssistant.onChange, this.update, { lock: true });
+    this.reactTo(homeAssistant.events.actionFailed, this.dropOptimistic);
+  }
+
+  private dropOptimistic() {
+    optimisticOnOffState.delete(
+      this.agent.get(HomeAssistantEntityBehavior).entityId,
+    );
   }
 
   protected update(entity: HomeAssistantEntityInformation) {
@@ -108,9 +122,9 @@ class OnOffServerBase extends Base {
   }
 
   override on() {
-    const { turnOn, turnOff } = this.state.config;
+    const { turnOn, momentary } = this.state.config;
     if (turnOn === null) {
-      setTimeout(this.callback(this.autoReset), 1000);
+      this.scheduleAutoReset();
       return;
     }
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
@@ -121,43 +135,40 @@ class OnOffServerBase extends Base {
     // an optimistic onOff true plus a ~1s auto-reset to false, producing an
     // unsolicited on->off report pair per activation. Some Echo devices wedge
     // on that pair until restarted (#423). disableMomentaryFlip skips both:
-    // the HA action still fires, but the state stays off and nothing reports.
+    // the HA action still fires, but onOff stays off and never reports.
     const skipMomentaryFlip =
-      turnOff === null && homeAssistant.state.mapping?.disableMomentaryFlip;
+      momentary && homeAssistant.state.mapping?.disableMomentaryFlip;
     if (!skipMomentaryFlip) {
       // Set onOff immediately so the controller gets instant feedback in the
       // command response. Without this, Apple Home shows "Turning on..." until
       // the async HA WebSocket state update arrives.
       applyPatchState(this.state, { onOff: true });
     }
+    // Notify LevelControlServer about turn-on for Alexa brightness workaround,
+    // also when no HA call goes out (#542)
+    notifyLightTurnedOn(homeAssistant.entityId);
     if (!action) {
       // Callback explicitly returned undefined = skip HA action
       // (e.g., climate already on, no need to send turn_on)
+      logger.debug(`[${homeAssistant.entityId}] Turning ON -> no HA call`);
       return;
     }
     logger.info(`[${homeAssistant.entityId}] Turning ON -> ${action.action}`);
-    // Notify LevelControlServer about turn-on for Alexa brightness workaround
-    notifyLightTurnedOn(homeAssistant.entityId);
     if (!skipMomentaryFlip) {
-      const now = Date.now();
-      sweepOptimisticOnOff(now);
-      optimisticOnOffState.set(homeAssistant.entityId, {
-        expectedOnOff: true,
-        timestamp: now,
-      });
+      setOptimisticOnOff(homeAssistant.entityId, true);
     }
     homeAssistant.callAction(action);
     // Auto-reset for momentary actions (scenes, automations) so controllers
     // don't show a permanently "on" state after activation.
-    if (turnOff === null && !skipMomentaryFlip) {
-      setTimeout(this.callback(this.autoReset), 1000);
+    if (momentary && !skipMomentaryFlip) {
+      this.scheduleAutoReset();
     }
   }
 
   override off() {
     const { turnOff } = this.state.config;
     if (turnOff === null) {
-      setTimeout(this.callback(this.autoReset), 1000);
+      this.scheduleAutoReset();
       return;
     }
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
@@ -178,13 +189,20 @@ class OnOffServerBase extends Base {
       return;
     }
     logger.info(`[${homeAssistant.entityId}] Turning OFF -> ${action.action}`);
-    const now = Date.now();
-    sweepOptimisticOnOff(now);
-    optimisticOnOffState.set(homeAssistant.entityId, {
-      expectedOnOff: false,
-      timestamp: now,
-    });
+    setOptimisticOnOff(homeAssistant.entityId, false);
     homeAssistant.callAction(action);
+  }
+
+  // One reset per endpoint: a new press restarts the window, close stops it.
+  // The reset waits for the lock instead of dropping its write.
+  private scheduleAutoReset() {
+    this.internal.autoReset ??= this.reactorTimer(
+      "momentary-auto-reset",
+      Seconds(1),
+      this.autoReset,
+      { offline: true, lock: true },
+    );
+    this.internal.autoReset.start();
   }
 
   private autoReset() {
@@ -195,6 +213,9 @@ class OnOffServerBase extends Base {
 }
 
 namespace OnOffServerBase {
+  export class Internal extends Base.Internal {
+    autoReset?: Timer;
+  }
   export class State extends Base.State {
     config!: OnOffConfig;
   }
@@ -202,6 +223,95 @@ namespace OnOffServerBase {
 
 export function OnOffServer(config: OnOffConfig = {}) {
   return OnOffServerBase.set({ config });
+}
+
+// The Lighting timers are protected in matter.js and missing from the type.
+type LightingTimers = {
+  internal: OnOffBaseServer.Internal;
+  delayedOffTimer: Timer;
+};
+
+// Lights and mounted switches run the matter.js OnWithTimedOff countdown. On
+// and Off set OnTime and OffWaitTime as the spec says (1.5.7.1, 1.5.7.2), so
+// the countdown never outlives a later Off. The timers sit outside the
+// transaction, so they change only after the command went through.
+class LightingOnOffServerBase extends OnOffServerBase.with("Lighting") {
+  private timedOn = false;
+
+  override on() {
+    const result = super.on();
+    // OnWithTimedOff keeps the OffWaitTime it was given (1.5.7.6.4)
+    if (this.state.onTime === 0 && !this.timedOn) {
+      this.timers.internal.delayedOffTimer?.stop();
+      applyPatchState(this.state, { offWaitTime: 0 });
+    }
+    return result;
+  }
+
+  override off() {
+    const result = super.off();
+    this.timers.internal.timedOnTimer?.stop();
+    applyPatchState(this.state, { onTime: 0 });
+    if (
+      this.state.offWaitTime > 0 &&
+      this.state.offWaitTime !== 0xffff &&
+      !this.timers.delayedOffTimer.isRunning
+    ) {
+      this.timers.delayedOffTimer.start();
+    }
+    return result;
+  }
+
+  // matter.js turns on through on(), where the On rule must not apply
+  override onWithTimedOff(request: OnOff.OnWithTimedOffRequest) {
+    this.timedOn = true;
+    try {
+      return super.onWithTimedOff(request);
+    } finally {
+      this.timedOn = false;
+    }
+  }
+
+  private get timers() {
+    return this as unknown as LightingTimers;
+  }
+}
+
+export function LightingOnOffServer(config: OnOffConfig = {}) {
+  return LightingOnOffServerBase.set({ config });
+}
+
+// Plug type endpoints need the Lighting feature, but its extra commands stay a
+// plain on or off here: no timed off and no global scene recall, so a
+// controller can never trigger a later off (disarm, close) on its own.
+class PlugOnOffServerBase extends OnOffServerBase.with("Lighting") {
+  override on() {
+    // Set by every OnOff command that turns it on, as the spec asks.
+    this.state.globalSceneControl = true;
+    return super.on();
+  }
+
+  override onWithTimedOff({ onOffControl }: OnOff.OnWithTimedOffRequest) {
+    // Turns on only from off. While on it would only restart the timer, which
+    // plugs do not run, so HA gets nothing.
+    if (onOffControl.acceptOnlyWhenOn || this.state.onOff) {
+      return;
+    }
+    return this.on();
+  }
+
+  // matter.js would apply the stored global scene and then call on() as well,
+  // so HA would get the on twice.
+  override onWithRecallGlobalScene() {
+    if (this.state.globalSceneControl) {
+      return;
+    }
+    return this.on();
+  }
+}
+
+export function PlugOnOffServer(config: OnOffConfig = {}) {
+  return PlugOnOffServerBase.set({ config });
 }
 
 export function setOptimisticOnOff(entityId: string, expectedOnOff: boolean) {

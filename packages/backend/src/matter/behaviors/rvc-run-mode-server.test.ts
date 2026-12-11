@@ -1,4 +1,5 @@
 import { ServiceArea } from "@matter/main/clusters";
+import { ModeBase } from "@matter/main/clusters/mode-base";
 import { describe, expect, it } from "vitest";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import {
@@ -163,6 +164,11 @@ describe("changeToMode(Cleaning) room order (#368)", () => {
       orderSelectedAreas: proto.orderSelectedAreas,
       trySetCurrentArea: proto.trySetCurrentArea,
       updateProgress: proto.updateProgress,
+      restoreParkedAreas: proto.restoreParkedAreas,
+      clearAreaProgress: proto.clearAreaProgress,
+      dispatchStart: proto.dispatchStart,
+      startOrRestore: proto.startOrRestore,
+      showRunning: proto.showRunning,
     };
 
     proto.changeToMode.call(ctx, { newMode: RvcSupportedRunMode.Cleaning });
@@ -196,5 +202,219 @@ describe("changeToMode(Cleaning) room order (#368)", () => {
     // so tracking has to follow that instead of the tap order.
     expect(session.activeAreas).toEqual([3, 4]);
     expect(serviceArea.state.currentArea).toBe(3);
+  });
+});
+
+describe("changeToMode(room mode) with a selection", () => {
+  it("does not fall back to cleanRoom when the area start throws", () => {
+    const endpoint = {};
+    const session = getSession(endpoint);
+    session.activeAreas = [];
+    const serviceArea = {
+      state: {
+        selectedAreas: [3],
+        currentArea: null as number | null,
+        progress: [] as ServiceArea.Progress[],
+      },
+    };
+    const calls: unknown[] = [];
+    const homeAssistant = {
+      state: { mapping: {} },
+      callAction: (a: unknown) => calls.push(a),
+    };
+    const ctx = {
+      endpoint,
+      state: {
+        currentMode: RvcSupportedRunMode.Idle,
+        supportedModes: [
+          { mode: RvcSupportedRunMode.Idle },
+          { mode: RvcSupportedRunMode.Cleaning },
+          { mode: 104 },
+        ],
+        config: {
+          start: () => {
+            throw new Error("dispatch failed");
+          },
+          cleanRoom: () => ({ action: "vacuum.clean_room_4" }),
+        },
+      },
+      agent: {
+        // biome-ignore lint/suspicious/noExplicitAny: stub
+        get: (beh: any) =>
+          beh === HomeAssistantEntityBehavior ? homeAssistant : serviceArea,
+      },
+      readCleanedAreaSqm: proto.readCleanedAreaSqm,
+      orderSelectedAreas: proto.orderSelectedAreas,
+      trySetCurrentArea: proto.trySetCurrentArea,
+      updateProgress: proto.updateProgress,
+      restoreParkedAreas: proto.restoreParkedAreas,
+      startOrRestore: proto.startOrRestore,
+      showRunning: proto.showRunning,
+      findAreaIdForMode: () => 4,
+    };
+
+    expect(() => proto.changeToMode.call(ctx, { newMode: 104 })).toThrow(
+      "dispatch failed",
+    );
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("changeToMode with nothing to send (#568)", () => {
+  function setup(selectedAreas: number[]) {
+    const endpoint = {};
+    const serviceArea = {
+      state: {
+        selectedAreas,
+        supportedAreas: [],
+        currentArea: 1 as number | null,
+        progress: [
+          { areaId: 1, status: ServiceArea.OperationalStatus.Operating },
+        ] as ServiceArea.Progress[],
+      },
+    };
+    const calls: unknown[] = [];
+    const homeAssistant = {
+      state: { mapping: {} },
+      callAction: (a: unknown) => calls.push(a),
+    };
+    const ctx = {
+      endpoint,
+      state: {
+        currentMode: RvcSupportedRunMode.Cleaning,
+        supportedModes: [
+          { mode: RvcSupportedRunMode.Idle },
+          { mode: RvcSupportedRunMode.Cleaning },
+          { mode: 104 },
+        ],
+        config: {
+          start: (): { action: string } | undefined => undefined,
+          cleanRoom: (): { action: string } | undefined => undefined,
+        },
+      },
+      agent: {
+        // biome-ignore lint/suspicious/noExplicitAny: stub
+        get: (beh: any) =>
+          beh === HomeAssistantEntityBehavior ? homeAssistant : serviceArea,
+      },
+      readCleanedAreaSqm: () => 40,
+      orderSelectedAreas: proto.orderSelectedAreas,
+      trySetCurrentArea: proto.trySetCurrentArea,
+      updateProgress: proto.updateProgress,
+      restoreParkedAreas: proto.restoreParkedAreas,
+      clearAreaProgress: proto.clearAreaProgress,
+      dispatchStart: proto.dispatchStart,
+      startOrRestore: proto.startOrRestore,
+      showRunning: () => calls.push("showRunning"),
+      findAreaIdForMode: () => 4,
+    };
+    // room 1 is being cleaned, room 6 queued after it
+    const session = getSession(endpoint);
+    session.activeAreas = [1, 6];
+    session.completedAreas = new Set([5]);
+    session.pendingDispatches = [
+      { areaId: 6, action: { action: "button.press", target: "button.r6" } },
+    ];
+    session.cleanedAreaBaseline = 12;
+    session.observedCleaning = true;
+    session.haCleaning = true;
+    const before = () => ({
+      session: structuredClone(session),
+      area: structuredClone(serviceArea.state),
+    });
+    return { ctx, calls, session, serviceArea, homeAssistant, before };
+  }
+
+  const failure = {
+    status: ModeBase.ModeChangeStatus.GenericFailure,
+    statusText: "Room not available",
+  };
+
+  it("a new selection without an action leaves the running job alone", () => {
+    for (const newMode of [104, RvcSupportedRunMode.Cleaning]) {
+      const { ctx, calls, session, serviceArea, before } = setup([2]);
+      const expected = before();
+      expect(proto.changeToMode.call(ctx, { newMode })).toEqual(failure);
+      expect(ctx.state.currentMode).toBe(RvcSupportedRunMode.Cleaning);
+      expect(calls).toEqual([]);
+      expect(session).toEqual(expected.session);
+      expect(serviceArea.state).toEqual(expected.area);
+    }
+  });
+
+  it("a room mode cleanRoom cannot resolve leaves the running job alone", () => {
+    const { ctx, calls, session, serviceArea, before } = setup([]);
+    const expected = before();
+    expect(proto.changeToMode.call(ctx, { newMode: 104 })).toEqual(failure);
+    expect(ctx.state.currentMode).toBe(RvcSupportedRunMode.Cleaning);
+    expect(calls).toEqual([]);
+    expect(session).toEqual(expected.session);
+    expect(serviceArea.state).toEqual(expected.area);
+  });
+
+  it("a start HA cannot take leaves the running job alone", () => {
+    const paths: [number, number[]][] = [
+      [104, [2]],
+      [RvcSupportedRunMode.Cleaning, [2]],
+      [104, []],
+    ];
+    for (const [newMode, selection] of paths) {
+      const { ctx, session, serviceArea, homeAssistant, before } =
+        setup(selection);
+      ctx.state.config.start = () => ({ action: "vacuum.start" });
+      ctx.state.config.cleanRoom = () => ({ action: "vacuum.clean_room" });
+      homeAssistant.callAction = () => {
+        throw new Error("Home Assistant is not reachable");
+      };
+      const expected = before();
+      expect(() => proto.changeToMode.call(ctx, { newMode })).toThrow(
+        "Home Assistant is not reachable",
+      );
+      expect(session).toEqual(expected.session);
+      expect(serviceArea.state).toEqual(expected.area);
+    }
+  });
+
+  it("parks the restored selection again", () => {
+    const { ctx, session, serviceArea, before } = setup([]);
+    session.parkedAreas = [3];
+    const expected = before();
+    expect(proto.changeToMode.call(ctx, { newMode: 104 })).toEqual(failure);
+    expect(session.parkedAreas).toEqual([3]);
+    expect(serviceArea.state).toEqual(expected.area);
+  });
+});
+
+describe("update while unavailable", () => {
+  it("keeps the room modes the stripped attributes no longer carry", () => {
+    const endpoint = {};
+    const roomModes = [
+      { label: "Idle", mode: RvcSupportedRunMode.Idle, modeTags: [] },
+      { label: "Cleaning", mode: RvcSupportedRunMode.Cleaning, modeTags: [] },
+      { label: "Kitchen", mode: 116, modeTags: [] },
+    ];
+    const ctx = {
+      endpoint,
+      state: {
+        currentMode: RvcSupportedRunMode.Idle,
+        supportedModes: roomModes,
+        config: {
+          getCurrentMode: () => RvcSupportedRunMode.Idle,
+          getSupportedModes: () => roomModes.slice(0, 2),
+        },
+      },
+      agent: {
+        get: () => {
+          throw new Error("no ServiceArea");
+        },
+      },
+      renameAreas: () => {},
+    };
+
+    proto.update.call(ctx, { state: { state: "unavailable", attributes: {} } });
+    expect(ctx.state.supportedModes).toEqual(roomModes);
+
+    proto.update.call(ctx, { state: { state: "docked", attributes: {} } });
+    expect(ctx.state.supportedModes).toEqual(roomModes.slice(0, 2));
   });
 });

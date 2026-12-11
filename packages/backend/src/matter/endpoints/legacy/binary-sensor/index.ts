@@ -12,6 +12,7 @@ import {
   ContactSensorType,
   ContactSensorWithBatteryType,
   DetectorContactSensorType,
+  DetectorContactSensorWithBatteryType,
 } from "./contact-sensor.js";
 import {
   MotionSensorType,
@@ -38,7 +39,9 @@ type CombinedType =
   | typeof MotionSensorType
   | typeof OccupancySensorType
   | typeof SmokeAlarmType
+  | typeof SmokeAlarmWithBatteryType
   | typeof CoAlarmType
+  | typeof CoAlarmWithBatteryType
   | typeof OnOffSensorType;
 
 const deviceClasses: Partial<Record<BinarySensorDeviceClass, CombinedType>> = {
@@ -80,6 +83,7 @@ const deviceClasses: Partial<Record<BinarySensorDeviceClass, CombinedType>> = {
 // Mapping from normal type to battery type
 const batteryTypes = new Map<CombinedType, CombinedType>([
   [ContactSensorType, ContactSensorWithBatteryType],
+  [DetectorContactSensorType, DetectorContactSensorWithBatteryType],
   [MotionSensorType, MotionSensorWithBatteryType],
   [OccupancySensorType, OccupancySensorWithBatteryType],
   [OnOffSensorType, OnOffSensorWithBatteryType],

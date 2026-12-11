@@ -1,15 +1,31 @@
+import type { Socket } from "node:dgram";
 import { Logger } from "@matter/general";
 import {
   type Connection,
   createConnection,
   createLongLivedTokenAuth,
 } from "home-assistant-js-websocket";
-import { RTCPeerConnection, type RTCRtpTransceiver } from "werift";
+import {
+  RTCPeerConnection,
+  type RTCRtpTransceiver,
+  useH264,
+  useOPUS,
+  usePCMU,
+} from "werift";
+import { errText } from "../../../utils/err-text.js";
 
 // Bridges an HA camera to a Matter controller. Both sides want to be the
 // offerer, so we run two werift peers per session and forward the tracks.
 
 const logger = Logger.get("CameraWebRtc");
+
+// werift offers VP8 only by default. Matter cameras stream H.264 and go2rtc
+// relays an H.264 camera without transcoding, so both peers speak H.264; RTP
+// is forwarded as is, both sides have to agree on the codec.
+const CODECS = {
+  video: [useH264()],
+  audio: [useOPUS(), usePCMU()],
+};
 
 // How long we wait for HA to answer a camera/webrtc/offer before giving up.
 const DEFAULT_HA_WEBRTC_TIMEOUT_MS = 15_000;
@@ -36,15 +52,8 @@ export interface WebRtcBridgeDeps {
 
 // Controller-supplied ICE config, mapped from the Matter ProvideOffer request.
 export interface ControllerIceConfig {
-  iceServers?: { urLs: string[]; username?: string; credential?: string }[];
+  iceServers?: { urls: string[]; username?: string; credential?: string }[];
   iceTransportPolicy?: string;
-}
-
-export interface MatterOffer {
-  /** SDP offer to hand to the Matter controller (ProvideAnswer flow). */
-  sdp: string;
-  /** Local ICE candidates gathered for the controller peer. */
-  iceCandidates: { candidate: string; sdpMid: string | null }[];
 }
 
 // Shape of the messages HA streams back on a camera/webrtc/offer subscription.
@@ -70,109 +79,49 @@ interface BridgeSession {
 }
 
 export class WebRtcBridge {
-  private connection?: Connection;
-  private readonly sessions = new Map<number, BridgeSession>();
+  // private fields: the devices API dumps every enumerable key of the camera state (#155)
+  #connection?: Promise<Connection>;
+  readonly #sessions = new Map<number, BridgeSession>();
+  readonly #mutedMicrophones = new Set<string>();
+  readonly #config: WebRtcBridgeConfig;
+  readonly #deps: WebRtcBridgeDeps;
 
-  constructor(
-    private readonly config: WebRtcBridgeConfig,
-    private readonly deps: WebRtcBridgeDeps = {},
-  ) {}
-
-  private async ha(): Promise<Connection> {
-    if (this.connection) return this.connection;
-    if (this.deps.connect) {
-      this.connection = await this.deps.connect(this.config);
-    } else {
-      const auth = createLongLivedTokenAuth(
-        this.config.haUrl,
-        this.config.haToken,
-      );
-      this.connection = await createConnection({ auth });
-    }
-    return this.connection;
+  constructor(config: WebRtcBridgeConfig, deps: WebRtcBridgeDeps = {}) {
+    this.#config = config;
+    this.#deps = deps;
   }
 
-  // We offer to the controller; it answers. Pulls HA media first, then forwards.
-  async startSession(
-    matterSessionId: number,
-    entityId: string,
-    ice?: ControllerIceConfig,
-  ): Promise<MatterOffer> {
-    const haPeer = new RTCPeerConnection();
-    const controllerPeer = new RTCPeerConnection(
-      this.controllerConfig(entityId, ice),
-    );
-    this.wireStateLogging(haPeer, "haPeer", entityId);
-    this.wireStateLogging(controllerPeer, "controllerPeer", entityId);
-
-    // Pre-add the sendonly transceivers so our own offer advertises media; a
-    // late addTransceiver (inside onTrack) never renegotiates and never sends.
-    const senders = new Map<string, RTCRtpTransceiver>();
-    // Video only: the AvStream cluster advertises no audio feature, and the
-    // deferred-offer path has no controller m-lines to constrain against.
-    senders.set(
-      "video",
-      controllerPeer.addTransceiver("video", { direction: "sendonly" }),
-    );
-    this.forwardHaTracks(haPeer, senders, entityId);
-
-    // Re-offer on an existing id: tear down the prior peers before replacing so
-    // we do not leak werift connections.
-    await this.closeExistingPeers(matterSessionId);
-    this.sessions.set(matterSessionId, { entityId, haPeer, controllerPeer });
-
-    try {
-      // 1) Offer to HA so HA answers and starts sending media to us.
-      haPeer.addTransceiver("video", { direction: "recvonly" });
-      haPeer.addTransceiver("audio", { direction: "recvonly" });
-      const haOffer = await haPeer.createOffer();
-      await haPeer.setLocalDescription(haOffer);
-      const haOfferSdp = this.localSdp(haPeer);
-      logger.info(`HA offer sent for ${entityId} (${haOfferSdp.length} chars)`);
-      const { answer, sessionId, unsubscribe } = await this.requestHaWebRtc(
-        entityId,
-        haOfferSdp,
-        haPeer,
-      );
-      const session = this.sessions.get(matterSessionId);
-      if (session) {
-        session.haSessionId = sessionId;
-        session.haUnsubscribe = unsubscribe;
-      }
-      await haPeer.setRemoteDescription({ type: "answer", sdp: answer });
-
-      // 2) Build the controller-facing offer (controller will ProvideAnswer).
-      const iceCandidates: { candidate: string; sdpMid: string | null }[] = [];
-      controllerPeer.onIceCandidate.subscribe((c) => {
-        if (c?.candidate)
-          iceCandidates.push({
-            candidate: c.candidate,
-            sdpMid: c.sdpMid ?? null,
+  // Concurrent sessions share one dial, a failed dial is retried by the next.
+  private ha(): Promise<Connection> {
+    if (!this.#connection) {
+      const dial = this.#deps.connect
+        ? this.#deps.connect(this.#config)
+        : createConnection({
+            auth: createLongLivedTokenAuth(
+              this.#config.haUrl,
+              this.#config.haToken,
+            ),
           });
+      const pending = dial.catch((err) => {
+        if (this.#connection === pending) this.#connection = undefined;
+        throw err;
       });
-      const controllerOffer = await controllerPeer.createOffer();
-      await controllerPeer.setLocalDescription(controllerOffer);
-      const sdp = this.localSdp(controllerPeer);
-      logger.info(
-        `controller offer created for ${entityId} (${sdp.length} chars)`,
-      );
-      return { sdp, iceCandidates };
-    } catch (err) {
-      logger.info(`startSession failed for ${entityId}: ${errText(err)}`);
-      await this.endSession(matterSessionId);
-      throw err;
+      this.#connection = pending;
     }
+    return this.#connection;
   }
 
   // ProvideOffer flow: controller sent its offer. Pull HA media, answer it.
   // Returning the answer to the controller is the unverified Requestor path.
+  // onLost runs when a peer's transport dies, default is endSession.
   async acceptControllerOffer(
     matterSessionId: number,
     entityId: string,
     controllerOfferSdp: string,
     ice?: ControllerIceConfig,
+    onLost: () => Promise<void> = () => this.endSession(matterSessionId),
   ): Promise<string> {
-    const haPeer = new RTCPeerConnection();
+    const haPeer = new RTCPeerConnection({ codecs: CODECS });
     const controllerPeer = new RTCPeerConnection(
       this.controllerConfig(entityId, ice),
     );
@@ -193,7 +142,9 @@ export class WebRtcBridge {
     // Re-offer on an existing id: tear down the prior peers before replacing so
     // we do not leak werift connections.
     await this.closeExistingPeers(matterSessionId);
-    this.sessions.set(matterSessionId, { entityId, haPeer, controllerPeer });
+    const session: BridgeSession = { entityId, haPeer, controllerPeer };
+    this.#sessions.set(matterSessionId, session);
+    this.endOnTransportLoss(matterSessionId, session, onLost);
 
     try {
       // Pull media from HA (we offer, HA answers).
@@ -201,6 +152,7 @@ export class WebRtcBridge {
       haPeer.addTransceiver("audio", { direction: "recvonly" });
       const haOffer = await haPeer.createOffer();
       await haPeer.setLocalDescription(haOffer);
+      growRecvBuffers(haPeer, entityId);
       const haOfferSdp = this.localSdp(haPeer);
       logger.info(`HA offer sent for ${entityId} (${haOfferSdp.length} chars)`);
       const { answer, sessionId, unsubscribe } = await this.requestHaWebRtc(
@@ -208,11 +160,8 @@ export class WebRtcBridge {
         haOfferSdp,
         haPeer,
       );
-      const session = this.sessions.get(matterSessionId);
-      if (session) {
-        session.haSessionId = sessionId;
-        session.haUnsubscribe = unsubscribe;
-      }
+      session.haSessionId = sessionId;
+      session.haUnsubscribe = unsubscribe;
       await haPeer.setRemoteDescription({ type: "answer", sdp: answer });
 
       // Answer the controller's offer.
@@ -241,7 +190,7 @@ export class WebRtcBridge {
     matterSessionId: number,
     sdp: string,
   ): Promise<void> {
-    const session = this.sessions.get(matterSessionId);
+    const session = this.#sessions.get(matterSessionId);
     if (!session) return;
     logger.debug(`controller answer applied for ${session.entityId}`);
     await session.controllerPeer.setRemoteDescription({ type: "answer", sdp });
@@ -254,7 +203,7 @@ export class WebRtcBridge {
     sdpMid: string | null,
     sdpMLineIndex?: number | null,
   ): Promise<void> {
-    const session = this.sessions.get(matterSessionId);
+    const session = this.#sessions.get(matterSessionId);
     if (!session) return;
     logger.debug(
       `controller ICE candidate for ${session.entityId}: ${candidate}`,
@@ -269,27 +218,20 @@ export class WebRtcBridge {
   // Close the peers of a session we are about to overwrite. Leaves no map
   // entry; the caller replaces it with fresh peers under the same id.
   private async closeExistingPeers(matterSessionId: number): Promise<void> {
-    const prior = this.sessions.get(matterSessionId);
+    const prior = this.#sessions.get(matterSessionId);
     if (!prior) return;
     logger.info(
       `replacing session ${matterSessionId} (${prior.entityId}), closing prior peers`,
     );
-    if (prior.haUnsubscribe) {
-      await Promise.resolve(prior.haUnsubscribe()).catch((err) =>
-        logger.debug(`HA unsubscribe failed: ${errText(err)}`),
-      );
-    }
-    await prior.haPeer.close().catch(() => {});
-    await prior.controllerPeer.close().catch(() => {});
-    // The old HA stream would keep running server-side, stop it too.
-    await this.stopHaStream(prior).catch(() => {});
+    // also stops the old HA stream, it would keep running server-side
+    await this.endSession(matterSessionId);
   }
 
   async endSession(matterSessionId: number): Promise<void> {
-    const session = this.sessions.get(matterSessionId);
+    const session = this.#sessions.get(matterSessionId);
     if (!session) return;
     logger.info(`ending session ${matterSessionId} (${session.entityId})`);
-    this.sessions.delete(matterSessionId);
+    this.#sessions.delete(matterSessionId);
     if (session.haUnsubscribe) {
       await Promise.resolve(session.haUnsubscribe()).catch((err) =>
         logger.debug(`HA unsubscribe failed: ${errText(err)}`),
@@ -315,13 +257,22 @@ export class WebRtcBridge {
     });
   }
 
+  // MicrophoneMuted: the relay cannot re-encode, so it stops the audio and the
+  // player hears silence.
+  setMicrophoneMuted(entityId: string, muted: boolean): void {
+    if (muted) this.#mutedMicrophones.add(entityId);
+    else this.#mutedMicrophones.delete(entityId);
+  }
+
   // Grab a still JPEG via HA's camera proxy (for CaptureSnapshot).
   async snapshot(entityId: string): Promise<Uint8Array> {
-    const url = `${this.config.haUrl}/api/camera_proxy/${entityId}`;
+    const url = `${this.#config.haUrl}/api/camera_proxy/${entityId}`;
     let res: Response;
     try {
+      // CaptureSnapshot holds the AV state lock while this runs
       res = await fetch(url, {
-        headers: { Authorization: `Bearer ${this.config.haToken}` },
+        headers: { Authorization: `Bearer ${this.#config.haToken}` },
+        signal: AbortSignal.timeout(haWebRtcTimeoutMs),
       });
     } catch (err) {
       logger.info(`snapshot fetch failed for ${entityId}: ${errText(err)}`);
@@ -337,11 +288,15 @@ export class WebRtcBridge {
   }
 
   async close(): Promise<void> {
-    for (const id of [...this.sessions.keys()]) {
+    for (const id of [...this.#sessions.keys()]) {
       await this.endSession(id);
     }
-    this.connection?.close();
-    this.connection = undefined;
+    const connection = this.#connection;
+    this.#connection = undefined;
+    void connection?.then(
+      (c) => c.close(),
+      () => {},
+    );
   }
 
   // Forward every track HA sends into the matching pre-added controller sender.
@@ -360,7 +315,9 @@ export class WebRtcBridge {
         return;
       }
       let firstLogged = false;
+      const muted = track.kind === "audio" ? this.#mutedMicrophones : undefined;
       track.onReceiveRtp.subscribe((rtp) => {
+        if (muted?.has(entityId)) return;
         if (!firstLogged) {
           firstLogged = true;
           logger.info(`first RTP forwarded for ${track.kind} (${entityId})`);
@@ -368,6 +325,32 @@ export class WebRtcBridge {
         transceiver.sender.sendRtp(rtp);
       });
     });
+  }
+
+  // No EndSession comes when a controller walks away or HA drops its end, so a
+  // dead transport ends the session. werift never leaves ICE "disconnected",
+  // it stops consent checks after ~6 s without an answer.
+  private endOnTransportLoss(
+    matterSessionId: number,
+    session: BridgeSession,
+    onLost: () => Promise<void>,
+  ): void {
+    const lost = (state: string) => {
+      if (state !== "disconnected" && state !== "failed" && state !== "closed")
+        return;
+      // our own endSession or a re-offer already took it out
+      if (this.#sessions.get(matterSessionId) !== session) return;
+      logger.info(
+        `session ${matterSessionId} transport ${state}, ending (${session.entityId})`,
+      );
+      void onLost().catch((err) =>
+        logger.debug(`session ${matterSessionId} end failed: ${errText(err)}`),
+      );
+    };
+    for (const peer of [session.haPeer, session.controllerPeer]) {
+      peer.connectionStateChange.subscribe(lost);
+      peer.iceConnectionStateChange.subscribe(lost);
+    }
   }
 
   // Log connection/ice state transitions (these events fire on change only).
@@ -391,7 +374,7 @@ export class WebRtcBridge {
     ice?: ControllerIceConfig,
   ): ConstructorParameters<typeof RTCPeerConnection>[0] | undefined {
     const iceServers = (ice?.iceServers ?? []).flatMap((s) =>
-      (s.urLs ?? []).map((url) => ({
+      (s.urls ?? []).map((url) => ({
         urls: url,
         username: s.username,
         credential: s.credential,
@@ -399,7 +382,7 @@ export class WebRtcBridge {
     );
     if (iceServers.length === 0) {
       logger.info(`controller peer using default ICE servers (${entityId})`);
-      return undefined;
+      return { codecs: CODECS };
     }
     const policy =
       ice?.iceTransportPolicy === "relay" || ice?.iceTransportPolicy === "all"
@@ -409,7 +392,9 @@ export class WebRtcBridge {
       `controller peer using ${iceServers.length} controller ICE server(s)` +
         `${policy ? ` policy=${policy}` : ""} (${entityId})`,
     );
-    return policy ? { iceServers, iceTransportPolicy: policy } : { iceServers };
+    return policy
+      ? { codecs: CODECS, iceServers, iceTransportPolicy: policy }
+      : { codecs: CODECS, iceServers };
   }
 
   private localSdp(peer: RTCPeerConnection): string {
@@ -510,6 +495,8 @@ export class WebRtcBridge {
             }
           },
           { type: "camera/webrtc/offer", entity_id: entityId, offer: offerSdp },
+          // a resubscribe after an HA reconnect would replay this stale offer
+          { resubscribe: false },
         )
         .then((unsub) => {
           unsubscribe = unsub;
@@ -517,12 +504,48 @@ export class WebRtcBridge {
           if (rejected) unsub();
         })
         .catch((err) => {
-          fail(err instanceof Error ? err : new Error(String(err)));
+          fail(err instanceof Error ? err : new Error(errText(err)));
         });
     });
 
     return { answer, sessionId, unsubscribe };
   }
+}
+
+// The kernel default UDP receive buffer (~208 KB) holds about 90 packets. A
+// 1440p keyframe from go2rtc arrives as a burst of several hundred, the rest is
+// dropped and the controller never gets a whole frame (#373). HAOS allows 4 MB,
+// other hosts cap it at their net.core.rmem_max.
+export const UDP_RECV_BUFFER = 4 * 1024 * 1024;
+
+// werift keeps its sockets internal: ice transport -> connection -> protocols
+export function growRecvBuffers(
+  peer: RTCPeerConnection,
+  entityId: string,
+): number[] {
+  const sizes: number[] = [];
+  for (const ice of peer.iceTransports) {
+    const { protocols = [] } = ice.connection as unknown as {
+      protocols?: { transport?: { socket?: Socket } }[];
+    };
+    for (const p of protocols) {
+      const socket = p.transport?.socket;
+      if (!socket) continue;
+      try {
+        // never shrink a host default that is already larger
+        if (socket.getRecvBufferSize() < UDP_RECV_BUFFER) {
+          socket.setRecvBufferSize(UDP_RECV_BUFFER);
+        }
+        sizes.push(socket.getRecvBufferSize());
+      } catch {
+        // socket closed or not bound yet
+      }
+    }
+  }
+  logger.info(
+    `HA peer UDP receive buffer ${sizes.length ? `${Math.min(...sizes)} bytes` : "unchanged"} (${entityId})`,
+  );
+  return sizes;
 }
 
 // Which media kinds a remote offer advertises, so the answer matches its
@@ -534,8 +557,4 @@ function offerKinds(sdp: string): ("video" | "audio")[] {
     kinds.push(m[1] as "video" | "audio");
   }
   return kinds;
-}
-
-function errText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }

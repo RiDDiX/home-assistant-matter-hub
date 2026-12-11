@@ -102,7 +102,6 @@
     "enterNewPassword": "新しいパスワード",
     "enableAuth": "認証を有効にする",
     "disableAuth": "認証を無効にする",
-    "disableAuthMessage": "この操作により、Web UI からパスワード保護が削除されます。ネットワーク上の誰でもブリッジ設定にアクセスでき、変更できるようになります。",
     "disableAuthConfirm": "認証を無効化",
     "usernamePasswordRequired": "ユーザー名とパスワードが必要です",
     "authSaveFailed": "認証設定の保存に失敗しました",
@@ -141,7 +140,9 @@
     "bridgeStatusRunning": "{{running}} 動作中",
     "bridgeStatusFailed": "{{failed}} 失敗",
     "devicesFailed": "{{count}} 失敗",
-    "uptimeFormat": "稼働時間 {{time}}"
+    "uptimeFormat": "稼働時間 {{time}}",
+    "deviceCount": "{{count}} デバイス",
+    "fabricCount": "{{count}} ファブリック"
   },
   "bridge": {
     "name": "ブリッジ名",
@@ -352,7 +353,8 @@
     "sortType": "デバイスタイプ",
     "sortName": "名前",
     "deviceCount": "{{count}} デバイス",
-    "filteredCount": "{{total}} 中 {{filtered}} のデバイス"
+    "filteredCount": "{{total}} 中 {{filtered}} のデバイス",
+    "fabricCount": "{{count}} ファブリック"
   },
   "diagnostics": {
     "title": "ライブ診断",
@@ -408,7 +410,6 @@
     "namePlaceholder": "玄関",
     "nameHelperText": "この認証情報の名前",
     "entityRequired": "エンティティIDが必要です",
-    "pinLength": "暗証番号は4-8桁である必要があります",
     "pinDigitsOnly": "暗証番号は数字のみでなければいけません",
     "saveFailed": "保存に失敗しました",
     "loadFailed": "認証情報の読み込みに失敗しました",
@@ -466,7 +467,6 @@
     "configBackupNote": "ブリッジは復元後に再コミッションする必要があります。",
     "fullBackup": "完全バックアップ（識別付き）",
     "fullBackupDesc": "Matter の識別ファイル（キーペア、ファブリック認証情報）を含みます。",
-    "fullBackupWarning": "復元全体にわたって、コミッショニングの状態を保持します。共有しないでください！",
     "restoreFromBackup": "バックアップから復元",
     "restoreDesc": "以前に作成したバックアップファイルをアップロードして、ブリッジと設定を復元します。",
     "restoreTitle": "バックアップを復元",
@@ -497,8 +497,7 @@
     "settings": "バックアップの設定",
     "autoBackupLabel": "自動バックアップ",
     "autoBackupDesc": "アプリがシャットダウンまたは再起動した際に、自動的に完全バックアップを作成します。",
-    "retentionCount": "バックアップの保持数",
-    "retentionCountDesc": "バックアップの保持数(古い物から自動的に削除されます)"
+    "retentionCount": "バックアップの保持数"
   },
   "networkMap": {
     "title": "ネットワークマップ",
@@ -540,13 +539,14 @@
     "stepReview": "確認と作成",
     "autoCompose": "自動構成デバイス",
     "autoForceSyncFlag": "自動強制同期",
-    "invertCover": "カバーの方向を反転",
-    "invertCoverDescription": "カバーの開閉の方向を逆にします。Matterコントローラでカバーの位置が間違って表示される場合に使用してください。",
+    "invertCover": "カバーの開閉を入れ替え",
+    "invertCoverDescription": "このブリッジのすべてのカバーで開く/閉じるコマンドを入れ替え、Home Assistantのパーセント値を報告します。パーセント値だけが逆の場合は、代わりにブリッジの機能フラグで「Use Home Assistant Percentage for Covers」を使用してください。",
     "includeHidden": "非表示のエンティティを含める",
     "includeHiddenDescription": "Home Assistantで非表示となっているエンティティも公開します。",
     "bridgeName": "ブリッジ名",
     "portLabel": "ポート",
     "portAutoAssign": "自動的に次に利用可能なポートが割り当てられます",
+    "portInvalid": "1から65535までのポートを入力してください。",
     "nameRequired": "ブリッジ名を入力してください",
     "createFailed": "ブリッジの作成に失敗しました",
     "bridgeInfoDescription": "ブリッジの名前とポートを指定してください。",

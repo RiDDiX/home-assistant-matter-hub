@@ -23,13 +23,14 @@ export function shouldSuppressError(error: unknown): boolean {
   return (
     msg.includes("Connection lost") ||
     msg.includes("Endpoint storage inaccessible") ||
-    msg.includes("Invalid intervalMs") ||
+    msg.includes("Invalid interval") ||
     msg.includes("generalDiagnostics") ||
     msg.includes("Behaviors have errors") ||
     msg.includes("TransactionDestroyedError") ||
     msg.includes("DestroyedDependencyError") ||
     msg.includes("UninitializedDependencyError") ||
     msg.includes("mutex-closed") ||
+    msg.includes("mutex is closed") ||
     msg.includes("not a node and is not owned") ||
     msg.includes("aggregator.") ||
     AGGREGATOR_PATH_RE.test(msg)
@@ -40,7 +41,7 @@ export function shouldSuppressError(error: unknown): boolean {
 export function isIsolatableError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error);
   return (
-    msg.includes("Invalid intervalMs") ||
+    msg.includes("Invalid interval") ||
     msg.includes("Behaviors have errors") ||
     msg.includes("TransactionDestroyedError") ||
     msg.includes("DestroyedDependencyError") ||

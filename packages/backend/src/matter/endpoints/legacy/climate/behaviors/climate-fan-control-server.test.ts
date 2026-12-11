@@ -58,6 +58,119 @@ describe("climate fan rocking", () => {
       rockSettingToSwingMode({ rockLeftRight: true, rockUpDown: true }),
     ).toBe("both");
   });
+
+  // Rocking sent the literals "vertical"/"off", which HA rejects for entities
+  // declaring other swing modes, so the toggle did nothing.
+  it("sends the entity's declared swing modes", () => {
+    const set = (modes: string[], setting: Record<string, boolean>) =>
+      climateFanControlConfig.setRockSetting?.(
+        setting,
+        agentFor({ swing_modes: modes }),
+      );
+    expect(set(["on", "off"], { rockUpDown: true })).toEqual({
+      action: "climate.set_swing_mode",
+      data: { swing_mode: "on" },
+    });
+    expect(set(["stopped", "fixedTop", "rangeFull"], {})).toEqual({
+      action: "climate.set_swing_mode",
+      data: { swing_mode: "stopped" },
+    });
+    expect(
+      set(["stopped", "fixedTop", "rangeFull"], { rockUpDown: true }),
+    ).toEqual({
+      action: "climate.set_swing_mode",
+      data: { swing_mode: "fixedTop" },
+    });
+    expect(
+      set(["Off", "Vertical", "Horizontal"], { rockLeftRight: true }),
+    ).toEqual({
+      action: "climate.set_swing_mode",
+      data: { swing_mode: "Horizontal" },
+    });
+    expect(
+      set(["off", "vertical"], { rockLeftRight: true, rockUpDown: true }),
+    ).toEqual({
+      action: "climate.set_swing_mode",
+      data: { swing_mode: "vertical" },
+    });
+  });
+
+  it("sends nothing when no declared mode fits", () => {
+    expect(
+      climateFanControlConfig.setRockSetting?.(
+        {},
+        agentFor({ swing_modes: ["vertical", "horizontal"] }),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("keeps the historic literals when no swing modes are declared", () => {
+    expect(climateFanControlConfig.setRockSetting?.({}, agentFor({}))).toEqual({
+      action: "climate.set_swing_mode",
+      data: { swing_mode: "off" },
+    });
+  });
+
+  it("reads any declared mode that is not off-like as rocking", () => {
+    const rock = (mode: string) =>
+      climateFanControlConfig.getRockSetting?.(
+        {
+          attributes: { swing_mode: mode },
+        } as unknown as HomeAssistantEntityState,
+        agentFor({}),
+      );
+    expect(rock("on")).toEqual({ rockUpDown: true });
+    expect(rock("stopped")).toEqual({});
+    expect(rock("horizontal")).toEqual({ rockLeftRight: true });
+  });
+});
+
+// #442: percentSetting 0 sent the literal fan_mode "off", which almost no
+// climate entity declares, so the slider's bottom position failed silently.
+describe("climate fan speed zero (#442)", () => {
+  it("clamps to the slowest declared speed", () => {
+    const agent = agentFor({ fan_modes: ["High", "Mid", "Low"] });
+    expect(climateFanControlConfig.turnOff(undefined, agent)).toEqual({
+      action: "climate.set_fan_mode",
+      data: { fan_mode: "Low" },
+    });
+  });
+
+  it("prefers an entity-declared off-like mode in its own spelling", () => {
+    const agent = agentFor({ fan_modes: ["Off", "Low", "High"] });
+    expect(climateFanControlConfig.turnOff(undefined, agent)).toEqual({
+      action: "climate.set_fan_mode",
+      data: { fan_mode: "Off" },
+    });
+  });
+
+  it("never clamps to auto", () => {
+    const agent = agentFor({ fan_modes: ["Auto", "Low", "High"] });
+    expect(climateFanControlConfig.turnOff(undefined, agent)).toEqual({
+      action: "climate.set_fan_mode",
+      data: { fan_mode: "Low" },
+    });
+  });
+
+  it("ranks percent-style fan modes to find the slowest", () => {
+    const agent = agentFor({ fan_modes: ["100%", "60%", "20%"] });
+    expect(climateFanControlConfig.turnOff(undefined, agent)).toEqual({
+      action: "climate.set_fan_mode",
+      data: { fan_mode: "20%" },
+    });
+  });
+
+  it("keeps the historic literal for entities without fan modes", () => {
+    const agent = agentFor({});
+    expect(climateFanControlConfig.turnOff(undefined, agent)).toEqual({
+      action: "climate.set_fan_mode",
+      data: { fan_mode: "off" },
+    });
+  });
+
+  it("does not drive OnOff from speed", () => {
+    expect(climateFanControlConfig.syncOnOffWithSpeed).toBe(false);
+  });
 });
 
 // #436 review: the Auto feature gate matches fan modes case-insensitively,

@@ -61,7 +61,10 @@ export function VacuumDevice(
   const cleanAreaRooms = homeAssistantEntity.mapping?.cleanAreaRooms;
   let device = VacuumEndpointType.with(
     cleanAreaRooms && cleanAreaRooms.length > 0
-      ? createCleanAreaRvcRunModeServer(cleanAreaRooms)
+      ? createCleanAreaRvcRunModeServer(
+          cleanAreaRooms,
+          homeAssistantEntity.mapping?.disableCustomAreaRoomModes,
+        )
       : createVacuumRvcRunModeServer(
           attributes,
           false,
@@ -123,11 +126,11 @@ export function VacuumDevice(
     );
     device = device.with(
       createVacuumRvcCleanModeServer(
-        attributes,
         fanSpeedList,
         mopIntensityList,
         cleaningModeOptions,
         homeAssistantEntity.mapping?.customFanSpeedTags,
+        homeAssistantEntity.mapping?.vacuumDirectModeChange,
       ),
     );
   } else {
