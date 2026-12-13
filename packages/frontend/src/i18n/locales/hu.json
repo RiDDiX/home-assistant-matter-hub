@@ -389,7 +389,8 @@
     "enable": "Engedélyezés",
     "disable": "Letiltás",
     "confirmDeleteTitle": "Hitelesítő adat törlése",
-    "confirmDeleteMessage": "Ez véglegesen törli a(z) {{entity}} PIN-kód hitelesítő adatát. Ez nem vonható vissza."
+    "confirmDeleteMessage": "Ez véglegesen törli a(z) {{entity}} PIN-kód hitelesítő adatát. Ez nem vonható vissza.",
+    "matterSlot": "Matter vezérlő állította be, {{slot}}. felhasználó"
   },
   "labels": {
     "title": "Szűrő referencia",

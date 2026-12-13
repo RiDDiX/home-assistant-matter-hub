@@ -420,7 +420,8 @@
     "enable": "Activer",
     "disable": "Désactiver",
     "confirmDeleteTitle": "Supprimer l'identifiant",
-    "confirmDeleteMessage": "Cela supprimera définitivement l'identifiant PIN de {{entity}}. Cette action est irréversible."
+    "confirmDeleteMessage": "Cela supprimera définitivement l'identifiant PIN de {{entity}}. Cette action est irréversible.",
+    "matterSlot": "Créé par un contrôleur Matter, utilisateur {{slot}}"
   },
   "labels": {
     "title": "Référence des filtres",

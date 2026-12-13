@@ -287,5 +287,8 @@
   },
   "devices": {
     "fabricCount": "{{count}} Fabrics"
+  },
+  "lockCredentials": {
+    "matterSlot": "Impostato da un controller Matter, utente {{slot}}"
   }
 }

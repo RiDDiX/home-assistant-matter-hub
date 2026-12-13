@@ -197,7 +197,9 @@ export const LockCredentialsPage = () => {
     pinCode: string,
     name: string,
   ) => {
-    const existing = credentials.find((c) => c.entityId === entityId);
+    const existing = credentials.find(
+      (c) => c.entityId === entityId && c.slot === 1,
+    );
     await updateLockCredential(entityId, {
       entityId,
       pinCode,
@@ -209,14 +211,15 @@ export const LockCredentialsPage = () => {
     await loadCredentials();
   };
 
-  const [pendingDeleteEntity, setPendingDeleteEntity] = useState<string | null>(
-    null,
-  );
+  const [pendingDelete, setPendingDelete] = useState<{
+    entityId: string;
+    slot: number;
+  } | null>(null);
 
-  const handleDelete = async (entityId: string) => {
-    setPendingDeleteEntity(null);
+  const handleDelete = async (entityId: string, slot: number) => {
+    setPendingDelete(null);
     try {
-      await deleteLockCredential(entityId);
+      await deleteLockCredential(entityId, slot);
       await loadCredentials();
     } catch (err) {
       setError(
@@ -230,6 +233,7 @@ export const LockCredentialsPage = () => {
       await toggleLockCredentialEnabled(
         credential.entityId,
         !credential.enabled,
+        credential.slot,
       );
       await loadCredentials();
     } catch (err) {
@@ -304,56 +308,26 @@ export const LockCredentialsPage = () => {
       ) : (
         <Card>
           <List>
-            {credentials.map((credential, index) => (
-              <ListItem
-                key={credential.entityId}
-                divider={index < credentials.length - 1}
-                disablePadding
-                sx={{ "& > .MuiListItemButton-root": { pr: 15 } }}
-                secondaryAction={
-                  <Stack direction="row" alignItems="center" spacing={1}>
-                    <Tooltip
-                      title={
-                        credential.enabled
-                          ? t("lockCredentials.disable")
-                          : t("lockCredentials.enable")
-                      }
-                    >
-                      <Switch
-                        checked={credential.enabled}
-                        onChange={() => handleToggleEnabled(credential)}
-                        slotProps={{
-                          input: {
-                            "aria-label": `${t("common.enabled")}: ${credential.name || credential.entityId}`,
-                          },
-                        }}
-                      />
-                    </Tooltip>
-                    <Tooltip title={t("common.delete")}>
-                      <IconButton
-                        edge="end"
-                        onClick={() =>
-                          setPendingDeleteEntity(credential.entityId)
-                        }
-                        aria-label={`${t("common.delete")}: ${credential.name || credential.entityId}`}
-                      >
-                        <DeleteIcon />
-                      </IconButton>
-                    </Tooltip>
-                  </Stack>
-                }
-              >
-                <ListItemButton onClick={() => handleEdit(credential)}>
+            {credentials.map((credential, index) => {
+              // slots 2..10 come from Matter controllers, the form edits slot 1
+              const matterSlot = credential.slot > 1;
+              const name = credential.name || credential.userName;
+              const slotText = matterSlot
+                ? t("lockCredentials.matterSlot", { slot: credential.slot })
+                : "";
+              const label = `${name || credential.entityId}${slotText && `, ${slotText}`}`;
+              const content = (
+                <>
                   <ListItemIcon>
                     <LockIcon
                       color={credential.enabled ? "primary" : "disabled"}
                     />
                   </ListItemIcon>
                   <ListItemText
-                    primary={credential.name || credential.entityId}
+                    primary={name || credential.entityId}
                     secondary={
                       <>
-                        {credential.name && (
+                        {name && (
                           <Typography
                             component="span"
                             variant="body2"
@@ -367,17 +341,81 @@ export const LockCredentialsPage = () => {
                             component="span"
                             variant="body2"
                             color="text.secondary"
-                            sx={{ ml: credential.name ? 2 : 0 }}
+                            sx={{ ml: name ? 2 : 0 }}
                           >
                             {t("lockCredentials.pinMasked")}
+                          </Typography>
+                        )}
+                        {slotText && (
+                          <Typography
+                            component="span"
+                            variant="body2"
+                            color="text.secondary"
+                            sx={{ display: "block" }}
+                          >
+                            {slotText}
                           </Typography>
                         )}
                       </>
                     }
                   />
-                </ListItemButton>
-              </ListItem>
-            ))}
+                </>
+              );
+              return (
+                <ListItem
+                  key={`${credential.entityId}:${credential.slot}`}
+                  divider={index < credentials.length - 1}
+                  disablePadding={!matterSlot}
+                  sx={{
+                    pr: matterSlot ? 15 : undefined,
+                    "& > .MuiListItemButton-root": { pr: 15 },
+                  }}
+                  secondaryAction={
+                    <Stack direction="row" alignItems="center" spacing={1}>
+                      <Tooltip
+                        title={
+                          credential.enabled
+                            ? t("lockCredentials.disable")
+                            : t("lockCredentials.enable")
+                        }
+                      >
+                        <Switch
+                          checked={credential.enabled}
+                          onChange={() => handleToggleEnabled(credential)}
+                          slotProps={{
+                            input: {
+                              "aria-label": `${t("common.enabled")}: ${label}`,
+                            },
+                          }}
+                        />
+                      </Tooltip>
+                      <Tooltip title={t("common.delete")}>
+                        <IconButton
+                          edge="end"
+                          onClick={() =>
+                            setPendingDelete({
+                              entityId: credential.entityId,
+                              slot: credential.slot,
+                            })
+                          }
+                          aria-label={`${t("common.delete")}: ${label}`}
+                        >
+                          <DeleteIcon />
+                        </IconButton>
+                      </Tooltip>
+                    </Stack>
+                  }
+                >
+                  {matterSlot ? (
+                    content
+                  ) : (
+                    <ListItemButton onClick={() => handleEdit(credential)}>
+                      {content}
+                    </ListItemButton>
+                  )}
+                </ListItem>
+              );
+            })}
           </List>
         </Card>
       )}
@@ -391,17 +429,21 @@ export const LockCredentialsPage = () => {
         isEdit={!!editCredential}
       />
       <ConfirmDialog
-        open={pendingDeleteEntity !== null}
+        open={pendingDelete !== null}
         title={t("lockCredentials.confirmDeleteTitle")}
         message={t("lockCredentials.confirmDeleteMessage", {
-          entity: pendingDeleteEntity ?? "",
+          entity:
+            pendingDelete && pendingDelete.slot > 1
+              ? `${pendingDelete.entityId}, ${t("lockCredentials.matterSlot", { slot: pendingDelete.slot })}`
+              : (pendingDelete?.entityId ?? ""),
         })}
         confirmLabel={t("common.delete")}
         confirmColor="error"
         onConfirm={() => {
-          if (pendingDeleteEntity) handleDelete(pendingDeleteEntity);
+          if (pendingDelete)
+            handleDelete(pendingDelete.entityId, pendingDelete.slot);
         }}
-        onCancel={() => setPendingDeleteEntity(null)}
+        onCancel={() => setPendingDelete(null)}
       />
     </Box>
   );

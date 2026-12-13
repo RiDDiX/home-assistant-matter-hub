@@ -40,13 +40,16 @@ const stored = {
   updatedAt: 1,
 };
 
+const exclusive = (_entityId: string, fn: () => Promise<unknown>) => fn();
+
 describe("PUT /:entityId", () => {
   it("checks the PIN against the lock's mapped length bounds", async () => {
     const setCredential = vi.fn().mockResolvedValue(stored);
+    const matchingSlots = vi.fn().mockResolvedValue([]);
     const mappingsOf = () => [{ lockPinMinLength: 10, lockPinMaxLength: 12 }];
 
     const short = await request(
-      { setCredential },
+      { setCredential, matchingSlots, exclusive } as never,
       "PUT",
       "lock.front",
       { pinCode: "12345678" },
@@ -56,7 +59,7 @@ describe("PUT /:entityId", () => {
     expect((await short.json()).error).toContain("between 10 and 12");
 
     const ok = await request(
-      { setCredential },
+      { setCredential, matchingSlots, exclusive } as never,
       "PUT",
       "lock.front",
       { pinCode: "1234567890" },
@@ -81,7 +84,7 @@ describe("PATCH /:entityId/enabled", () => {
     const toggleEnabled = vi.fn().mockResolvedValue(stored);
     for (const body of [{}, { enabled: "false" }]) {
       const res = await request(
-        { toggleEnabled },
+        { toggleEnabled, exclusive } as never,
         "PATCH",
         "lock.front/enabled",
         body,
@@ -91,7 +94,7 @@ describe("PATCH /:entityId/enabled", () => {
     expect(toggleEnabled).not.toHaveBeenCalled();
 
     const res = await request(
-      { toggleEnabled },
+      { toggleEnabled, exclusive } as never,
       "PATCH",
       "lock.front/enabled",
       {
@@ -99,6 +102,96 @@ describe("PATCH /:entityId/enabled", () => {
       },
     );
     expect(res.status).toBe(200);
-    expect(toggleEnabled).toHaveBeenCalledWith("lock.front", false);
+    expect(toggleEnabled).toHaveBeenCalledWith("lock.front", false, 1);
+  });
+});
+
+describe("slots", () => {
+  it("lists every slot without the hash or salt", async () => {
+    const getAllCredentials = () => [
+      { ...stored, entityId: "lock.side" },
+      { ...stored, slot: 2, userName: "Guest" },
+      stored,
+    ];
+    const res = await request({ getAllCredentials }, "GET", "", undefined);
+    const { credentials } = await res.json();
+    expect(
+      credentials.map((c: { entityId: string; slot: number }) => [
+        c.entityId,
+        c.slot,
+      ]),
+    ).toEqual([
+      ["lock.front", 1],
+      ["lock.front", 2],
+      ["lock.side", 1],
+    ]);
+    expect(credentials[1].userName).toBe("Guest");
+    for (const credential of credentials) {
+      expect(Object.keys(credential)).not.toContain("pinCodeHash");
+      expect(Object.keys(credential)).not.toContain("pinCodeSalt");
+    }
+  });
+
+  it("deletes and toggles the slot the query names", async () => {
+    const deleteCredential = vi.fn().mockResolvedValue(undefined);
+    const toggleEnabled = vi.fn().mockResolvedValue({ ...stored, slot: 2 });
+    const storage = { deleteCredential, toggleEnabled, exclusive } as never;
+    expect(
+      (await request(storage, "DELETE", "lock.front?slot=2", undefined)).status,
+    ).toBe(200);
+    expect(deleteCredential).toHaveBeenCalledWith("lock.front", 2);
+    const res = await request(storage, "PATCH", "lock.front/enabled?slot=2", {
+      enabled: false,
+    });
+    expect(res.status).toBe(200);
+    expect((await res.json()).slot).toBe(2);
+    expect(toggleEnabled).toHaveBeenCalledWith("lock.front", false, 2);
+
+    for (const slot of ["0", "11", "abc"]) {
+      expect(
+        (await request(storage, "DELETE", `lock.front?slot=${slot}`, undefined))
+          .status,
+      ).toBe(400);
+      expect(
+        (
+          await request(storage, "PATCH", `lock.front/enabled?slot=${slot}`, {
+            enabled: true,
+          })
+        ).status,
+      ).toBe(400);
+    }
+    expect(deleteCredential).toHaveBeenCalledTimes(1);
+    expect(toggleEnabled).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the slot the query names", async () => {
+    const getCredential = (_entityId: string, slot = 1) =>
+      slot === 2 ? { ...stored, slot: 2 } : undefined;
+    const storage = { getCredential } as never;
+    const res = await request(storage, "GET", "lock.front?slot=2", undefined);
+    expect(res.status).toBe(200);
+    expect((await res.json()).slot).toBe(2);
+    expect(
+      (await request(storage, "GET", "lock.front?slot=3", undefined)).status,
+    ).toBe(404);
+    expect(
+      (await request(storage, "GET", "lock.front?slot=0", undefined)).status,
+    ).toBe(400);
+  });
+
+  it("refuses a PIN another slot already uses", async () => {
+    const setCredential = vi.fn().mockResolvedValue(stored);
+    const matchingSlots = vi.fn().mockResolvedValue([2]);
+    const res = await request(
+      { setCredential, matchingSlots, exclusive } as never,
+      "PUT",
+      "lock.front",
+      { pinCode: "1234" },
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe(
+      "PIN is already used by another user of this lock",
+    );
+    expect(setCredential).not.toHaveBeenCalled();
   });
 });

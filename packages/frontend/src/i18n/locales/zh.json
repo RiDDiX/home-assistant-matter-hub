@@ -287,5 +287,8 @@
   },
   "devices": {
     "fabricCount": "{{count}} Fabrics"
+  },
+  "lockCredentials": {
+    "matterSlot": "由 Matter 控制器设置，用户 {{slot}}"
   }
 }

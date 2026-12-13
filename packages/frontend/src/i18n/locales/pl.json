@@ -370,7 +370,8 @@
     "enable": "Włącz",
     "disable": "Wyłącz",
     "confirmDeleteTitle": "Usuń dane dostępu",
-    "confirmDeleteMessage": "To trwale usunie kod PIN dla {{entity}}. Operacji nie można cofnąć."
+    "confirmDeleteMessage": "To trwale usunie kod PIN dla {{entity}}. Operacji nie można cofnąć.",
+    "matterSlot": "Ustawiony przez kontroler Matter, użytkownik {{slot}}"
   },
   "labels": {
     "title": "Referencja filtrów",

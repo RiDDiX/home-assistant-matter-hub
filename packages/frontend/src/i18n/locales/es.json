@@ -370,7 +370,8 @@
     "enable": "Habilitar",
     "disable": "Deshabilitar",
     "confirmDeleteTitle": "Eliminar credencial",
-    "confirmDeleteMessage": "Esto eliminará permanentemente la credencial PIN para {{entity}}. Esto no se puede deshacer."
+    "confirmDeleteMessage": "Esto eliminará permanentemente la credencial PIN para {{entity}}. Esto no se puede deshacer.",
+    "matterSlot": "Creado por un controlador Matter, usuario {{slot}}"
   },
   "labels": {
     "title": "Referencia de filtros",

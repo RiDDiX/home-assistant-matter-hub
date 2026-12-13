@@ -1,9 +1,11 @@
 import type { LockCredential } from "@home-assistant-matter-hub/common";
 import { DoorLock } from "@matter/main/clusters";
+import { Status } from "@matter/main/types";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { LockCredentialStorage } from "../../services/storage/lock-credential-storage.js";
+import { LockCredentialStorage } from "../../services/storage/lock-credential-storage.js";
 import {
   applyClearCredential,
+  applyClearUser,
   applySetCredential,
   applySetUser,
   buildGetCredentialStatusResponse,
@@ -28,8 +30,23 @@ class FakeStorage {
     return this.credentials.has(entityId);
   }
 
-  getCredential(entityId: string): LockCredential | undefined {
-    return this.credentials.get(entityId);
+  // Only slot 1, the passthrough capacity these tests run with.
+  getSlots(entityId: string): number[] {
+    return this.credentials.has(entityId) ? [1] : [];
+  }
+
+  getCredential(entityId: string, slot = 1): LockCredential | undefined {
+    return slot === 1 ? this.credentials.get(entityId) : undefined;
+  }
+
+  async matchingSlots(entityId: string, pin: string): Promise<number[]> {
+    return this.credentials.get(entityId)?.pinCodeHash === `hash:${pin}`
+      ? [1]
+      : [];
+  }
+
+  exclusive<T>(_entityId: string, fn: () => Promise<T>): Promise<T> {
+    return fn();
   }
 
   async setCredential(request: SetCredentialArgs): Promise<LockCredential> {
@@ -92,8 +109,9 @@ const ENTITY = "lock.front_door";
 const PIN_LENGTHS = { min: 4, max: 8 };
 
 describe("normalizeSupportedIndex", () => {
-  it("maps 0 (allocate any free slot) to the single supported slot", () => {
-    expect(normalizeSupportedIndex(0)).toBe(1);
+  // 0 only means "pick one" as SetCredential's credentialIndex.
+  it("rejects 0", () => {
+    expect(normalizeSupportedIndex(0)).toBeNull();
   });
 
   it("accepts the single supported slot 1", () => {
@@ -230,7 +248,7 @@ describe("applySetCredential", () => {
       undefined,
       PIN_LENGTHS,
     );
-    expect(response.status).toBe(0x01);
+    expect(response.status).toBe(Status.InvalidCommand);
     expect(response.userIndex).toBeNull();
     expect(storage.hasCredential(ENTITY)).toBe(false);
   });
@@ -274,7 +292,7 @@ describe("applySetCredential", () => {
       undefined,
       PIN_LENGTHS,
     );
-    expect(response.status).toBe(0x01);
+    expect(response.status).toBe(Status.InvalidCommand);
   });
 });
 
@@ -498,47 +516,79 @@ describe("applyClearCredential", () => {
   });
 
   it("clears the PIN when credential is null (clear-all)", async () => {
-    await applyClearCredential(makeEnv(storage), ENTITY, { credential: null });
+    await applyClearCredential(
+      makeEnv(storage),
+      ENTITY,
+      { credential: null },
+      undefined,
+      1,
+    );
     expect(storage.hasCredential(ENTITY)).toBe(false);
   });
 
   it("clears the PIN for a supported credentialIndex (1)", async () => {
-    await applyClearCredential(makeEnv(storage), ENTITY, {
-      credential: {
-        credentialType: DoorLock.CredentialType.Pin,
-        credentialIndex: 1,
+    await applyClearCredential(
+      makeEnv(storage),
+      ENTITY,
+      {
+        credential: {
+          credentialType: DoorLock.CredentialType.Pin,
+          credentialIndex: 1,
+        },
       },
-    });
+      undefined,
+      1,
+    );
     expect(storage.hasCredential(ENTITY)).toBe(false);
   });
 
   it("clears the PIN for the clear-all index 0xfffe", async () => {
-    await applyClearCredential(makeEnv(storage), ENTITY, {
-      credential: {
-        credentialType: DoorLock.CredentialType.Pin,
-        credentialIndex: 0xfffe,
+    await applyClearCredential(
+      makeEnv(storage),
+      ENTITY,
+      {
+        credential: {
+          credentialType: DoorLock.CredentialType.Pin,
+          credentialIndex: 0xfffe,
+        },
       },
-    });
+      undefined,
+      1,
+    );
     expect(storage.hasCredential(ENTITY)).toBe(false);
   });
 
-  it("does NOT delete when credentialIndex is unsupported", async () => {
-    await applyClearCredential(makeEnv(storage), ENTITY, {
-      credential: {
-        credentialType: DoorLock.CredentialType.Pin,
-        credentialIndex: 9,
-      },
-    });
+  it("refuses a credentialIndex outside the supported range", async () => {
+    await expect(
+      applyClearCredential(
+        makeEnv(storage),
+        ENTITY,
+        {
+          credential: {
+            credentialType: DoorLock.CredentialType.Pin,
+            credentialIndex: 9,
+          },
+        },
+        undefined,
+        1,
+      ),
+    ).rejects.toMatchObject({ code: Status.InvalidCommand });
     expect(storage.hasCredential(ENTITY)).toBe(true);
   });
 
   it("does NOT delete for a non-PIN credential type", async () => {
-    await applyClearCredential(makeEnv(storage), ENTITY, {
-      credential: {
-        credentialType: DoorLock.CredentialType.Rfid,
-        credentialIndex: 1,
+    await applyClearCredential(
+      makeEnv(storage),
+      ENTITY,
+      {
+        credential: {
+          credentialType: DoorLock.CredentialType.Rfid,
+          credentialIndex: 1,
+        },
       },
-    });
+      undefined,
+      1,
+    );
     expect(storage.hasCredential(ENTITY)).toBe(true);
   });
 });
@@ -770,8 +820,393 @@ describe("physical programming failures", () => {
         ENTITY,
         { credential: null } as never,
         failing,
+        3,
       ),
-    ).rejects.toThrow();
+    ).rejects.toThrow("Could not clear the PIN on the lock");
     expect(storage.hasCredential(ENTITY)).toBe(true);
+  });
+});
+
+describe("multiple PIN users (#583)", () => {
+  const entityId = "lock.front";
+  const CAPACITY = 10;
+  const { Add, Modify } = DoorLock.DataOperationType;
+
+  async function setup(credentials: unknown[] = []) {
+    const storage = new LockCredentialStorage({
+      createContext: () => ({
+        get: async () => ({ version: 3, credentials }),
+        set: async () => {},
+      }),
+    } as unknown as ConstructorParameters<typeof LockCredentialStorage>[0]);
+    await storage.construction;
+    return { storage, env: { get: () => storage } };
+  }
+
+  // Records with a placeholder hash, for tests that only need occupied indexes.
+  const occupied = (...slots: number[]) =>
+    slots.map((slot) => ({
+      entityId,
+      ...(slot === 1 ? {} : { slot }),
+      pinCodeHash: "aa",
+      pinCodeSalt: "bb",
+      enabled: true,
+      createdAt: 1,
+      updatedAt: 1,
+    }));
+
+  const pin = (credentialIndex: number) => ({
+    credentialType: DoorLock.CredentialType.Pin,
+    credentialIndex,
+  });
+
+  function setCredential(
+    env: { get: () => LockCredentialStorage },
+    credentialIndex: number,
+    code: string,
+    userIndex: number | null,
+    operationType = Add,
+    fabric: [number, string] = [1, "fabric-a"],
+  ) {
+    return applySetCredential(
+      env,
+      entityId,
+      {
+        operationType,
+        credential: pin(credentialIndex),
+        credentialData: new TextEncoder().encode(code),
+        userIndex,
+        userStatus: null,
+        userType: null,
+      },
+      fabric[0],
+      PIN_LENGTHS,
+      undefined,
+      CAPACITY,
+      fabric[1],
+    );
+  }
+
+  function setUser(
+    env: { get: () => LockCredentialStorage },
+    userIndex: number,
+    operationType = Add,
+    userStatus: DoorLock.UserStatus | null = null,
+  ) {
+    return applySetUser(
+      env,
+      entityId,
+      {
+        operationType,
+        userIndex,
+        userName: null,
+        userUniqueId: null,
+        userStatus,
+        userType: null,
+        credentialRule: null,
+      },
+      1,
+      CAPACITY,
+      "fabric-a",
+    );
+  }
+
+  it("gives two parallel index 0 Adds their own slots", async () => {
+    const { storage, env } = await setup();
+    const [first, second] = await Promise.all([
+      setCredential(env, 0, "1111", null),
+      setCredential(env, 0, "2222", null),
+    ]);
+    expect([first.status, second.status]).toEqual([0, 0]);
+    expect(first.userIndex).not.toBe(second.userIndex);
+    expect(await storage.verifyPin(entityId, "1111")).toBe(true);
+    expect(await storage.verifyPin(entityId, "2222")).toBe(true);
+  });
+
+  it("lets any fabric clear, but only the creator modify", async () => {
+    const { storage, env } = await setup();
+    const fabricB: [number, string] = [2, "fabric-b"];
+    await storage.setCredential({ entityId, pinCode: "1111" });
+    expect((await setCredential(env, 2, "2222", null)).userIndex).toBe(2);
+    const modify = await setCredential(env, 2, "3333", 2, Modify, fabricB);
+    expect(modify.status).toBe(Status.InvalidCommand);
+    expect(await storage.verifyPin(entityId, "2222")).toBe(true);
+
+    await applyClearCredential(
+      env,
+      entityId,
+      { credential: pin(2) },
+      undefined,
+      CAPACITY,
+    );
+    expect(await storage.verifyPin(entityId, "2222")).toBe(false);
+
+    await setCredential(env, 2, "2222", 2);
+    await applyClearUser(env, entityId, { userIndex: 2 }, undefined, CAPACITY);
+    expect(storage.getCredential(entityId, 2)).toBeUndefined();
+
+    await setCredential(env, 3, "3333", 3);
+    await applyClearCredential(
+      env,
+      entityId,
+      { credential: null },
+      undefined,
+      CAPACITY,
+    );
+    expect(storage.getSlots(entityId)).toEqual([]);
+
+    await setUser(env, 4);
+    await setCredential(env, 5, "5555", 5);
+    await applyClearUser(
+      env,
+      entityId,
+      { userIndex: 0xfffe },
+      undefined,
+      CAPACITY,
+    );
+    expect(storage.getSlots(entityId)).toEqual([]);
+  });
+
+  it("keeps credential and user index apart", async () => {
+    const { storage, env } = await setup();
+    await setUser(env, 1);
+    await setUser(env, 2);
+    const result = await setCredential(env, 1, "4821", 2);
+    expect(result.status).toBe(Status.Success);
+    expect(result.userIndex).toBe(2);
+    expect(
+      buildGetCredentialStatusResponse(
+        env,
+        entityId,
+        { credential: pin(1) },
+        CAPACITY,
+      ).userIndex,
+    ).toBe(2);
+    expect(
+      buildGetUserResponse(env, entityId, 2, CAPACITY).credentials,
+    ).toEqual([pin(1)]);
+    expect(
+      buildGetUserResponse(env, entityId, 1, CAPACITY).credentials,
+    ).toEqual([]);
+    expect(await storage.verifyPin(entityId, "4821")).toBe(true);
+
+    await applyClearCredential(
+      env,
+      entityId,
+      { credential: pin(1) },
+      undefined,
+      CAPACITY,
+    );
+    expect(storage.getSlots(entityId)).toEqual([1]);
+  });
+
+  it("refuses a PIN another index already uses", async () => {
+    const { env } = await setup();
+    expect((await setCredential(env, 1, "1234", 1)).status).toBe(0);
+    expect((await setCredential(env, 2, "1234", 2)).status).toBe(
+      DoorLock.StatusCode.Duplicate,
+    );
+    expect((await setCredential(env, 2, "5678", 2)).status).toBe(0);
+    expect((await setCredential(env, 2, "1234", 2, Modify)).status).toBe(
+      DoorLock.StatusCode.Duplicate,
+    );
+    expect((await setCredential(env, 2, "5678", 2, Modify)).status).toBe(0);
+  });
+
+  it("only accepts index 0 as SetCredential's credentialIndex", async () => {
+    const { storage, env } = await setup();
+    await storage.setCredential({ entityId, pinCode: "1111" });
+    await expect(
+      applyClearUser(env, entityId, { userIndex: 0 }, undefined, CAPACITY),
+    ).rejects.toMatchObject({ code: Status.InvalidCommand });
+    await expect(
+      Promise.resolve().then(() =>
+        buildGetUserResponse(env, entityId, 0, CAPACITY),
+      ),
+    ).rejects.toMatchObject({ code: Status.InvalidCommand });
+    await expect(
+      applyClearCredential(
+        env,
+        entityId,
+        { credential: pin(0) },
+        undefined,
+        CAPACITY,
+      ),
+    ).rejects.toMatchObject({ code: Status.InvalidCommand });
+    expect(await storage.verifyPin(entityId, "1111")).toBe(true);
+
+    const picked = await setCredential(env, 0, "2222", null);
+    expect(picked.status).toBe(0);
+    expect(picked.userIndex).toBe(2);
+  });
+
+  it("answers Occupied, InvalidCommand and the next free index", async () => {
+    const { env } = await setup(occupied(1, 2));
+    const taken = await setCredential(env, 2, "9999", null);
+    expect(taken.status).toBe(DoorLock.StatusCode.Occupied);
+    expect(taken.nextCredentialIndex).toBe(3);
+    expect((await setCredential(env, 11, "9999", null)).status).toBe(
+      Status.InvalidCommand,
+    );
+    const added = await setCredential(env, 4, "9999", null);
+    expect(added.status).toBe(0);
+    expect(added.userIndex).toBe(3);
+    expect(added.nextCredentialIndex).toBe(5);
+
+    // Controllers can discover later users even if earlier slots are empty.
+    const sparse = await setup(occupied(1, 7));
+    expect(
+      buildGetUserResponse(sparse.env, entityId, 2, CAPACITY).nextUserIndex,
+    ).toBe(7);
+
+    const full = await setup(occupied(1, 2, 3, 4, 5, 6, 7, 8, 9, 10));
+    const none = await setCredential(full.env, 0, "9999", null);
+    expect(none.status).toBe(DoorLock.StatusCode.Occupied);
+    expect(none.nextCredentialIndex).toBeNull();
+  });
+
+  it("refuses SetUser Add on an occupied slot with Occupied", async () => {
+    const { env } = await setup();
+    await setUser(env, 3);
+    await expect(setUser(env, 3)).rejects.toMatchObject({
+      code: Status.Failure,
+      clusterCode: DoorLock.StatusCode.Occupied,
+    });
+    await expect(setUser(env, 11)).rejects.toMatchObject({
+      code: Status.InvalidCommand,
+    });
+  });
+
+  it("reports the creator fabric by this bridge's index", async () => {
+    const { storage, env } = await setup();
+    await setCredential(env, 1, "1111", 1, Add, [1, "fabric-a"]);
+    await storage.setCredential(
+      { entityId, pinCode: "2222", creatorFabricIndex: 6 },
+      2,
+    );
+    const fabrics = [
+      { fabricIndex: 4, globalId: { toString: () => "fabric-a" } },
+    ];
+    const here = { ...env, maybeGet: () => ({ fabrics }) as never };
+    const user = (index: number, on: typeof env) =>
+      buildGetUserResponse(on, entityId, index, CAPACITY).creatorFabricIndex;
+    expect(user(1, here)).toBe(4);
+    expect(user(1, env)).toBeNull();
+    expect(user(2, here)).toBe(6);
+    expect(
+      buildGetCredentialStatusResponse(
+        here,
+        entityId,
+        { credential: pin(1) },
+        CAPACITY,
+      ).creatorFabricIndex,
+    ).toBe(4);
+  });
+
+  it("follows the user status", async () => {
+    const { storage, env } = await setup();
+    await storage.setCredential({ entityId, pinCode: "1111" });
+    await storage.setCredential({ entityId, pinCode: "2222" }, 2);
+    await setUser(env, 2, Modify, DoorLock.UserStatus.OccupiedDisabled);
+    expect(await storage.verifyPin(entityId, "2222")).toBe(false);
+    expect(buildGetUserResponse(env, entityId, 2, CAPACITY).userStatus).toBe(
+      DoorLock.UserStatus.OccupiedDisabled,
+    );
+    expect(
+      buildGetCredentialStatusResponse(
+        env,
+        entityId,
+        { credential: pin(2) },
+        CAPACITY,
+      ).credentialExists,
+    ).toBe(true);
+    expect(storage.hasCredential(entityId, CAPACITY)).toBe(true);
+
+    await setUser(env, 2, Modify, DoorLock.UserStatus.OccupiedEnabled);
+    expect(await storage.verifyPin(entityId, "2222")).toBe(true);
+  });
+
+  it("modifies the only PIN on index 0 without a user index", async () => {
+    const { storage, env } = await setup();
+    await setCredential(env, 3, "1111", 2);
+    const modified = await setCredential(env, 0, "2222", null, Modify);
+    expect(modified.status).toBe(0);
+    expect(modified.userIndex).toBe(2);
+    expect(await storage.verifyPin(entityId, "2222")).toBe(true);
+    expect(await storage.verifyPin(entityId, "1111")).toBe(false);
+
+    await setCredential(env, 4, "3333", 4);
+    expect((await setCredential(env, 0, "4444", null, Modify)).status).toBe(
+      Status.InvalidCommand,
+    );
+    expect(await storage.verifyPin(entityId, "4444")).toBe(false);
+  });
+
+  it("answers ResourceExhausted to an Add for a user that has a PIN", async () => {
+    const { env } = await setup();
+    await setCredential(env, 1, "1111", 1);
+    for (const credentialIndex of [0, 2]) {
+      expect(
+        (await setCredential(env, credentialIndex, "2222", 1)).status,
+      ).toBe(Status.ResourceExhausted);
+    }
+  });
+
+  it("clears every PIN of a lock that became a passthrough lock", async () => {
+    const { storage, env } = await setup();
+    await storage.setCredential({ entityId, pinCode: "2222" }, 2);
+    expect(storage.hasCredential(entityId, 1)).toBe(false);
+    const passthrough = {
+      service: "zwave_js.set_lock_usercode",
+      slot: 1,
+      program: async () => {},
+    };
+    await applyClearCredential(
+      env,
+      entityId,
+      { credential: pin(0xfffe) },
+      passthrough,
+      1,
+    );
+    expect(storage.getSlots(entityId)).toEqual([]);
+  });
+
+  it("puts a PIN without user index on a PIN-less user when no slot is free", async () => {
+    for (const credentialIndex of [0, 1]) {
+      const { storage, env } = await setup();
+      await setUser(env, 1);
+      const result = await applySetCredential(
+        env,
+        entityId,
+        {
+          operationType: Add,
+          credential: pin(credentialIndex),
+          credentialData: new TextEncoder().encode("1234"),
+          userIndex: null,
+          userStatus: null,
+          userType: null,
+        },
+        1,
+        PIN_LENGTHS,
+        undefined,
+        1,
+        "fabric-a",
+      );
+      expect(result.status).toBe(0);
+      expect(result.userIndex).toBe(1);
+      expect(await storage.verifyPin(entityId, "1234", 1)).toBe(true);
+    }
+
+    const full = await setup(occupied(1, 2, 3, 4, 5, 6, 7, 8, 9, 10));
+    expect((await setCredential(full.env, 0, "9999", null)).status).toBe(
+      DoorLock.StatusCode.Occupied,
+    );
+    const foreign = await setup([
+      ...occupied(1, 2, 3, 4, 5, 6, 7, 8, 9),
+      { ...occupied(10)[0], pinCodeHash: "", creatorFabricId: "fabric-b" },
+    ]);
+    expect((await setCredential(foreign.env, 0, "9999", null)).status).toBe(
+      DoorLock.StatusCode.Occupied,
+    );
   });
 });

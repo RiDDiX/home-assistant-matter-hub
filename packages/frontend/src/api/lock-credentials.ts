@@ -6,7 +6,9 @@ import { assertOk, parseJsonResponse } from "./fetch-utils.js";
  */
 export interface SanitizedCredential {
   entityId: string;
+  slot: number;
   name?: string;
+  userName?: string;
   enabled: boolean;
   createdAt: number;
   updatedAt: number;
@@ -18,7 +20,13 @@ export async function fetchLockCredentials(): Promise<{
 }> {
   const response = await fetch("api/lock-credentials");
   await assertOk(response, "Failed to fetch lock credentials");
-  return parseJsonResponse(response);
+  const { credentials } = await parseJsonResponse<{
+    credentials: SanitizedCredential[];
+  }>(response);
+  // an older backend sends no slot, it only knows slot 1
+  return {
+    credentials: credentials.map((c) => ({ ...c, slot: c.slot ?? 1 })),
+  };
 }
 
 export async function updateLockCredential(
@@ -40,9 +48,10 @@ export async function updateLockCredential(
 export async function toggleLockCredentialEnabled(
   entityId: string,
   enabled: boolean,
+  slot = 1,
 ): Promise<SanitizedCredential> {
   const response = await fetch(
-    `api/lock-credentials/${encodeURIComponent(entityId)}/enabled`,
+    `api/lock-credentials/${encodeURIComponent(entityId)}/enabled${slot > 1 ? `?slot=${slot}` : ""}`,
     {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -53,9 +62,12 @@ export async function toggleLockCredentialEnabled(
   return parseJsonResponse(response);
 }
 
-export async function deleteLockCredential(entityId: string): Promise<void> {
+export async function deleteLockCredential(
+  entityId: string,
+  slot = 1,
+): Promise<void> {
   const response = await fetch(
-    `api/lock-credentials/${encodeURIComponent(entityId)}`,
+    `api/lock-credentials/${encodeURIComponent(entityId)}${slot > 1 ? `?slot=${slot}` : ""}`,
     { method: "DELETE" },
   );
   await assertOk(response, "Failed to delete lock credential");

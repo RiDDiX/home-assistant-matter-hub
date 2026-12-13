@@ -420,7 +420,8 @@
     "enable": "Inschakelen",
     "disable": "Uitschakelen",
     "confirmDeleteTitle": "Toegangscode verwijderen",
-    "confirmDeleteMessage": "Hiermee wordt de pincode voor {{entity}} permanent verwijderd. Dit kan niet ongedaan worden gemaakt."
+    "confirmDeleteMessage": "Hiermee wordt de pincode voor {{entity}} permanent verwijderd. Dit kan niet ongedaan worden gemaakt.",
+    "matterSlot": "Ingesteld door een Matter-controller, gebruiker {{slot}}"
   },
   "labels": {
     "title": "Filterreferentie",

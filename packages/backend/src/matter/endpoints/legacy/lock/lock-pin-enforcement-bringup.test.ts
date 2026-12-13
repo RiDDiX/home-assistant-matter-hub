@@ -191,4 +191,31 @@ describe("PIN enforcement follows the credential store (#464 follow-up)", () => 
     await unlock(endpoint, good);
     expect(calls.length).toBe(1);
   });
+
+  // Every parallel attempt passed the lockout check before the first wrong
+  // code was counted, so 20 guesses all got an answer.
+  it("locks out parallel wrong PINs too", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const endpoint = await mount();
+    await storage.setCredential({
+      entityId: "lock.front_door",
+      pinCode: "4321",
+    });
+    await requirePin(endpoint).toBe(true);
+    calls.length = 0;
+    const results = await Promise.allSettled(
+      Array.from({ length: 12 }, (_, i) =>
+        unlock(endpoint, new TextEncoder().encode(String(9000 + i))),
+      ),
+    );
+    const messages = results.map((result) =>
+      result.status === "rejected" ? String(result.reason) : "unlocked",
+    );
+    expect(messages.filter((m) => m.includes("Invalid PIN"))).toHaveLength(3);
+    expect(messages.filter((m) => m.includes("lockout"))).toHaveLength(9);
+    await expect(
+      unlock(endpoint, new TextEncoder().encode("4321")),
+    ).rejects.toThrow("lockout");
+    expect(calls.length).toBe(0);
+  });
 });

@@ -370,7 +370,8 @@
     "enable": "Aktivera",
     "disable": "Inaktivera",
     "confirmDeleteTitle": "Ta bort autentiseringsuppgifter",
-    "confirmDeleteMessage": "Detta kommer att permanent radera PIN-uppgifterna för {{entity}}. Detta kan inte ångras."
+    "confirmDeleteMessage": "Detta kommer att permanent radera PIN-uppgifterna för {{entity}}. Detta kan inte ångras.",
+    "matterSlot": "Inställd av en Matter-kontroller, användare {{slot}}"
   },
   "labels": {
     "title": "Filterreferens",

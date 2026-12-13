@@ -113,4 +113,165 @@ describe("LockCredentialStorage.setCredential", () => {
     await storage.setCredential({ entityId: "lock.front", pinCode: "5678" });
     expect(storage.hasCredential("lock.front")).toBe(true);
   });
+
+  it("gives a first PIN a credential index no other user holds", async () => {
+    const { storage } = await load({ version: 3, credentials: [] });
+    await storage.setUser({ entityId: "lock.front" });
+    await storage.setCredential(
+      { entityId: "lock.front", pinCode: "2222", credentialIndex: 1 },
+      2,
+    );
+    await storage.setCredential({ entityId: "lock.front", pinCode: "1111" });
+    const indexOf = (slot: number) =>
+      storage.getCredential("lock.front", slot)?.credentialIndex ?? slot;
+    expect(indexOf(1)).not.toBe(indexOf(2));
+    expect(await storage.verifyPin("lock.front", "1111")).toBe(true);
+    expect(await storage.verifyPin("lock.front", "2222")).toBe(true);
+  });
+});
+
+describe("LockCredentialStorage slots", () => {
+  it("restores and verifies seven separate PINs", async () => {
+    const entityId = "lock.front";
+    const { storage, written } = await load({ version: 2, credentials: [] });
+    const slots = [1, 2, 3, 4, 5, 6, 7];
+    for (const slot of slots) {
+      await storage.setCredential(
+        { entityId, pinCode: String(4100 + slot) },
+        slot,
+      );
+    }
+    const reloaded = await load(written.at(-1));
+    expect(reloaded.storage.getSlots(entityId)).toEqual(slots);
+    for (const slot of slots) {
+      expect(
+        await reloaded.storage.verifyPin(entityId, String(4100 + slot)),
+      ).toBe(true);
+    }
+    expect(await reloaded.storage.verifyPin(entityId, "4099")).toBe(false);
+  }, 20000);
+
+  it("preserves an existing slot through save, reload, and removal of slot 2", async () => {
+    const entityId = "lock.front";
+    const legacy = await load({ version: 2, credentials: [] });
+    await legacy.storage.setCredential({ entityId, pinCode: "1234" });
+    const firstSlot = legacy.storage.getCredential(entityId);
+    const { storage, written } = await load({
+      version: 2,
+      credentials: [firstSlot],
+    });
+    await storage.setCredential({ entityId, pinCode: "5678" }, 2);
+    const reloaded = await load(written.at(-1));
+    expect(reloaded.storage.getSlots(entityId)).toEqual([1, 2]);
+    expect(await reloaded.storage.verifyPin(entityId, "1234")).toBe(true);
+    expect(await reloaded.storage.verifyPin(entityId, "5678")).toBe(true);
+    await reloaded.storage.deleteCredential(entityId, 2);
+    expect(await reloaded.storage.verifyPin(entityId, "1234")).toBe(true);
+    expect(await reloaded.storage.verifyPin(entityId, "5678")).toBe(false);
+  });
+});
+
+describe("LockCredentialStorage slot bounds", () => {
+  it("skips records with an invalid slot or credential index", async () => {
+    const { storage } = await load({
+      version: 3,
+      credentials: [
+        hashed,
+        { ...hashed, slot: 0 },
+        { ...hashed, slot: 2.5 },
+        { ...hashed, slot: "3" },
+        { ...hashed, slot: null },
+        { ...hashed, slot: 4, credentialIndex: 0 },
+        { ...hashed, slot: 5, credentialIndex: 7 },
+        { ...hashed, slot: 11 },
+        { ...hashed, slot: 6, credentialIndex: 11 },
+      ],
+    });
+    expect(storage.getSlots("lock.front")).toEqual([1, 5]);
+    expect(storage.getCredential("lock.front", 5)?.credentialIndex).toBe(7);
+  });
+
+  it("writes slot 1 after the other slots of a lock", async () => {
+    const { storage, written } = await load({ version: 3, credentials: [] });
+    await storage.setCredential({ entityId: "lock.front", pinCode: "1111" });
+    await storage.setCredential({ entityId: "lock.front", pinCode: "2222" }, 2);
+    await storage.setCredential({ entityId: "lock.side", pinCode: "3333" }, 3);
+    const persisted = written.at(-1) as {
+      credentials: { entityId: string; slot?: number }[];
+    };
+    // A build before multiple slots keeps the last record per entity.
+    const oldLoader = new Map(
+      persisted.credentials.map((record) => [record.entityId, record]),
+    );
+    expect(oldLoader.get("lock.front")?.slot).toBeUndefined();
+  });
+
+  it("toggles one slot and still matches disabled ones", async () => {
+    const { storage } = await load({ version: 3, credentials: [] });
+    await storage.setCredential({ entityId: "lock.front", pinCode: "1111" });
+    await storage.setCredential({ entityId: "lock.front", pinCode: "2222" }, 2);
+    await storage.toggleEnabled("lock.front", false, 2);
+    expect(storage.getCredential("lock.front")?.enabled).toBe(true);
+    expect(await storage.verifyPin("lock.front", "2222")).toBe(false);
+    expect(await storage.matchingSlots("lock.front", "2222")).toEqual([2]);
+  });
+
+  it("ignores a PIN beyond the capacity", async () => {
+    const { storage } = await load({ version: 3, credentials: [] });
+    await storage.setCredential({ entityId: "lock.front", pinCode: "2222" }, 2);
+    expect(storage.hasCredential("lock.front", 1)).toBe(false);
+    expect(await storage.verifyPin("lock.front", "2222", 1)).toBe(false);
+    expect(storage.hasCredential("lock.front")).toBe(true);
+  });
+
+  it("runs exclusive calls one after the other, past a failure", async () => {
+    const { storage } = await load({ version: 3, credentials: [] });
+    const order: string[] = [];
+    const slow = storage.exclusive("lock.front", async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      order.push("slow");
+      throw new Error("boom");
+    });
+    const fast = storage.exclusive("lock.front", async () => {
+      order.push("fast");
+    });
+    await expect(slow).rejects.toThrow("boom");
+    await fast;
+    expect(order).toEqual(["slow", "fast"]);
+  });
+
+  it("persists the newest state when two locks save at once", async () => {
+    const written: { credentials: { entityId: string }[] }[] = [];
+    let calls = 0;
+    let fail = false;
+    const storage = new LockCredentialStorage({
+      createContext: () => ({
+        get: async () => ({ version: 3, credentials: [] }),
+        set: async (_key: string, value: never) => {
+          if (fail) throw new Error("disk full");
+          // The first write finishes after the second.
+          if (++calls === 1) await new Promise((r) => setTimeout(r, 30));
+          written.push(value);
+        },
+      }),
+    } as unknown as AppStorage);
+    await storage.construction;
+
+    await Promise.all([
+      storage.setCredential({ entityId: "lock.front", pinCode: "1111" }),
+      storage.setCredential({ entityId: "lock.side", pinCode: "2222" }),
+    ]);
+    const last = () =>
+      written
+        .at(-1)
+        ?.credentials.map((c) => c.entityId)
+        .sort();
+    expect(last()).toEqual(["lock.front", "lock.side"]);
+
+    fail = true;
+    await expect(storage.deleteCredential("lock.side")).rejects.toThrow();
+    fail = false;
+    await storage.deleteCredential("lock.front");
+    expect(last()).toEqual([]);
+  });
 });

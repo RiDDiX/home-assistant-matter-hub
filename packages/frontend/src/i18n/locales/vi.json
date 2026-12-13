@@ -420,7 +420,8 @@
     "enable": "Bật",
     "disable": "Tắt",
     "confirmDeleteTitle": "Xóa mã mở khóa",
-    "confirmDeleteMessage": "Thao tác này sẽ xóa vĩnh viễn mã PIN của {{entity}}. Hành động này không thể hoàn tác."
+    "confirmDeleteMessage": "Thao tác này sẽ xóa vĩnh viễn mã PIN của {{entity}}. Hành động này không thể hoàn tác.",
+    "matterSlot": "Do bộ điều khiển Matter thiết lập, người dùng {{slot}}"
   },
   "labels": {
     "title": "Tham chiếu bộ lọc",

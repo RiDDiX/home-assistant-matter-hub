@@ -19,7 +19,10 @@ interface StoredCredentials {
 
 // Version 1: Plain text PIN (legacy)
 // Version 2: Hashed PIN with PBKDF2
-const CURRENT_VERSION = 2;
+// Version 3: Multiple slots per lock; an omitted slot means slot 1
+const CURRENT_VERSION = 3;
+
+export const MAX_PIN_SLOTS = 10;
 
 // PBKDF2 configuration for PIN hashing
 const HASH_ITERATIONS = 100000;
@@ -44,9 +47,46 @@ function isHashedCredential(value: unknown): value is LockCredential {
   );
 }
 
+function isBadIndex(value: unknown): boolean {
+  return (
+    value !== undefined &&
+    !(
+      Number.isInteger(value) &&
+      Number(value) >= 1 &&
+      Number(value) <= MAX_PIN_SLOTS
+    )
+  );
+}
+
 export class LockCredentialStorage extends Service {
   private storage!: StorageContext;
-  private credentials: Map<string, LockCredential> = new Map();
+  private credentials = new Map<string, LockCredential>();
+  private tails = new Map<string, Promise<unknown>>();
+  private writes: Promise<unknown> = Promise.resolve();
+
+  private key(entityId: string, slot = 1): string {
+    return slot === 1 ? entityId : `${entityId}:${slot}`;
+  }
+
+  getSlots(entityId: string): number[] {
+    return this.getAllCredentials()
+      .filter((credential) => credential.entityId === entityId)
+      .map((credential) => credential.slot ?? 1)
+      .sort((left, right) => left - right);
+  }
+
+  /**
+   * Runs fn after every earlier fn of the same entity settled, so a read,
+   * hash and write sequence cannot interleave with another one.
+   */
+  exclusive<T>(entityId: string, fn: () => Promise<T>): Promise<T> {
+    const run = (this.tails.get(entityId) ?? Promise.resolve()).then(fn);
+    this.tails.set(
+      entityId,
+      run.catch(() => {}),
+    );
+    return run;
+  }
 
   /**
    * Emits the entity whose credential changed. The DoorLock behaviors advertise
@@ -85,7 +125,7 @@ export class LockCredentialStorage extends Service {
       return;
     }
 
-    if (data.version !== CURRENT_VERSION) {
+    if (data.version !== 2 && data.version !== CURRENT_VERSION) {
       // A file written by a newer build. Taking the records we do understand
       // keeps the PINs alive, starting empty would let the next write persist
       // an empty set over them.
@@ -99,7 +139,17 @@ export class LockCredentialStorage extends Service {
         logger.warn("Skipping a credential record that is not readable");
         continue;
       }
-      this.credentials.set(credential.entityId, credential);
+      if (
+        isBadIndex(credential.slot) ||
+        isBadIndex(credential.credentialIndex)
+      ) {
+        logger.warn("Skipping a credential record with an invalid slot");
+        continue;
+      }
+      this.credentials.set(
+        this.key(credential.entityId, credential.slot),
+        credential,
+      );
     }
   }
 
@@ -128,15 +178,32 @@ export class LockCredentialStorage extends Service {
         createdAt: record.createdAt,
         updatedAt: Date.now(),
       };
-      this.credentials.set(credential.entityId, credential);
+      this.credentials.set(
+        this.key(credential.entityId, credential.slot),
+        credential,
+      );
     }
     await this.persist();
   }
 
-  private async persist(): Promise<void> {
+  // Locks save in parallel, so writes queue and snapshot when they run.
+  private persist(): Promise<void> {
+    const run = this.writes.then(() => this.write());
+    this.writes = run.catch(() => {});
+    return run;
+  }
+
+  private async write(): Promise<void> {
+    const all = Array.from(this.credentials.values());
+    const isFirst = (credential: LockCredential) =>
+      (credential.slot ?? 1) === 1;
     const data: StoredCredentials = {
       version: CURRENT_VERSION,
-      credentials: Array.from(this.credentials.values()),
+      // Older builds keep the last record per entity id, so slot 1 goes last.
+      credentials: [
+        ...all.filter((credential) => !isFirst(credential)),
+        ...all.filter(isFirst),
+      ],
     };
 
     await this.storage.set("data", data as unknown as StorageObjectType);
@@ -158,11 +225,37 @@ export class LockCredentialStorage extends Service {
 
   /**
    * Verify a PIN against a stored credential
-   * @returns true if the PIN matches, false otherwise
+   * @returns true if the PIN matches an enabled one, false otherwise
    */
-  async verifyPin(entityId: string, pin: string): Promise<boolean> {
-    const credential = this.credentials.get(entityId);
-    if (!credential?.enabled) {
+  async verifyPin(
+    entityId: string,
+    pin: string,
+    capacity = Infinity,
+  ): Promise<boolean> {
+    const slots = await this.matchingSlots(entityId, pin, capacity);
+    return slots.some((slot) => this.getCredential(entityId, slot)?.enabled);
+  }
+
+  /** Slots within capacity whose PIN is this one, enabled or not. */
+  async matchingSlots(
+    entityId: string,
+    pin: string,
+    capacity = Infinity,
+  ): Promise<number[]> {
+    const slots = this.getSlots(entityId).filter((slot) => slot <= capacity);
+    const matches = await Promise.all(
+      slots.map((slot) => this.verifySlotPin(entityId, slot, pin)),
+    );
+    return slots.filter((_, index) => matches[index]);
+  }
+
+  private async verifySlotPin(
+    entityId: string,
+    slot: number,
+    pin: string,
+  ): Promise<boolean> {
+    const credential = this.getCredential(entityId, slot);
+    if (!credential?.pinCodeHash) {
       return false;
     }
     const computed = Buffer.from(
@@ -179,9 +272,12 @@ export class LockCredentialStorage extends Service {
   /**
    * Check if a credential exists and is enabled for an entity
    */
-  hasCredential(entityId: string): boolean {
-    const credential = this.credentials.get(entityId);
-    return !!credential?.enabled && !!credential.pinCodeHash;
+  hasCredential(entityId: string, capacity = Infinity): boolean {
+    return this.getSlots(entityId).some((slot) => {
+      if (slot > capacity) return false;
+      const credential = this.getCredential(entityId, slot);
+      return !!credential?.enabled && !!credential.pinCodeHash;
+    });
   }
 
   /**
@@ -189,27 +285,50 @@ export class LockCredentialStorage extends Service {
    * (Apple Home does SetUser before SetCredential)
    */
   hasUser(entityId: string): boolean {
-    return this.credentials.has(entityId);
+    return this.getSlots(entityId).length > 0;
   }
 
   getAllCredentials(): LockCredential[] {
     return Array.from(this.credentials.values());
   }
 
-  getCredential(entityId: string): LockCredential | undefined {
-    return this.credentials.get(entityId);
+  getCredential(entityId: string, slot = 1): LockCredential | undefined {
+    return this.credentials.get(this.key(entityId, slot));
   }
 
-  async setCredential(request: LockCredentialRequest): Promise<LockCredential> {
+  async setCredential(
+    request: LockCredentialRequest,
+    slot = 1,
+  ): Promise<LockCredential> {
     const now = Date.now();
-    const existing = this.credentials.get(request.entityId);
+    const existing = this.getCredential(request.entityId, slot);
 
     // Generate new salt and hash the PIN
     const salt = randomBytes(SALT_LENGTH).toString("hex");
     const hash = await this.hashPin(request.pinCode, salt);
+    let credentialIndex = request.credentialIndex ?? existing?.credentialIndex;
+    if (request.credentialIndex === undefined && !existing?.pinCodeHash) {
+      // A controller may already hold the implied index for another user.
+      const taken = this.getAllCredentials()
+        .filter(
+          (other) =>
+            other.entityId === request.entityId &&
+            (other.slot ?? 1) !== slot &&
+            !!other.pinCodeHash,
+        )
+        .map((other) => other.credentialIndex ?? other.slot ?? 1);
+      if (taken.includes(credentialIndex ?? slot)) {
+        credentialIndex = 1;
+        while (taken.includes(credentialIndex)) credentialIndex++;
+      }
+    }
 
     const credential: LockCredential = {
       entityId: request.entityId,
+      ...(slot === 1 ? {} : { slot }),
+      ...(credentialIndex === undefined || credentialIndex === slot
+        ? {}
+        : { credentialIndex }),
       pinCodeHash: hash,
       pinCodeSalt: salt,
       // An empty name clears it, a missing one keeps the stored name.
@@ -227,13 +346,14 @@ export class LockCredentialStorage extends Service {
       userUniqueId: request.userUniqueId ?? existing?.userUniqueId,
       creatorFabricIndex:
         existing?.creatorFabricIndex ?? request.creatorFabricIndex,
+      creatorFabricId: existing?.creatorFabricId ?? request.creatorFabricId,
       lastModifiedFabricIndex:
         request.lastModifiedFabricIndex ??
         request.creatorFabricIndex ??
         existing?.lastModifiedFabricIndex,
     };
 
-    this.credentials.set(request.entityId, credential);
+    this.credentials.set(this.key(request.entityId, slot), credential);
     await this.persist();
     this.changed.emit(request.entityId);
     return credential;
@@ -243,38 +363,48 @@ export class LockCredentialStorage extends Service {
    * Upsert user metadata for an entity without changing the PIN. Used by the
    * Matter SetUser flow (Apple Home calls SetUser before SetCredential).
    */
-  async setUser(params: {
-    entityId: string;
-    userName?: string;
-    userUniqueId?: number;
-    fabricIndex?: number;
-  }): Promise<LockCredential> {
+  async setUser(
+    params: {
+      entityId: string;
+      userName?: string;
+      userUniqueId?: number;
+      fabricIndex?: number;
+      fabricId?: string;
+      enabled?: boolean;
+    },
+    slot = 1,
+  ): Promise<LockCredential> {
     const now = Date.now();
-    const existing = this.credentials.get(params.entityId);
+    const existing = this.getCredential(params.entityId, slot);
     const credential: LockCredential = {
       entityId: params.entityId,
+      ...(slot === 1 ? {} : { slot }),
+      ...(existing?.credentialIndex === undefined
+        ? {}
+        : { credentialIndex: existing.credentialIndex }),
       pinCodeHash: existing?.pinCodeHash ?? "",
       pinCodeSalt: existing?.pinCodeSalt ?? "",
       name: existing?.name,
       // A user slot without a PIN should not unlock anything, but it has to
       // exist so subsequent GetUser calls report Occupied.
-      enabled: existing?.enabled ?? false,
+      enabled: params.enabled ?? existing?.enabled ?? false,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
       userName: params.userName ?? existing?.userName,
       userUniqueId: params.userUniqueId ?? existing?.userUniqueId,
       creatorFabricIndex: existing?.creatorFabricIndex ?? params.fabricIndex,
+      creatorFabricId: existing?.creatorFabricId ?? params.fabricId,
       lastModifiedFabricIndex:
         params.fabricIndex ?? existing?.lastModifiedFabricIndex,
     };
-    this.credentials.set(params.entityId, credential);
+    this.credentials.set(this.key(params.entityId, slot), credential);
     await this.persist();
     this.changed.emit(params.entityId);
     return credential;
   }
 
-  async deleteCredential(entityId: string): Promise<void> {
-    this.credentials.delete(entityId);
+  async deleteCredential(entityId: string, slot = 1): Promise<void> {
+    this.credentials.delete(this.key(entityId, slot));
     await this.persist();
     this.changed.emit(entityId);
   }
@@ -285,8 +415,9 @@ export class LockCredentialStorage extends Service {
   async toggleEnabled(
     entityId: string,
     enabled: boolean,
+    slot = 1,
   ): Promise<LockCredential | undefined> {
-    const existing = this.credentials.get(entityId);
+    const existing = this.getCredential(entityId, slot);
     if (!existing) {
       return undefined;
     }
@@ -297,7 +428,7 @@ export class LockCredentialStorage extends Service {
       updatedAt: Date.now(),
     };
 
-    this.credentials.set(entityId, updated);
+    this.credentials.set(this.key(entityId, slot), updated);
     await this.persist();
     this.changed.emit(entityId);
     return updated;

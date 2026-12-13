@@ -504,7 +504,8 @@
     "disable": "Deaktivieren",
     "confirmDeleteTitle": "Zugangsdaten löschen",
     "confirmDeleteMessage": "Dies löscht die PIN-Zugangsdaten für {{entity}} dauerhaft. Dies kann nicht rückgängig gemacht werden.",
-    "pinHelperText": "PIN-Code für dieses Schloss, die Länge folgt der PIN-Längen-Einstellung des Schlosses"
+    "pinHelperText": "PIN-Code für dieses Schloss, die Länge folgt der PIN-Längen-Einstellung des Schlosses",
+    "matterSlot": "Von einem Matter-Controller angelegt, Benutzer {{slot}}"
   },
   "labels": {
     "title": "Filterreferenz",

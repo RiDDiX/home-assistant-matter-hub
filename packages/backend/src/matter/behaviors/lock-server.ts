@@ -1,7 +1,11 @@
-import type { HomeAssistantEntityInformation } from "@home-assistant-matter-hub/common";
+import type {
+  HomeAssistantEntityInformation,
+  LockCredential,
+} from "@home-assistant-matter-hub/common";
 import { Logger, Seconds, Time, type Timer, Timestamp } from "@matter/general";
 import { DoorLockServer as Base } from "@matter/main/behaviors";
 import { DoorLock } from "@matter/main/clusters";
+import { FabricManager } from "@matter/main/protocol";
 import {
   FabricIndex,
   Status,
@@ -12,7 +16,10 @@ import {
   type HomeAssistantAction,
   HomeAssistantActions,
 } from "../../services/home-assistant/home-assistant-actions.js";
-import { LockCredentialStorage } from "../../services/storage/lock-credential-storage.js";
+import {
+  LockCredentialStorage,
+  MAX_PIN_SLOTS,
+} from "../../services/storage/lock-credential-storage.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
@@ -28,18 +35,20 @@ export interface LockServerConfig {
   unlatch?: ValueSetter<void>;
 }
 
-// Apple Home and other Matter controllers may pass credentialIndex 0 in the
-// SetCredential request when asking the lock to allocate a free slot. We only
-// support one PIN slot, so map 0 and 1 to the same physical slot.
+// Keypad passthrough programs one configured physical slot. Bridge-managed
+// users have independent PIN slots in Matter Hub.
 export const SUPPORTED_SLOT = 1;
 
 export function normalizeSupportedIndex(
   index: number | null | undefined,
-): typeof SUPPORTED_SLOT | null {
-  if (index === 0 || index === SUPPORTED_SLOT) {
-    return SUPPORTED_SLOT;
-  }
-  return null;
+  capacity = SUPPORTED_SLOT,
+): number | null {
+  return index != null &&
+    Number.isInteger(index) &&
+    index >= 1 &&
+    index <= capacity
+    ? index
+    : null;
 }
 
 /**
@@ -139,30 +148,78 @@ export function effectivePinCodeLengths(
 
 type EnvLike = {
   get: (type: typeof LockCredentialStorage) => LockCredentialStorage;
+  maybeGet?: (type: typeof FabricManager) => FabricManager | undefined;
 };
+
+function storageOf(env: EnvLike): LockCredentialStorage | undefined {
+  try {
+    return env.get(LockCredentialStorage);
+  } catch {
+    return undefined;
+  }
+}
+
+function indices(capacity: number): number[] {
+  return Array.from({ length: capacity }, (_, index) => index + 1);
+}
+
+// The user slot, within capacity, whose PIN has this credential index.
+function slotOfCredential(
+  storage: LockCredentialStorage,
+  entityId: string,
+  credentialIndex: number,
+  capacity: number,
+): number | undefined {
+  return storage.getSlots(entityId).find((slot) => {
+    const credential = storage.getCredential(entityId, slot);
+    return (
+      slot <= capacity &&
+      !!credential?.pinCodeHash &&
+      (credential.credentialIndex ?? slot) === credentialIndex
+    );
+  });
+}
 
 // Test stubs provide a bare storage object, so both the lookup and the signal
 // are optional here.
 function credentialChangesOf(env: EnvLike) {
-  try {
-    return env.get(LockCredentialStorage)?.changed;
-  } catch {
-    return undefined;
-  }
+  return storageOf(env)?.changed;
 }
 
 function asFabricIndex(value: number | undefined): FabricIndex | null {
   return value === undefined || value === 0 ? null : FabricIndex(value);
 }
 
-// Shared PIN credential helpers (used by both PinCredential variants)
-function hasStoredCredentialHelper(env: EnvLike, entityId: string): boolean {
-  try {
-    const storage = env.get(LockCredentialStorage);
-    return storage.hasCredential(entityId);
-  } catch {
-    return false;
+// A stored index belongs to the bridge that wrote it, the fabric id does not.
+function creatorFabricIndexOf(
+  env: EnvLike,
+  credential: LockCredential,
+): FabricIndex | null {
+  if (credential.creatorFabricId === undefined) {
+    return asFabricIndex(credential.creatorFabricIndex);
   }
+  return (
+    env
+      .maybeGet?.(FabricManager)
+      ?.fabrics.find(
+        (fabric) => fabric.globalId.toString() === credential.creatorFabricId,
+      )?.fabricIndex ?? null
+  );
+}
+
+// Shared PIN credential helpers (used by both PinCredential variants)
+function hasStoredCredentialHelper(
+  env: EnvLike,
+  entityId: string,
+  capacity: number,
+): boolean {
+  return storageOf(env)?.hasCredential(entityId, capacity) ?? false;
+}
+
+function pinSlotCapacity(homeAssistant: HomeAssistantEntityBehavior): number {
+  return usercodePassthroughFrom(homeAssistant)
+    ? SUPPORTED_SLOT
+    : MAX_PIN_SLOTS;
 }
 
 /**
@@ -179,37 +236,70 @@ function pinIsRequired(
   if (homeAssistant.state.mapping?.disableLockPin === true) {
     return false;
   }
-  return hasStoredCredentialHelper(env, homeAssistant.entityId);
+  return hasStoredCredentialHelper(
+    env,
+    homeAssistant.entityId,
+    pinSlotCapacity(homeAssistant),
+  );
 }
 
 async function verifyStoredPinHelper(
   env: EnvLike,
   entityId: string,
   pin: string,
+  capacity: number,
 ): Promise<boolean> {
   try {
-    const storage = env.get(LockCredentialStorage);
-    return await storage.verifyPin(entityId, pin);
+    return (await storageOf(env)?.verifyPin(entityId, pin, capacity)) ?? false;
   } catch {
     return false;
   }
+}
+
+/** Fabric indices are local to each bridge, whereas the fabric identity is stable. */
+function callerFabricId(server: PinLockServer): string | undefined {
+  const index = server.context.fabric;
+  if (index === undefined) return undefined;
+  return server.env
+    .maybeGet(FabricManager)
+    ?.maybeFor(index)
+    ?.globalId.toString();
+}
+
+function canManageCredential(
+  credential: LockCredential | undefined,
+  fabricIndex: number | undefined,
+  fabricId: string | undefined,
+): boolean {
+  if (credential?.creatorFabricId !== undefined) {
+    return credential.creatorFabricId === fabricId;
+  }
+  return (
+    credential?.creatorFabricIndex === undefined ||
+    credential.creatorFabricIndex === fabricIndex
+  );
 }
 
 export function buildGetUserResponse(
   env: EnvLike,
   entityId: string,
   userIndex: number,
+  capacity = SUPPORTED_SLOT,
 ): DoorLock.GetUserResponse {
-  const slot = normalizeSupportedIndex(userIndex);
-  const storage = (() => {
-    try {
-      return env.get(LockCredentialStorage);
-    } catch {
-      return undefined;
-    }
-  })();
-  const credential = slot && storage?.getCredential(entityId);
-  if (!slot || !credential) {
+  const slot = normalizeSupportedIndex(userIndex, capacity);
+  if (slot === null) {
+    throw new StatusResponseError(
+      "Invalid user index",
+      StatusCode.InvalidCommand,
+    );
+  }
+  const storage = storageOf(env);
+  const credential = storage?.getCredential(entityId, slot);
+  const nextUserIndex =
+    storage
+      ?.getSlots(entityId)
+      .find((index) => index > slot && index <= capacity) ?? null;
+  if (!credential) {
     return {
       userIndex: userIndex,
       userName: null,
@@ -220,28 +310,31 @@ export function buildGetUserResponse(
       credentials: null,
       creatorFabricIndex: null,
       lastModifiedFabricIndex: null,
-      nextUserIndex: null,
+      nextUserIndex,
     };
   }
-  const hasPin = !!credential.pinCodeHash && credential.enabled;
+  const hasPin = !!credential.pinCodeHash;
   return {
-    userIndex: SUPPORTED_SLOT,
+    userIndex: slot,
     userName: credential.userName ?? credential.name ?? "PIN User",
-    userUniqueId: credential.userUniqueId ?? SUPPORTED_SLOT,
-    userStatus: DoorLock.UserStatus.OccupiedEnabled,
+    userUniqueId: credential.userUniqueId ?? slot,
+    userStatus:
+      hasPin && !credential.enabled
+        ? DoorLock.UserStatus.OccupiedDisabled
+        : DoorLock.UserStatus.OccupiedEnabled,
     userType: DoorLock.UserType.UnrestrictedUser,
     credentialRule: DoorLock.CredentialRule.Single,
     credentials: hasPin
       ? [
           {
             credentialType: DoorLock.CredentialType.Pin,
-            credentialIndex: SUPPORTED_SLOT,
+            credentialIndex: credential.credentialIndex ?? slot,
           },
         ]
       : [],
-    creatorFabricIndex: asFabricIndex(credential.creatorFabricIndex),
+    creatorFabricIndex: creatorFabricIndexOf(env, credential),
     lastModifiedFabricIndex: asFabricIndex(credential.lastModifiedFabricIndex),
-    nextUserIndex: null,
+    nextUserIndex,
   };
 }
 
@@ -249,12 +342,11 @@ export function buildGetCredentialStatusResponse(
   env: EnvLike,
   entityId: string,
   request: DoorLock.GetCredentialStatusRequest,
+  capacity = SUPPORTED_SLOT,
 ): DoorLock.GetCredentialStatusResponse {
-  const slot = normalizeSupportedIndex(request.credential.credentialIndex);
-  if (
-    request.credential.credentialType !== DoorLock.CredentialType.Pin ||
-    !slot
-  ) {
+  const { credentialType, credentialIndex } = request.credential;
+  const storage = storageOf(env);
+  if (credentialType !== DoorLock.CredentialType.Pin || !storage) {
     return {
       credentialExists: false,
       userIndex: null,
@@ -263,35 +355,30 @@ export function buildGetCredentialStatusResponse(
       nextCredentialIndex: null,
     };
   }
-  const storage = (() => {
-    try {
-      return env.get(LockCredentialStorage);
-    } catch {
-      return undefined;
-    }
-  })();
-  const credential = storage?.getCredential(entityId);
-  const exists =
-    !!credential?.enabled &&
-    !!credential.pinCodeHash &&
-    credential.pinCodeHash.length > 0;
+  const slot = slotOfCredential(storage, entityId, credentialIndex, capacity);
+  const credential =
+    slot === undefined ? undefined : storage.getCredential(entityId, slot);
   return {
-    credentialExists: exists,
-    userIndex: exists ? SUPPORTED_SLOT : null,
-    creatorFabricIndex: exists
-      ? asFabricIndex(credential?.creatorFabricIndex)
+    credentialExists: !!credential,
+    userIndex: slot ?? null,
+    creatorFabricIndex: credential
+      ? creatorFabricIndexOf(env, credential)
       : null,
-    lastModifiedFabricIndex: exists
-      ? asFabricIndex(credential?.lastModifiedFabricIndex)
-      : null,
-    nextCredentialIndex: null,
+    lastModifiedFabricIndex: asFabricIndex(credential?.lastModifiedFabricIndex),
+    nextCredentialIndex:
+      indices(capacity).find(
+        (index) =>
+          index > credentialIndex &&
+          slotOfCredential(storage, entityId, index, capacity) !== undefined,
+      ) ?? null,
   };
 }
 
 /**
- * Apply Matter SetCredential to storage. Accepts credentialIndex 0 (free slot
- * allocation) or 1, both stored in the single supported slot. Returns the
- * response payload to forward to the controller.
+ * Apply Matter SetCredential to storage. The PIN credential index is its own
+ * number, independent of the user slot it belongs to, and credentialIndex 0
+ * lets the lock pick one (Apple Home). Returns the response payload to forward
+ * to the controller.
  */
 export async function applySetCredential(
   env: EnvLike,
@@ -300,72 +387,141 @@ export async function applySetCredential(
   fabricIndex: number | undefined,
   pinLengths: { min: number; max: number },
   passthrough?: UsercodePassthrough,
+  capacity = SUPPORTED_SLOT,
+  fabricId?: string,
 ): Promise<DoorLock.SetCredentialResponse> {
-  if (
-    request.credential.credentialType !== DoorLock.CredentialType.Pin ||
-    normalizeSupportedIndex(request.credential.credentialIndex) === null
-  ) {
-    return {
-      status: Status.Failure,
-      userIndex: null,
-      nextCredentialIndex: null,
-    };
-  }
-  const userSlot = normalizeSupportedIndex(request.userIndex ?? SUPPORTED_SLOT);
-  if (userSlot === null) {
-    return {
-      status: Status.Failure,
-      userIndex: null,
-      nextCredentialIndex: null,
-    };
-  }
-  // Add and Modify were treated the same, so Add silently overwrote an occupied
-  // slot and any fabric could replace a PIN another fabric had created while
-  // creatorFabricIndex kept naming the original one. Same statuses matter.js
-  // uses in its own DoorLockServer.
   const storage = env.get(LockCredentialStorage);
-  const existing = storage.getCredential(entityId);
-  const slotTaken = !!existing?.pinCodeHash;
-  if (request.operationType === DoorLock.DataOperationType.Add && slotTaken) {
-    return {
-      status: Status.Failure,
-      userIndex: null,
-      nextCredentialIndex: null,
-    };
-  }
-  if (request.operationType === DoorLock.DataOperationType.Modify) {
-    if (!slotTaken) {
-      return {
-        status: Status.InvalidCommand,
-        userIndex: null,
-        nextCredentialIndex: null,
-      };
+  return storage.exclusive(entityId, async () => {
+    const slotOf = (index: number) =>
+      slotOfCredential(storage, entityId, index, capacity);
+    let index = request.credential.credentialIndex;
+    const reply = (
+      status: DoorLock.SetCredentialResponse["status"],
+      userIndex: number | null = null,
+    ): DoorLock.SetCredentialResponse => ({
+      status,
+      userIndex,
+      nextCredentialIndex:
+        indices(capacity).find((i) => i > index && slotOf(i) === undefined) ??
+        null,
+    });
+    if (request.credential.credentialType !== DoorLock.CredentialType.Pin) {
+      return reply(Status.Failure);
     }
     if (
-      existing?.creatorFabricIndex !== undefined &&
-      fabricIndex !== existing.creatorFabricIndex
+      index === 0 &&
+      request.userIndex === null &&
+      request.operationType === DoorLock.DataOperationType.Modify
     ) {
-      return {
-        status: Status.InvalidCommand,
-        userIndex: null,
-        nextCredentialIndex: null,
-      };
+      // Without a user index only a lock with a single PIN says whose PIN to change.
+      const pins = storage
+        .getSlots(entityId)
+        .filter(
+          (slot) =>
+            slot <= capacity &&
+            !!storage.getCredential(entityId, slot)?.pinCodeHash,
+        );
+      if (pins.length !== 1) {
+        return reply(Status.InvalidCommand);
+      }
+      index =
+        storage.getCredential(entityId, pins[0])?.credentialIndex ?? pins[0];
     }
-  }
-  if (request.credentialData) {
+    if (index === 0) {
+      // An Add for a user with a PIN must reach ResourceExhausted, not Occupied.
+      const own =
+        request.userIndex === null ||
+        request.operationType !== DoorLock.DataOperationType.Modify
+          ? undefined
+          : storage.getCredential(entityId, request.userIndex);
+      const picked = own?.pinCodeHash
+        ? (own.credentialIndex ?? request.userIndex)
+        : indices(capacity).find((i) => slotOf(i) === undefined);
+      if (picked == null) {
+        return reply(DoorLock.StatusCode.Occupied);
+      }
+      index = picked;
+    }
+    if (normalizeSupportedIndex(index, capacity) === null) {
+      return reply(Status.InvalidCommand);
+    }
     // An empty Uint8Array is truthy, so without this a controller could store a
     // zero length PIN. That PIN makes hasCredential true, which turns
     // requirePinForRemoteOperation on, and the empty PIN then satisfies it.
     // Check the octet count against the lengths this lock advertises.
-    const length = request.credentialData.byteLength;
+    const length = request.credentialData?.byteLength ?? 0;
     if (length < pinLengths.min || length > pinLengths.max) {
-      return {
-        status: Status.InvalidCommand,
-        userIndex: null,
-        nextCredentialIndex: null,
-      };
+      return reply(Status.InvalidCommand);
     }
     const pinCode = new TextDecoder().decode(request.credentialData);
+    if (!/^\d+$/.test(pinCode)) {
+      return reply(Status.InvalidCommand);
+    }
+    const duplicate = (
+      await storage.matchingSlots(entityId, pinCode, capacity)
+    ).some(
+      (slot) =>
+        (storage.getCredential(entityId, slot)?.credentialIndex ?? slot) !==
+        index,
+    );
+    if (duplicate) {
+      return reply(DoorLock.StatusCode.Duplicate);
+    }
+    // Add and Modify were treated the same, so Add silently overwrote an occupied
+    // slot and any fabric could replace a PIN another fabric had created while
+    // creatorFabricIndex kept naming the original one. Same statuses matter.js
+    // uses in its own DoorLockServer.
+    const add = request.operationType === DoorLock.DataOperationType.Add;
+    let slot: number;
+    if (add) {
+      if (slotOf(index) !== undefined) {
+        return reply(DoorLock.StatusCode.Occupied);
+      }
+      if (request.userIndex === null) {
+        // A full table still takes a PIN on a user SetUser created without one.
+        const free =
+          indices(capacity).find((i) => !storage.getCredential(entityId, i)) ??
+          indices(capacity).find((i) => {
+            const user = storage.getCredential(entityId, i);
+            return (
+              !user?.pinCodeHash &&
+              canManageCredential(user, fabricIndex, fabricId)
+            );
+          });
+        if (free === undefined) {
+          return reply(DoorLock.StatusCode.Occupied);
+        }
+        slot = free;
+      } else {
+        slot = request.userIndex;
+        if (normalizeSupportedIndex(slot, capacity) === null) {
+          return reply(Status.InvalidCommand);
+        }
+        const user = storage.getCredential(entityId, slot);
+        if (user && !canManageCredential(user, fabricIndex, fabricId)) {
+          return reply(Status.InvalidCommand);
+        }
+        if (user?.pinCodeHash) {
+          return reply(Status.ResourceExhausted);
+        }
+      }
+    } else if (request.operationType === DoorLock.DataOperationType.Modify) {
+      const owner = slotOf(index);
+      if (
+        owner === undefined ||
+        !canManageCredential(
+          storage.getCredential(entityId, owner),
+          fabricIndex,
+          fabricId,
+        ) ||
+        (request.userIndex !== null && request.userIndex !== owner)
+      ) {
+        return reply(Status.InvalidCommand);
+      }
+      slot = owner;
+    } else {
+      return reply(Status.InvalidCommand);
+    }
     // Program the physical lock before storing, so a lock that rejects the code
     // fails the command instead of leaving a PIN the keypad does not know.
     if (passthrough) {
@@ -381,26 +537,24 @@ export async function applySetCredential(
         logger.warn(
           `Programming the PIN on ${entityId} failed, credential not stored: ${error instanceof Error ? error.message : String(error)}`,
         );
-        return {
-          status: Status.Failure,
-          userIndex: null,
-          nextCredentialIndex: null,
-        };
+        return reply(Status.Failure);
       }
     }
-    await storage.setCredential({
-      entityId,
-      pinCode,
-      enabled: true,
-      lastModifiedFabricIndex: fabricIndex,
-      creatorFabricIndex: fabricIndex,
-    });
-  }
-  return {
-    status: Status.Success,
-    userIndex: SUPPORTED_SLOT,
-    nextCredentialIndex: null,
-  };
+    await storage.setCredential(
+      {
+        entityId,
+        pinCode,
+        // shortcut: Add enables a user SetUser created disabled, upgrade if a controller relies on it.
+        enabled: add ? true : undefined,
+        lastModifiedFabricIndex: fabricIndex,
+        creatorFabricIndex: fabricIndex,
+        creatorFabricId: fabricId,
+        credentialIndex: index,
+      },
+      slot,
+    );
+    return reply(Status.Success, slot);
+  });
 }
 
 /**
@@ -413,63 +567,98 @@ export async function applySetUser(
   entityId: string,
   request: DoorLock.SetUserRequest,
   fabricIndex: number | undefined,
+  capacity = SUPPORTED_SLOT,
+  fabricId?: string,
 ): Promise<void> {
-  if (normalizeSupportedIndex(request.userIndex) === null) {
-    throw new StatusResponseError("Invalid user index", StatusCode.Failure);
+  const slot = normalizeSupportedIndex(request.userIndex, capacity);
+  if (slot === null) {
+    throw new StatusResponseError(
+      "Invalid user index",
+      StatusCode.InvalidCommand,
+    );
   }
   const storage = env.get(LockCredentialStorage);
-  const existing = storage.getCredential(entityId);
-  if (request.operationType === DoorLock.DataOperationType.Add && existing) {
-    throw new StatusResponseError("User slot is occupied", StatusCode.Failure);
-  }
-  if (request.operationType === DoorLock.DataOperationType.Modify) {
-    if (!existing) {
-      throw new StatusResponseError(
-        "User slot is available",
-        StatusCode.InvalidCommand,
-      );
+  await storage.exclusive(entityId, async () => {
+    const existing = storage.getCredential(entityId, slot);
+    if (request.operationType === DoorLock.DataOperationType.Add && existing) {
+      throw new DoorLock.OccupiedError("User slot is occupied");
     }
-    // Only the fabric that created the slot may rename it, the same rule
-    // matter.js applies.
-    const renaming =
-      (request.userName !== null && request.userName !== undefined) ||
-      (request.userUniqueId !== null && request.userUniqueId !== undefined);
-    if (
-      renaming &&
-      existing.creatorFabricIndex !== undefined &&
-      fabricIndex !== existing.creatorFabricIndex
+    if (request.operationType === DoorLock.DataOperationType.Modify) {
+      if (!existing) {
+        throw new StatusResponseError(
+          "User slot is available",
+          StatusCode.InvalidCommand,
+        );
+      }
+      // Only the fabric that created the slot may rename it, the same rule
+      // matter.js applies.
+      const renaming =
+        (request.userName !== null && request.userName !== undefined) ||
+        (request.userUniqueId !== null && request.userUniqueId !== undefined);
+      if (renaming && !canManageCredential(existing, fabricIndex, fabricId)) {
+        throw new StatusResponseError(
+          "Cannot modify a user of a different fabric",
+          StatusCode.InvalidCommand,
+        );
+      }
+    }
+    // Any fabric may change the status, matter.js limits only name and unique id.
+    let enabled: boolean | undefined;
+    if (request.userStatus === DoorLock.UserStatus.OccupiedDisabled) {
+      enabled = false;
+    } else if (
+      request.userStatus === DoorLock.UserStatus.OccupiedEnabled &&
+      existing?.pinCodeHash
     ) {
-      throw new StatusResponseError(
-        "Cannot modify a user of a different fabric",
-        StatusCode.InvalidCommand,
-      );
+      enabled = true;
     }
-  }
-  await storage.setUser({
-    entityId,
-    userName: request.userName ?? undefined,
-    userUniqueId: request.userUniqueId ?? undefined,
-    fabricIndex,
+    await storage.setUser(
+      {
+        entityId,
+        userName: request.userName ?? undefined,
+        userUniqueId: request.userUniqueId ?? undefined,
+        fabricIndex,
+        fabricId,
+        enabled,
+      },
+      slot,
+    );
   });
 }
 
+// Not limited to the creating fabric, as in matter.js, so PINs of a removed fabric stay revocable.
 export async function applyClearCredential(
   env: EnvLike,
   entityId: string,
   request: DoorLock.ClearCredentialRequest,
   passthrough?: UsercodePassthrough,
+  capacity = SUPPORTED_SLOT,
 ): Promise<void> {
-  if (request.credential === null) {
-    await clearStoredAndPhysical(env, entityId, passthrough);
-    return;
-  }
   if (
-    request.credential.credentialType === DoorLock.CredentialType.Pin &&
-    (normalizeSupportedIndex(request.credential.credentialIndex) !== null ||
-      request.credential.credentialIndex === 0xfffe)
-  ) {
-    await clearStoredAndPhysical(env, entityId, passthrough);
+    request.credential !== null &&
+    request.credential.credentialType !== DoorLock.CredentialType.Pin
+  )
+    return;
+  const index = request.credential?.credentialIndex ?? 0xfffe;
+  if (index !== 0xfffe && normalizeSupportedIndex(index, capacity) === null) {
+    throw new StatusResponseError(
+      "Invalid credential index",
+      StatusCode.InvalidCommand,
+    );
   }
+  const storage = env.get(LockCredentialStorage);
+  await storage.exclusive(entityId, async () => {
+    // A user left without a credential goes back to Available, so the record
+    // goes with its PIN.
+    const slots = storage
+      .getSlots(entityId)
+      .filter((slot) =>
+        index === 0xfffe
+          ? !!storage.getCredential(entityId, slot)?.pinCodeHash
+          : slot === slotOfCredential(storage, entityId, index, capacity),
+      );
+    await clearStoredAndPhysical(env, entityId, passthrough, slots);
+  });
 }
 
 /**
@@ -480,6 +669,7 @@ async function clearStoredAndPhysical(
   env: EnvLike,
   entityId: string,
   passthrough: UsercodePassthrough | undefined,
+  slots: number[],
 ): Promise<void> {
   if (passthrough) {
     try {
@@ -497,31 +687,48 @@ async function clearStoredAndPhysical(
     }
   }
   const storage = env.get(LockCredentialStorage);
-  await storage.deleteCredential(entityId);
+  for (const slot of slots) {
+    await storage.deleteCredential(entityId, slot);
+  }
 }
 
 /**
- * Apply Matter ClearUser to storage. Handles the single supported slot and the
- * 0xFFFE clear-all index. When a PIN credential was actually stored we also
- * clear the physical slot, so ClearUser can't leave a working code on the lock.
+ * Apply Matter ClearUser to one slot or, for 0xfffe, to all of them. When a PIN
+ * credential was actually stored we also clear the physical slot, so ClearUser
+ * can't leave a working code on the lock.
  */
 export async function applyClearUser(
   env: EnvLike,
   entityId: string,
   request: DoorLock.ClearUserRequest,
   passthrough?: UsercodePassthrough,
+  capacity = SUPPORTED_SLOT,
 ): Promise<void> {
-  const slot = normalizeSupportedIndex(request.userIndex);
-  if (slot === null && request.userIndex !== 0xfffe) {
-    return;
+  const { userIndex } = request;
+  if (
+    userIndex !== 0xfffe &&
+    normalizeSupportedIndex(userIndex, capacity) === null
+  ) {
+    throw new StatusResponseError(
+      "Invalid user index",
+      StatusCode.InvalidCommand,
+    );
   }
   const storage = env.get(LockCredentialStorage);
-  const hadCredential = !!storage.getCredential(entityId)?.pinCodeHash;
-  await clearStoredAndPhysical(
-    env,
-    entityId,
-    hadCredential ? passthrough : undefined,
-  );
+  await storage.exclusive(entityId, async () => {
+    const slots = storage
+      .getSlots(entityId)
+      .filter((slot) => userIndex === 0xfffe || slot === userIndex);
+    const hadCredential = slots.some(
+      (slot) => !!storage.getCredential(entityId, slot)?.pinCodeHash,
+    );
+    await clearStoredAndPhysical(
+      env,
+      entityId,
+      hadCredential ? passthrough : undefined,
+      slots,
+    );
+  });
 }
 
 // UnlockWithTimeout relocks through HA once the timeout is up. The timer lives
@@ -727,10 +934,11 @@ function pinLockState(
 ) {
   const homeAssistant = server.agent.get(HomeAssistantEntityBehavior);
   const pinLengths = effectivePinCodeLengths(homeAssistant.state.mapping);
+  const capacity = pinSlotCapacity(homeAssistant);
   return {
     ...plainLockState(server.state.config, entity, server.agent),
-    numberOfPinUsersSupported: 1,
-    numberOfTotalUsersSupported: 1,
+    numberOfPinUsersSupported: capacity,
+    numberOfTotalUsersSupported: capacity,
     numberOfCredentialsSupportedPerUser: 1,
     maxPinCodeLength: pinLengths.max,
     minPinCodeLength: pinLengths.min,
@@ -754,51 +962,59 @@ async function assertRemotePin(
   if (!pinIsRequired(server.env, homeAssistant)) {
     return undefined;
   }
-  const { internal } = server;
-  if (
-    internal.lockoutEndsAt !== undefined &&
-    Time.nowMs < internal.lockoutEndsAt
-  ) {
-    logger.info(`${operation} REJECTED for ${entityId} - wrong code lockout`);
+  // Serialized, or parallel wrong codes all pass the lockout check before one is counted.
+  return server.env.get(LockCredentialStorage).exclusive(entityId, async () => {
+    const { internal } = server;
+    if (
+      internal.lockoutEndsAt !== undefined &&
+      Time.nowMs < internal.lockoutEndsAt
+    ) {
+      logger.info(`${operation} REJECTED for ${entityId} - wrong code lockout`);
+      throw new StatusResponseError(
+        "Lock operations are ignored during the wrong code lockout",
+        StatusCode.Failure,
+      );
+    }
+    const pin = pinCode ? new TextDecoder().decode(pinCode) : undefined;
+    if (
+      pin !== undefined &&
+      (await verifyStoredPinHelper(
+        server.env,
+        entityId,
+        pin,
+        pinSlotCapacity(homeAssistant),
+      ))
+    ) {
+      internal.wrongCodeCount = 0;
+      logger.debug(`${operation} PIN verified for ${entityId}`);
+      return pin;
+    }
+    logger.info(
+      `${operation} REJECTED for ${entityId} - ${pin === undefined ? "no PIN provided" : "invalid PIN"}`,
+    );
+    // A missing PIN counts as a wrong one, as in matter.js.
+    const { wrongCodeEntryLimit, userCodeTemporaryDisableTime } = server.state;
+    if (
+      wrongCodeEntryLimit !== undefined &&
+      userCodeTemporaryDisableTime !== undefined &&
+      ++internal.wrongCodeCount >= wrongCodeEntryLimit
+    ) {
+      internal.wrongCodeCount = 0;
+      internal.lockoutEndsAt = Timestamp(
+        Time.nowMs + Seconds(userCodeTemporaryDisableTime),
+      );
+      server.events.doorLockAlarm.emit(
+        { alarmCode: DoorLock.AlarmCode.WrongCodeEntryLimit },
+        server.context,
+      );
+    }
     throw new StatusResponseError(
-      "Lock operations are ignored during the wrong code lockout",
+      pin === undefined
+        ? "PIN code required for remote operation"
+        : "Invalid PIN code",
       StatusCode.Failure,
     );
-  }
-  const pin = pinCode ? new TextDecoder().decode(pinCode) : undefined;
-  if (
-    pin !== undefined &&
-    (await verifyStoredPinHelper(server.env, entityId, pin))
-  ) {
-    internal.wrongCodeCount = 0;
-    logger.debug(`${operation} PIN verified for ${entityId}`);
-    return pin;
-  }
-  logger.info(
-    `${operation} REJECTED for ${entityId} - ${pin === undefined ? "no PIN provided" : "invalid PIN"}`,
-  );
-  // A missing PIN counts as a wrong one, as in matter.js.
-  const { wrongCodeEntryLimit, userCodeTemporaryDisableTime } = server.state;
-  if (
-    wrongCodeEntryLimit !== undefined &&
-    userCodeTemporaryDisableTime !== undefined &&
-    ++internal.wrongCodeCount >= wrongCodeEntryLimit
-  ) {
-    internal.wrongCodeCount = 0;
-    internal.lockoutEndsAt = Timestamp(
-      Time.nowMs + Seconds(userCodeTemporaryDisableTime),
-    );
-    server.events.doorLockAlarm.emit(
-      { alarmCode: DoorLock.AlarmCode.WrongCodeEntryLimit },
-      server.context,
-    );
-  }
-  throw new StatusResponseError(
-    pin === undefined
-      ? "PIN code required for remote operation"
-      : "Invalid PIN code",
-    StatusCode.Failure,
-  );
+  });
 }
 
 const PinCredentialBase = Base.with(
@@ -904,6 +1120,7 @@ class LockServerWithPinBase extends PinCredentialBase {
       this.env,
       homeAssistant.entityId,
       request.userIndex,
+      pinSlotCapacity(homeAssistant),
     );
   }
 
@@ -914,6 +1131,8 @@ class LockServerWithPinBase extends PinCredentialBase {
       homeAssistant.entityId,
       request,
       this.context.fabric,
+      pinSlotCapacity(homeAssistant),
+      callerFabricId(this),
     );
   }
 
@@ -924,6 +1143,7 @@ class LockServerWithPinBase extends PinCredentialBase {
       homeAssistant.entityId,
       request,
       usercodePassthroughFrom(homeAssistant),
+      pinSlotCapacity(homeAssistant),
     );
   }
 
@@ -938,6 +1158,8 @@ class LockServerWithPinBase extends PinCredentialBase {
       this.context.fabric,
       effectivePinCodeLengths(homeAssistant.state.mapping),
       usercodePassthroughFrom(homeAssistant),
+      pinSlotCapacity(homeAssistant),
+      callerFabricId(this),
     );
   }
 
@@ -949,6 +1171,7 @@ class LockServerWithPinBase extends PinCredentialBase {
       this.env,
       homeAssistant.entityId,
       request,
+      pinSlotCapacity(homeAssistant),
     );
   }
 
@@ -961,6 +1184,7 @@ class LockServerWithPinBase extends PinCredentialBase {
       homeAssistant.entityId,
       request,
       usercodePassthroughFrom(homeAssistant),
+      pinSlotCapacity(homeAssistant),
     );
   }
 }
@@ -1109,6 +1333,7 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       this.env,
       homeAssistant.entityId,
       request.userIndex,
+      pinSlotCapacity(homeAssistant),
     );
   }
 
@@ -1119,6 +1344,8 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       homeAssistant.entityId,
       request,
       this.context.fabric,
+      pinSlotCapacity(homeAssistant),
+      callerFabricId(this),
     );
   }
 
@@ -1129,6 +1356,7 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       homeAssistant.entityId,
       request,
       usercodePassthroughFrom(homeAssistant),
+      pinSlotCapacity(homeAssistant),
     );
   }
 
@@ -1143,6 +1371,8 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       this.context.fabric,
       effectivePinCodeLengths(homeAssistant.state.mapping),
       usercodePassthroughFrom(homeAssistant),
+      pinSlotCapacity(homeAssistant),
+      callerFabricId(this),
     );
   }
 
@@ -1154,6 +1384,7 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       this.env,
       homeAssistant.entityId,
       request,
+      pinSlotCapacity(homeAssistant),
     );
   }
 
@@ -1166,6 +1397,7 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       homeAssistant.entityId,
       request,
       usercodePassthroughFrom(homeAssistant),
+      pinSlotCapacity(homeAssistant),
     );
   }
 }

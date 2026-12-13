@@ -6,7 +6,10 @@ import type {
 } from "@home-assistant-matter-hub/common";
 import { type Request, type Response, Router } from "express";
 import { effectivePinCodeLengths } from "../matter/behaviors/lock-server.js";
-import type { LockCredentialStorage } from "../services/storage/lock-credential-storage.js";
+import {
+  type LockCredentialStorage,
+  MAX_PIN_SLOTS,
+} from "../services/storage/lock-credential-storage.js";
 
 type PinLengthMapping = Parameters<typeof effectivePinCodeLengths>[0];
 
@@ -22,6 +25,18 @@ function pinLengthsOf(mappings: PinLengthMapping[]) {
   };
 }
 
+// Optional ?slot=, slot 1 when left out, undefined when it is not 1..10.
+function slotOf(query: Request["query"]): number | undefined {
+  if (query.slot === undefined) return 1;
+  const slot = Number(query.slot);
+  return typeof query.slot === "string" &&
+    /^\d+$/.test(query.slot) &&
+    slot >= 1 &&
+    slot <= MAX_PIN_SLOTS
+    ? slot
+    : undefined;
+}
+
 /**
  * Sanitize credential for API response - never expose PIN hash/salt
  */
@@ -30,7 +45,9 @@ function sanitizeCredential(
 ): SanitizedLockCredential {
   return {
     entityId: credential.entityId,
+    slot: credential.slot ?? 1,
     name: credential.name,
+    userName: credential.userName,
     enabled: credential.enabled,
     createdAt: credential.createdAt,
     updatedAt: credential.updatedAt,
@@ -49,7 +66,13 @@ export function lockCredentialApi(
   router.get(
     "/",
     async (_req: Request, res: Response<LockCredentialsResponse>) => {
-      const credentials = lockCredentialStorage.getAllCredentials();
+      const credentials = lockCredentialStorage
+        .getAllCredentials()
+        .sort(
+          (left, right) =>
+            left.entityId.localeCompare(right.entityId) ||
+            (left.slot ?? 1) - (right.slot ?? 1),
+        );
       // Sanitize credentials - never expose PIN hash/salt
       const sanitizedCredentials = credentials.map(sanitizeCredential);
       res.json({ credentials: sanitizedCredentials });
@@ -65,7 +88,15 @@ export function lockCredentialApi(
     ) => {
       const { entityId } = req.params;
       const decodedEntityId = decodeURIComponent(entityId);
-      const credential = lockCredentialStorage.getCredential(decodedEntityId);
+      const slot = slotOf(req.query);
+      if (slot === undefined) {
+        res.status(400).json({ error: "slot must be 1 to 10" });
+        return;
+      }
+      const credential = lockCredentialStorage.getCredential(
+        decodedEntityId,
+        slot,
+      );
 
       if (!credential) {
         res.status(404).json({ error: "Credential not found" });
@@ -112,12 +143,30 @@ export function lockCredentialApi(
         return;
       }
 
-      const credential = await lockCredentialStorage.setCredential({
-        entityId: decodedEntityId,
-        pinCode,
-        name,
-        enabled,
-      });
+      const credential = await lockCredentialStorage.exclusive(
+        decodedEntityId,
+        async () => {
+          const used = await lockCredentialStorage.matchingSlots(
+            decodedEntityId,
+            pinCode,
+          );
+          if (used.some((slot) => slot !== 1)) {
+            return undefined;
+          }
+          return lockCredentialStorage.setCredential({
+            entityId: decodedEntityId,
+            pinCode,
+            name,
+            enabled,
+          });
+        },
+      );
+      if (!credential) {
+        res
+          .status(400)
+          .json({ error: "PIN is already used by another user of this lock" });
+        return;
+      }
 
       res.json(sanitizeCredential(credential));
     },
@@ -137,10 +186,16 @@ export function lockCredentialApi(
         res.status(400).json({ error: "enabled must be a boolean" });
         return;
       }
+      const slot = slotOf(req.query);
+      if (slot === undefined) {
+        res.status(400).json({ error: "slot must be 1 to 10" });
+        return;
+      }
 
-      const credential = await lockCredentialStorage.toggleEnabled(
+      const credential = await lockCredentialStorage.exclusive(
         decodedEntityId,
-        enabled,
+        () =>
+          lockCredentialStorage.toggleEnabled(decodedEntityId, enabled, slot),
       );
 
       if (!credential) {
@@ -157,11 +212,18 @@ export function lockCredentialApi(
     "/:entityId",
     async (
       req: Request<{ entityId: string }>,
-      res: Response<{ success: boolean }>,
+      res: Response<{ success: boolean } | { error: string }>,
     ) => {
       const { entityId } = req.params;
       const decodedEntityId = decodeURIComponent(entityId);
-      await lockCredentialStorage.deleteCredential(decodedEntityId);
+      const slot = slotOf(req.query);
+      if (slot === undefined) {
+        res.status(400).json({ error: "slot must be 1 to 10" });
+        return;
+      }
+      await lockCredentialStorage.exclusive(decodedEntityId, () =>
+        lockCredentialStorage.deleteCredential(decodedEntityId, slot),
+      );
       res.json({ success: true });
     },
   );

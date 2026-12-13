@@ -407,7 +407,8 @@
     "enable": "Ativar",
     "disable": "Desativar",
     "confirmDeleteTitle": "Excluir Credencial",
-    "confirmDeleteMessage": "Isso excluirá permanentemente a credencial PIN de {{entity}}. Esta ação não pode ser desfeita."
+    "confirmDeleteMessage": "Isso excluirá permanentemente a credencial PIN de {{entity}}. Esta ação não pode ser desfeita.",
+    "matterSlot": "Definido por um controlador Matter, usuário {{slot}}"
   },
   "labels": {
     "title": "Rótulos e Filtros",

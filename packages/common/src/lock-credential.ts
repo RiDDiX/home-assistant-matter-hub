@@ -4,6 +4,10 @@
 export interface LockCredential {
   /** The entity ID of the lock (e.g., lock.front_door) */
   entityId: string;
+  /** Matter user slot of this record, omitted means slot 1 */
+  slot?: number;
+  /** Matter PIN credential index, omitted means the same as the slot */
+  credentialIndex?: number;
   /**
    * The hashed PIN code (PBKDF2 with salt). May be empty when the slot was
    * created by a Matter controller via SetUser before any SetCredential.
@@ -25,6 +29,8 @@ export interface LockCredential {
   userUniqueId?: number;
   /** Fabric index that originally created the slot */
   creatorFabricIndex?: number;
+  /** Stable Matter fabric identity, independent of the bridge-local index. */
+  creatorFabricId?: string;
   /** Fabric index that last modified the slot */
   lastModifiedFabricIndex?: number;
 }
@@ -53,7 +59,11 @@ export interface LockCredentialRequest {
   userName?: string;
   userUniqueId?: number;
   creatorFabricIndex?: number;
+  /** Stable Matter fabric identity, independent of the bridge-local index. */
+  creatorFabricId?: string;
   lastModifiedFabricIndex?: number;
+  /** Matter PIN credential index, omitted means the same as the slot */
+  credentialIndex?: number;
 }
 
 /**
@@ -65,7 +75,11 @@ export interface LockCredentialRequest {
  */
 export interface SanitizedLockCredential {
   entityId: string;
+  /** Matter user slot of this credential, 1 for the PIN the web UI sets */
+  slot: number;
   name?: string;
+  /** Matter user name set by a controller, if any */
+  userName?: string;
   enabled: boolean;
   createdAt: number;
   updatedAt: number;

@@ -370,7 +370,8 @@
     "enable": "Etkinleştir",
     "disable": "Devre dışı bırak",
     "confirmDeleteTitle": "Silmeyi onayla",
-    "confirmDeleteMessage": "This will permanently delete the PIN credential for {{entity}}. This cannot be undone."
+    "confirmDeleteMessage": "This will permanently delete the PIN credential for {{entity}}. This cannot be undone.",
+    "matterSlot": "Bir Matter denetleyicisi tarafından ayarlandı, kullanıcı {{slot}}"
   },
   "labels": {
     "title": "Etiketler",

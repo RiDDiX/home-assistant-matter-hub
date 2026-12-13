@@ -36,8 +36,20 @@ class FakeStorage {
     return !!c?.enabled && !!c.pinCodeHash;
   }
 
-  getCredential(entityId: string): LockCredential | undefined {
-    return this.credentials.get(entityId);
+  getSlots(entityId: string): number[] {
+    return this.credentials.has(entityId) ? [1] : [];
+  }
+
+  getCredential(entityId: string, slot = 1): LockCredential | undefined {
+    return slot === 1 ? this.credentials.get(entityId) : undefined;
+  }
+
+  async matchingSlots(): Promise<number[]> {
+    return [];
+  }
+
+  exclusive<T>(_entityId: string, fn: () => Promise<T>): Promise<T> {
+    return fn();
   }
 
   async setCredential(request: {
@@ -163,6 +175,10 @@ async function run(
     { id: "lock" },
   );
   await aggregator.add(endpoint);
+  // biome-ignore lint/suspicious/noExplicitAny: inspect cluster state
+  expect((endpoint.state as any).doorLock.numberOfTotalUsersSupported).toBe(
+    mapping?.lockUsercodeService ? 1 : 10,
+  );
   calls.length = 0;
   await endpoint.act(async (agent) => {
     // biome-ignore lint/suspicious/noExplicitAny: invoke the door lock command

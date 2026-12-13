@@ -403,7 +403,8 @@
     "enable": "Включить",
     "disable": "Отключить",
     "confirmDeleteTitle": "Удалить учётные данные",
-    "confirmDeleteMessage": "Это навсегда удалит PIN-код для {{entity}}. Это действие нельзя отменить."
+    "confirmDeleteMessage": "Это навсегда удалит PIN-код для {{entity}}. Это действие нельзя отменить.",
+    "matterSlot": "Задан Matter-контроллером, пользователь {{slot}}"
   },
   "labels": {
     "title": "Справочник фильтров",

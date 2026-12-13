@@ -727,7 +727,8 @@
     "empty": "No lock credentials configured",
     "emptyHint": "Add a PIN code for your Matter locks to enable remote lock/unlock",
     "addFirst": "Add Your First Credential",
-    "pinMasked": "PIN: ****"
+    "pinMasked": "PIN: ****",
+    "matterSlot": "Set by a Matter controller, user {{slot}}"
   },
   "labels": {
     "title": "Filter Reference",

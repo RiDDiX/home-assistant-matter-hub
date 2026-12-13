@@ -80,6 +80,8 @@ describe("door lock supportedOperatingModes (matter spec)", () => {
     // biome-ignore lint/suspicious/noExplicitAny: inspect cluster state
     const dl = (endpoint.state as any).doorLock;
     expect(dl.supportedOperatingModes.alwaysSet).toBe(2047);
+    expect(dl.numberOfTotalUsersSupported).toBe(10);
+    expect(dl.numberOfPinUsersSupported).toBe(10);
     await server.close();
   });
 });

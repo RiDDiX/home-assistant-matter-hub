@@ -370,7 +370,8 @@
     "enable": "有効",
     "disable": "無効",
     "confirmDeleteTitle": "認証情報を削除",
-    "confirmDeleteMessage": "これにより {{entity}} の認証情報が永久に削除されます。この操作は元に戻せません。"
+    "confirmDeleteMessage": "これにより {{entity}} の認証情報が永久に削除されます。この操作は元に戻せません。",
+    "matterSlot": "Matterコントローラーが設定、ユーザー {{slot}}"
   },
   "labels": {
     "title": "フィルター値を参照",

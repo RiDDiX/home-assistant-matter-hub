@@ -420,7 +420,8 @@
     "enable": "사용",
     "disable": "사용 안 함",
     "confirmDeleteTitle": "자격 증명 삭제",
-    "confirmDeleteMessage": "{{entity}}의 PIN 자격 증명이 영구적으로 삭제됩니다. 되돌릴 수 없습니다."
+    "confirmDeleteMessage": "{{entity}}의 PIN 자격 증명이 영구적으로 삭제됩니다. 되돌릴 수 없습니다.",
+    "matterSlot": "Matter 컨트롤러가 설정함, 사용자 {{slot}}"
   },
   "labels": {
     "title": "필터 참조",
