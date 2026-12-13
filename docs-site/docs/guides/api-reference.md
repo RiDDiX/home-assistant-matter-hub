@@ -290,7 +290,7 @@ Import bridge configurations. Imported bridges are created and started right awa
 
 Base path: `/api/backup`
 
-Since v2.2.0-alpha.1033, restore, restart and downloads that include the Matter identity answer 403 without a login, unless the request comes through Home Assistant ingress or from a whitelisted address.
+Since v2.1.1, restore, restart and downloads that include the Matter identity answer 403 without a login, unless the request comes through Home Assistant ingress or from a whitelisted address.
 
 ### GET /api/backup/download
 

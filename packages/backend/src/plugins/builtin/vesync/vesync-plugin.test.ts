@@ -520,6 +520,33 @@ describe("VeSyncPlugin", () => {
     await plugin.onShutdown();
   });
 
+  it("marks the units unreachable after three failed cycles", async () => {
+    const { ctx, plugin, cloud } = await running([AIR], {
+      "air-1": { enabled: true, level: 1, mode: "manual" },
+    });
+    const reachable = (value: boolean) =>
+      vi
+        .mocked(ctx.updateDeviceState)
+        .mock.calls.filter(
+          ([id, cluster, attrs]) =>
+            id === "vesync_air-1" &&
+            cluster === "bridgedDeviceBasicInformation" &&
+            (attrs as Json).reachable === value,
+        ).length;
+    cloud.down = true;
+
+    await vi.advanceTimersByTimeAsync(60_000 + 10_000);
+    expect(reachable(false)).toBe(0);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(reachable(false)).toBe(1);
+
+    cloud.down = false;
+    const before = reachable(true);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(reachable(true)).toBe(before + 1);
+    await plugin.onShutdown();
+  });
+
   it("keeps polling the other devices when one cannot be reached", async () => {
     const hall = row("air-2", "Hall", "Core300S");
     const { ctx, plugin, cloud } = await running([AIR, hall], {

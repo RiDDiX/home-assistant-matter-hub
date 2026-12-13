@@ -23,12 +23,26 @@ import {
   WaterLeakDetectorDevice,
   WindowCoveringDevice,
 } from "@matter/main/devices";
+import { DefaultTransitionLevelControlServer } from "../matter/behaviors/default-transition-level-control-server.js";
 import { IdentifyServer } from "../matter/behaviors/identify-server.js";
 import { validateEndpointType } from "../matter/endpoints/validate-endpoint-type.js";
 import { PluginBasicInformationServer } from "./plugin-basic-information-server.js";
 import { PluginDeviceBehavior } from "./plugin-behavior.js";
 
 const logger = Logger.get("PluginDeviceFactory");
+
+// Same features and limits as the device default (matter.js dimmable-light
+// and siblings), plus Google's omitted transitionTime
+const PluginLevelControlServer = DefaultTransitionLevelControlServer.with(
+  "OnOff",
+  "Lighting",
+).alter({
+  attributes: {
+    currentLevel: { min: 1, max: 254 },
+    minLevel: { min: 1, max: 1, default: 1 },
+    maxLevel: { min: 254, max: 254, default: 254 },
+  },
+});
 
 /**
  * Maps plugin device type strings to Matter.js EndpointTypes.
@@ -49,18 +63,21 @@ const deviceTypeMap: Record<string, () => MutableEndpoint> = {
       IdentifyServer,
       PluginBasicInformationServer,
       PluginDeviceBehavior,
+      PluginLevelControlServer,
     ),
   color_temperature_light: () =>
     ColorTemperatureLightDevice.with(
       IdentifyServer,
       PluginBasicInformationServer,
       PluginDeviceBehavior,
+      PluginLevelControlServer,
     ),
   extended_color_light: () =>
     ExtendedColorLightDevice.with(
       IdentifyServer,
       PluginBasicInformationServer,
       PluginDeviceBehavior,
+      PluginLevelControlServer,
     ),
   on_off_plugin_unit: () =>
     OnOffPlugInUnitDevice.with(
@@ -73,6 +90,7 @@ const deviceTypeMap: Record<string, () => MutableEndpoint> = {
       IdentifyServer,
       PluginBasicInformationServer,
       PluginDeviceBehavior,
+      PluginLevelControlServer,
     ),
   temperature_sensor: () =>
     TemperatureSensorDevice.with(

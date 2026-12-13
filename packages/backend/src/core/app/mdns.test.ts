@@ -7,6 +7,8 @@ const host = vi.hoisted(() => ({
     string,
     { address: string; family: string; internal: boolean }[]
   >,
+  // undefined reads like a host without /proc/net/ipv6_route
+  routes: undefined as string | undefined,
 }));
 
 vi.mock("node:os", async (importOriginal) => {
@@ -14,9 +16,22 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...real, networkInterfaces: () => host.interfaces };
 });
 
+vi.mock("node:fs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs")>();
+  const readFileSync = () => {
+    if (host.routes === undefined) throw new Error("ENOENT");
+    return host.routes;
+  };
+  return { ...real, readFileSync };
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
+  host.routes = undefined;
 });
+
+const OTBR_ROUTE =
+  "fc000000000000000000000000000000 07 00000000000000000000000000000000 00 00000000000000000000000000000000 00000400 00000001 00000000 00000001    wpan0";
 
 function addr(address: string) {
   return {
@@ -74,11 +89,15 @@ describe("warnAboutAdvertising", () => {
     );
   });
 
-  it("points a Thread interface at the OTBR route, pinned or not", () => {
+  it("warns about the OTBR route only when the kernel has it", () => {
     host.interfaces = {
       eth0: [addr("192.168.1.10"), addr("fd10::10")],
       wpan0: [addr("fd11::1"), addr("fe80::1")],
     };
+    expect(warnings(false).some((l) => l.includes("#388"))).toBe(false);
+    host.routes = "";
+    expect(warnings(false).some((l) => l.includes("#388"))).toBe(false);
+    host.routes = OTBR_ROUTE;
     for (const pinned of [undefined, "eth0"]) {
       const lines = warnings(false, pinned).filter((l) => l.includes("#388"));
       expect(lines.length).toBe(1);

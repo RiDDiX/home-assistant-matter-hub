@@ -30,3 +30,19 @@ describe("Options mDNS IPv4", () => {
     expect(buildOptions({ mdnsDisableIpv4: true }).webApi.mdnsIpv4).toBe(false);
   });
 });
+
+describe("Options HA message timeout", () => {
+  it("falls back to the default for a timeout below one second or not a number", () => {
+    for (const haMessageTimeout of [0, -5, Number.NaN, 999]) {
+      expect(
+        buildOptions({ haMessageTimeout }).homeAssistant.messageTimeoutMs,
+      ).toBe(60000);
+    }
+  });
+
+  it("keeps a timeout of one second", () => {
+    expect(
+      buildOptions({ haMessageTimeout: 1000 }).homeAssistant.messageTimeoutMs,
+    ).toBe(1000);
+  });
+});

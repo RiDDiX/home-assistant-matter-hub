@@ -15,7 +15,6 @@ import {
   VacuumDeviceFeature,
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
-import { callService } from "home-assistant-js-websocket";
 import { keys, pickBy, values } from "lodash-es";
 import { convertPressureToHpa } from "../../utils/converters/pressure.js";
 import { sendHaMessage } from "../../utils/send-ha-message.js";
@@ -99,6 +98,9 @@ export class BridgeRegistry {
   private _usedBatteryEntities: Set<string> = new Set();
   // Cache for battery entity lookups (deviceId -> entityId or null)
   private _batteryEntityCache: Map<string, string | null> = new Map();
+  // Last battery picked with a value per device, survives refreshes so two
+  // battery sensors on one device do not swap on every reload (#564).
+  private _priorBatteryEntity = new Map<string, string>();
   // Cache for problem entity lookups (deviceId -> entityId or null) (#408)
   private _problemEntityCache: Map<string, string | null> = new Map();
   private _temperatureCompanions = new Map<string, TemperatureCompanions>();
@@ -161,6 +163,10 @@ export class BridgeRegistry {
 
   grantRefreshRetries() {
     this.registry.grantRefreshRetries();
+  }
+
+  get refreshRetriesSpent(): boolean {
+    return this.registry.refreshRetriesSpent;
   }
 
   // composed sub-entities may sit outside the bridge filter (#408), so these
@@ -226,6 +232,12 @@ export class BridgeRegistry {
       return cached === null ? undefined : cached;
     }
 
+    const prior = this._priorBatteryEntity.get(deviceId);
+    if (prior && this.isBatteryOfDevice(prior, deviceId)) {
+      this._batteryEntityCache.set(deviceId, prior);
+      return prior;
+    }
+
     // Search the FULL HA registry, not the filtered bridge entities.
     // The battery sensor might not match the bridge filter (e.g., vacuum
     // server bridges only include vacuum.* entities, not sensor.*).
@@ -245,8 +257,7 @@ export class BridgeRegistry {
         attrs.device_class === SensorDeviceClass.battery &&
         resolveBatteryPercent(state.state) != null
       ) {
-        this._batteryEntityCache.set(deviceId, entity.entity_id);
-        return entity.entity_id;
+        return this.pickBattery(deviceId, entity.entity_id);
       }
     }
 
@@ -263,8 +274,7 @@ export class BridgeRegistry {
         attrs.device_class === "battery" &&
         resolveBatteryPercent(state.state) != null
       ) {
-        this._batteryEntityCache.set(deviceId, entity.entity_id);
-        return entity.entity_id;
+        return this.pickBattery(deviceId, entity.entity_id);
       }
     }
 
@@ -288,8 +298,7 @@ export class BridgeRegistry {
           (attrs.device_class == null && looksLikeBattery)) &&
         resolveBatteryPercent(state.state) != null
       ) {
-        this._batteryEntityCache.set(deviceId, entity.entity_id);
-        return entity.entity_id;
+        return this.pickBattery(deviceId, entity.entity_id);
       }
     }
 
@@ -317,6 +326,35 @@ export class BridgeRegistry {
     // Cache the negative result
     this._batteryEntityCache.set(deviceId, null);
     return undefined;
+  }
+
+  private pickBattery(deviceId: string, entityId: string): string {
+    this._batteryEntityCache.set(deviceId, entityId);
+    this._priorBatteryEntity.set(deviceId, entityId);
+    return entityId;
+  }
+
+  // One of the kinds the lookup takes, with or without a value right now.
+  private isBatteryOfDevice(entityId: string, deviceId: string): boolean {
+    const entity = this.registry.entities[entityId];
+    const state = this.registry.states[entityId];
+    if (entity?.device_id !== deviceId || entity.disabled_by != null || !state)
+      return false;
+    if (
+      state.state !== "unavailable" &&
+      state.state !== "unknown" &&
+      resolveBatteryPercent(state.state) == null
+    ) {
+      return false;
+    }
+    const deviceClass = (state.attributes as { device_class?: string })
+      .device_class;
+    if (deviceClass === SensorDeviceClass.battery) return true;
+    return (
+      entityId.startsWith("sensor.") &&
+      (deviceClass === "enum" ||
+        (deviceClass == null && entityId.toLowerCase().includes("batt")))
+    );
   }
 
   /**
@@ -504,6 +542,10 @@ export class BridgeRegistry {
     return this.dataProvider.featureFlags?.vacuumOnOff === true;
   }
 
+  isAppleAdaptiveTemperatureEnabled(): boolean {
+    return this.dataProvider.featureFlags?.appleAdaptiveTemperature === true;
+  }
+
   // Consume frozen device identities (#404). Seeding always runs; only
   // consumption of the stored endpoint id/anchor is gated on this flag.
   isStableIdentityEnabled(): boolean {
@@ -521,6 +563,7 @@ export class BridgeRegistry {
     suctionLevelEntity?: string;
     mopIntensityEntity?: string;
     currentRoomEntity?: string;
+    selectedMapEntity?: string;
   } {
     const entities = this.entitiesOfDevice(deviceId);
     const sameDevice = entities.filter((e) =>
@@ -530,12 +573,18 @@ export class BridgeRegistry {
     let cleaningModeEntity: string | undefined;
     let suctionLevelEntity: string | undefined;
     let mopIntensityEntity: string | undefined;
+    let selectedMapEntity: string | undefined;
 
     for (const entity of sameDevice) {
       const state = this.registry.states[entity.entity_id];
       if (!state) continue;
 
       const id = entity.entity_id.toLowerCase();
+
+      // Dreame multi-floor map, found by device so a renamed vacuum still has it
+      if (!selectedMapEntity && id.endsWith("_selected_map")) {
+        selectedMapEntity = entity.entity_id;
+      }
 
       // Cleaning mode: Dreame/Ecovacs use "cleaning_mode", Valetudo uses
       // plain "_mode" with vacuum-related options (vacuum, mop, etc.).
@@ -598,6 +647,7 @@ export class BridgeRegistry {
       suctionLevelEntity,
       mopIntensityEntity,
       currentRoomEntity,
+      selectedMapEntity,
     };
   }
 
@@ -657,16 +707,20 @@ export class BridgeRegistry {
     if (!this.client) return [];
 
     try {
-      const raw = await callService(
+      // sendHaMessage, not callService: a hung call would block the refresh chain
+      const raw = await sendHaMessage<unknown>(
         this.client.connection,
-        "roborock",
-        "get_maps",
-        undefined,
-        { entity_id: entityId },
-        true,
+        {
+          type: "call_service",
+          domain: "roborock",
+          service: "get_maps",
+          target: { entity_id: entityId },
+          return_response: true,
+        },
+        this.client.messageTimeoutMs,
       );
 
-      // callService with returnResponse=true returns { context, response: { ... } }
+      // call_service with return_response returns { context, response: { ... } }
       const wrapper = raw as Record<string, unknown> | undefined;
       const responseData =
         (wrapper?.response as Record<string, unknown>) ?? wrapper;
@@ -925,7 +979,15 @@ export class BridgeRegistry {
     private readonly dataProvider: BridgeDataProvider,
     private readonly client?: HomeAssistantClient,
   ) {
-    this.refresh();
+    try {
+      this.refresh();
+    } catch (e) {
+      // the bridge must still be built, its start reports the error
+      BridgeRegistry.filterLogger.warn(
+        `Bridge "${this.dataProvider.name}": first refresh failed:`,
+        e,
+      );
+    }
   }
 
   mergeExternalStates(

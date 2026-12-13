@@ -10,9 +10,10 @@ import {
   Endpoint,
   type EndpointType,
   type MutableEndpoint,
+  StorageService,
   VendorId,
 } from "@matter/main";
-import { RvcCleanMode } from "@matter/main/clusters";
+import { ModeBase, RvcCleanMode } from "@matter/main/clusters";
 import { ServerNode } from "@matter/main/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeDataProvider } from "../../../../services/bridges/bridge-data-provider.js";
@@ -22,11 +23,14 @@ import {
   HomeAssistantActions,
 } from "../../../../services/home-assistant/home-assistant-actions.js";
 import { HomeAssistantConfig } from "../../../../services/home-assistant/home-assistant-config.js";
+import { AppStorage } from "../../../../services/storage/app-storage.js";
+import { EntityMappingStorage } from "../../../../services/storage/entity-mapping-storage.js";
 import { HomeAssistantEntityBehavior } from "../../../behaviors/home-assistant-entity-behavior.js";
 import { RvcCleanModeServer } from "../../../behaviors/rvc-clean-mode-server.js";
 import { AggregatorEndpoint } from "../../aggregator-endpoint.js";
 import { resolveCleaningModeOptions } from "../create-legacy-endpoint-type.js";
 import { VacuumDevice } from "./index.js";
+import { ServerModeVacuumDevice } from "./server-mode-vacuum-device.js";
 
 // "Can not use unsupported mode: 50. Allowed modes are 0, 10, 11, 12, 13":
 // the clean type the vacuum reports live was not in the cleaning mode
@@ -318,13 +322,66 @@ describe("vacuum clean mode bring-up", () => {
     const endpoint = await mount(vacuumType([], {}, {}));
     expect(cleanMode(endpoint).current).toBe(12);
 
-    await endpoint.act(async (agent) => {
+    const reply = await endpoint.act((agent) =>
       // biome-ignore lint/suspicious/noExplicitAny: drive the controller command
-      await (agent as any).rvcCleanMode.changeToMode({ newMode: 0 });
-    });
+      (agent as any).rvcCleanMode.changeToMode({ newMode: 0 }),
+    );
+    expect(reply.status).toBe(ModeBase.ModeChangeStatus.Success);
     expect(calls).toEqual([]);
     await haState(endpoint, {});
     expect(cleanMode(endpoint).current).toBe(12);
+  });
+
+  it("fails a cleaning type change the select cannot take", async () => {
+    states[CLEAN] = {
+      state: "unavailable",
+      attributes: { options: ["unavailable"] },
+    };
+    const endpoint = await mount(
+      vacuumType(["vacuum", "mop"], {}, { cleaningModeEntity: CLEAN }),
+    );
+    expect(cleanMode(endpoint).current).toBe(0);
+
+    const reply = await endpoint.act((agent) =>
+      // biome-ignore lint/suspicious/noExplicitAny: drive the controller command
+      (agent as any).rvcCleanMode.changeToMode({ newMode: 2 }),
+    );
+    expect(reply.status).toBe(ModeBase.ModeChangeStatus.GenericFailure);
+    expect(cleanMode(endpoint).current).toBe(0);
+    expect(calls).toEqual([]);
+  });
+
+  it("mounts after invalid custom fan speed tags were stored", async () => {
+    const appStorage = new AppStorage(env.get(StorageService));
+    await appStorage.construction;
+    try {
+      const storage = new EntityMappingStorage(appStorage);
+      await storage.construction;
+      const mapping = await storage.setMapping({
+        bridgeId: "b",
+        entityId: VACUUM,
+        customFanSpeedTags: {
+          quiet: "x",
+          standard: -1,
+          strong: 99999,
+          turbo: RvcCleanMode.ModeTag.Max,
+        } as never,
+      });
+      expect(mapping.customFanSpeedTags).toEqual({
+        turbo: RvcCleanMode.ModeTag.Max,
+      });
+      const endpoint = await mount(vacuumType([], {}, mapping));
+      // biome-ignore lint/suspicious/noExplicitAny: behavior state
+      const modes = (endpoint.state as any).rvcCleanMode.supportedModes as {
+        mode: number;
+        modeTags: { value: number }[];
+      }[];
+      expect(modes.find((m) => m.mode === 13)?.modeTags).toContainEqual({
+        value: RvcCleanMode.ModeTag.Max,
+      });
+    } finally {
+      await appStorage.dispose().catch(() => {});
+    }
   });
 
   it("drops an older held mode when a later change sends nothing", async () => {
@@ -341,6 +398,58 @@ describe("vacuum clean mode bring-up", () => {
     expect(calls).toHaveLength(1);
     await haState(endpoint, {});
     expect(cleanMode(endpoint).current).toBe(12);
+  });
+});
+
+// #563: DirectModeChange is opt-in per vacuum
+describe("vacuum clean mode DirectModeChange", () => {
+  const directModeChange = (endpoint: Endpoint) =>
+    // biome-ignore lint/suspicious/noExplicitAny: behavior state
+    (endpoint.state as any).rvcCleanMode.featureMap.directModeChange;
+
+  it.each([
+    ["bridged", VacuumDevice],
+    ["server mode", ServerModeVacuumDevice],
+  ])("advertises it only with the mapping flag (%s)", async (_, device) => {
+    const type = (mapping: Partial<EntityMappingConfig>) => {
+      const t = device(
+        {
+          entity: vacuum(),
+          mapping: { entityId: VACUUM, ...mapping },
+        } as HomeAssistantEntityBehavior.State,
+        false,
+        [],
+      );
+      if (!t) throw new Error("no endpoint type");
+      return t;
+    };
+    expect(directModeChange(await mount(type({})))).toBe(false);
+    await server?.close();
+    expect(
+      directModeChange(await mount(type({ vacuumDirectModeChange: true }))),
+    ).toBe(true);
+  });
+
+  it("dispatches a fan speed change while cleaning", async () => {
+    const endpoint = await mount(
+      vacuumType([], {}, { vacuumDirectModeChange: true }),
+    );
+    const entity = vacuum();
+    // biome-ignore lint/suspicious/noExplicitAny: test fixture
+    (entity.state as any).state = "cleaning";
+    await endpoint.setStateOf(HomeAssistantEntityBehavior, { entity });
+
+    const response = await endpoint.act(
+      // biome-ignore lint/suspicious/noExplicitAny: drive the controller command
+      (agent) => (agent as any).rvcCleanMode.changeToMode({ newMode: 10 }),
+    );
+    expect(response.status).toBe(0);
+    expect(calls).toEqual([
+      expect.objectContaining({
+        action: "vacuum.set_fan_speed",
+        data: { fan_speed: "quiet" },
+      }),
+    ]);
   });
 });
 

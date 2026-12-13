@@ -65,6 +65,18 @@ describe("EntityMappingDialog", { timeout: 20_000 }, () => {
     expect(save()).toBeDisabled();
   });
 
+  it("saves the suction-while-cleaning switch for a vacuum", async () => {
+    const onSave = render("vacuum", { entityId: "vacuum.robot" });
+    fireEvent.click(
+      screen.getByRole("switch", {
+        name: /change the suction while the vacuum is cleaning/,
+      }),
+    );
+    fireEvent.click(save());
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0].vacuumDirectModeChange).toBe(true);
+  });
+
   it("keeps the fan speed tag row mounted while its option is typed", () => {
     render("vacuum", { entityId: "vacuum.robot" });
     fireEvent.click(screen.getByRole("button", { name: "Add Tag Mapping" }));
@@ -77,5 +89,35 @@ describe("EntityMappingDialog", { timeout: 20_000 }, () => {
     // A remount would replace the input and drop the focus mid-word.
     expect(option).toBeInTheDocument();
     expect(option).toHaveValue("T");
+  });
+
+  it("blocks adding a mapping for an entity that already has one", () => {
+    const stored: EntityMappingConfig = {
+      entityId: "light.kitchen",
+      customName: "Kitchen",
+    };
+    const onEditExisting = vi.fn();
+    renderWithProviders(
+      <EntityMappingDialog
+        open
+        entityId=""
+        domain=""
+        onSave={vi.fn()}
+        onClose={vi.fn()}
+        existingMappings={[stored]}
+        onEditExisting={onEditExisting}
+      />,
+    );
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Entity ID" }), {
+      target: { value: "light.kitchen" },
+    });
+
+    expect(
+      screen.getByText(/This entity already has a mapping/),
+    ).toBeInTheDocument();
+    expect(save()).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Edit existing" }));
+    expect(onEditExisting).toHaveBeenCalledWith(stored);
   });
 });

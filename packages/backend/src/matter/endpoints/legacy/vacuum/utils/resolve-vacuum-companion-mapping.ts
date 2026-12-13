@@ -73,6 +73,19 @@ export async function resolveVacuumCompanionMapping(
       `Auto-assigned currentRoom ${vacuumEntities.currentRoomEntity} to ${entityId}`,
     );
   }
+  if (
+    !effectiveMapping?.selectedMapEntity &&
+    vacuumEntities.selectedMapEntity
+  ) {
+    effectiveMapping = {
+      ...effectiveMapping,
+      entityId: effectiveMapping?.entityId ?? entityId,
+      selectedMapEntity: vacuumEntities.selectedMapEntity,
+    };
+    logger.info(
+      `Auto-assigned selectedMap ${vacuumEntities.selectedMapEntity} to ${entityId}`,
+    );
+  }
 
   // HA 2026.3 CLEAN_AREA: when supported and area_mapping is configured, it
   // takes priority over all vendor-specific room detection.

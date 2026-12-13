@@ -324,6 +324,11 @@ export interface EntityMappingConfig {
    */
   readonly currentRoomEntity?: string;
   /**
+   * Dreame select.*_selected_map found on the vacuum's device, switched to
+   * the room's map before a room clean. Auto-detected only.
+   */
+  readonly selectedMapEntity?: string;
+  /**
    * Optional: Entity ID of a sensor reporting cumulative cleaned area in m2.
    * For batch vacuums that report total area but not the current room, the
    * cleaned area plus per-room sizeSqm advances currentArea/progress (#368).
@@ -352,6 +357,14 @@ export interface EntityMappingConfig {
    * which use the modes (#367, #511).
    */
   readonly disableCustomAreaRoomModes?: boolean;
+  /**
+   * Optional: advertise the RvcCleanMode DirectModeChange feature, so
+   * controllers let the user change the clean mode (suction) while the vacuum
+   * runs. Only for vacuums that accept a fan speed change mid-clean. A
+   * controller may need the vacuum re-paired to notice the change (#563).
+   * Default: false.
+   */
+  readonly vacuumDirectModeChange?: boolean;
   /**
    * Optional: Valetudo MQTT identifier for segment cleaning.
    * HA lowercases entity IDs, but the MQTT topic needs the exact identifier
@@ -565,6 +578,7 @@ export interface EntityMappingRequest {
   readonly vacuumAscendingRoomOrder?: boolean;
   readonly vacuumRoomSwitches?: boolean;
   readonly disableCustomAreaRoomModes?: boolean;
+  readonly vacuumDirectModeChange?: boolean;
   readonly valetudoIdentifier?: string;
   readonly coverSwapOpenClose?: boolean;
   readonly coverOpenCloseAsPosition?: boolean;
@@ -721,6 +735,7 @@ export const matterDeviceTypeControllerSupport: Record<
     alexa: "yes",
     aqara: "yes",
     smartthings: "yes",
+    note: "Shows up as a light on every controller, so voice commands for all lights include it. Switches left on the default type show as a plug/outlet.",
   },
   mounted_on_off_control: {
     apple: "no",
@@ -736,6 +751,7 @@ export const matterDeviceTypeControllerSupport: Record<
     alexa: "yes",
     aqara: "yes",
     smartthings: "yes",
+    note: "Google Home has disabled voice unlock for Matter locks.",
   },
   window_covering: {
     apple: "yes",
@@ -743,6 +759,7 @@ export const matterDeviceTypeControllerSupport: Record<
     alexa: "yes",
     aqara: "yes",
     smartthings: "yes",
+    note: "Google Home can't use covers as actions in its Automations.",
   },
   thermostat: {
     apple: "yes",
@@ -767,10 +784,11 @@ export const matterDeviceTypeControllerSupport: Record<
   },
   robot_vacuum_cleaner: {
     apple: "yes",
-    google: "yes",
+    google: "partial",
     alexa: "yes",
     aqara: "yes",
     smartthings: "yes",
+    note: "Google Home has limited RVC support, basic start/stop works, room selection and cleaning modes may vary.",
   },
   robotic_lawn_mower: {
     apple: "yes",

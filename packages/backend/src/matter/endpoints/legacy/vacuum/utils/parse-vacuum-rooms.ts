@@ -4,10 +4,7 @@ import type {
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import { startCase } from "lodash-es";
-import {
-  isRoomMode,
-  ROOM_MODE_BASE,
-} from "../../../../behaviors/rvc-run-mode-server.js";
+import { ROOM_MODE_BASE } from "../../../../behaviors/rvc-run-mode-server.js";
 
 const logger = Logger.get("ParseVacuumRooms");
 
@@ -257,26 +254,47 @@ export function toAreaId(roomId: string | number): number {
   return Math.abs(hash);
 }
 
-/**
- * Calculate the mode value for a specific room.
- * Uses the room's actual ID (not array index) to ensure consistency with ServiceArea.
- * @param room - The room object
- * @returns The mode value for this room
- */
-export function getRoomModeValue(room: VacuumRoom): number {
-  return ROOM_MODE_BASE + toAreaId(room.id);
-}
+const loggedModeDrops = new Set<string>();
 
 /**
- * Get the room ID from a room mode value.
- * @param mode - The room mode value
- * @returns The numeric room ID, or -1 if not a room mode
+ * Room mode per area id. Pass every room (parseVacuumRooms(attrs, true)) so
+ * a rename does not shift modes. A room keeps ROOM_MODE_BASE + area id when
+ * that fits in uint8, controllers store these numbers in routines. The other
+ * rooms, in area id order, start at 255 - (area id % 155) and probe down,
+ * wrapping inside 101..255, so only a collision can move a room.
  */
-export function getRoomIdFromMode(mode: number): number {
-  if (!isRoomMode(mode)) {
-    return -1;
+export function getRoomModes(allRooms: VacuumRoom[]): Map<number, number> {
+  const modes = new Map<number, number>();
+  const overflow: VacuumRoom[] = [];
+  for (const room of allRooms) {
+    const mode = ROOM_MODE_BASE + toAreaId(room.id);
+    if (mode <= 255) modes.set(toAreaId(room.id), mode);
+    else overflow.push(room);
   }
-  return mode - ROOM_MODE_BASE;
+  overflow.sort((a, b) => toAreaId(a.id) - toAreaId(b.id));
+  const used = new Set(modes.values());
+  const slots = 255 - ROOM_MODE_BASE;
+  const dropped: string[] = [];
+  for (const room of overflow) {
+    const start = toAreaId(room.id) % slots;
+    let mode: number | undefined;
+    for (let i = 0; i < slots && mode === undefined; i++) {
+      const candidate = 255 - ((start + i) % slots);
+      if (!used.has(candidate)) mode = candidate;
+    }
+    if (mode === undefined) {
+      dropped.push(`${room.name} (id ${room.id})`);
+      continue;
+    }
+    used.add(mode);
+    modes.set(toAreaId(room.id), mode);
+  }
+  const dropLog = dropped.join(", ");
+  if (dropLog && !loggedModeDrops.has(dropLog)) {
+    loggedModeDrops.add(dropLog);
+    logger.warn(`Rooms without a run mode, all mode values taken: ${dropLog}`);
+  }
+  return modes;
 }
 
 /**

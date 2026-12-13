@@ -190,7 +190,12 @@ export abstract class BridgeBase<
 
   async initialize(): Promise<void> {
     await this.server.construction.ready.then();
-    await this.refreshDevices();
+    try {
+      await this.refreshDevices();
+    } catch (e) {
+      // start refreshes again and marks the bridge failed with the reason
+      this.log.warn("Initial device refresh failed:", e);
+    }
   }
 
   async dispose(): Promise<void> {
@@ -212,11 +217,17 @@ export abstract class BridgeBase<
       }
     }
     // Prune stale entries from lastSyncedStates for entities that were removed
-    const currentEntityIds = new Set(
-      this.topLevelEndpoints().map(
-        (p) => (p as { entityId?: string }).entityId,
-      ),
-    );
+    // same keys as forceSync, a composed child carries its own entity id
+    const currentEntityIds = new Set<string>();
+    for (const endpoint of this.entityEndpoints()) {
+      try {
+        currentEntityIds.add(
+          endpoint.stateOf(HomeAssistantEntityBehavior).entity.entity_id,
+        );
+      } catch {
+        // unreadable, forceSync skips it too
+      }
+    }
     for (const entityId of this.lastSyncedStates.keys()) {
       if (!currentEntityIds.has(entityId)) {
         this.lastSyncedStates.delete(entityId);
@@ -296,6 +307,8 @@ export abstract class BridgeBase<
       }
       await this.onServerStarting();
       if (this.stopRequested) return;
+      // the node takes sessions and Subscribes before start() resolves
+      this.sessions.start();
       await this.server.start();
       if (this.stopRequested) return;
       await this.onServerStarted();
@@ -311,7 +324,6 @@ export abstract class BridgeBase<
         });
       }
 
-      this.sessions.start();
       this.commissioningCheckTimer = setInterval(
         () => this.reopenExpiredCommissioning(),
         COMMISSIONING_CHECK_MS,

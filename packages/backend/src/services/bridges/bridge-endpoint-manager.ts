@@ -50,8 +50,8 @@ import {
 } from "../storage/orphan-cleanup.js";
 import type { BridgeRegistry } from "./bridge-registry.js";
 import { EntityIsolationService } from "./entity-isolation-service.js";
-import { EntityMappingSync } from "./entity-mapping-sync.js";
-import { IdentityResolver } from "./identity-resolver.js";
+import { EntityMappingSync, fingerprintChange } from "./entity-mapping-sync.js";
+import { IdentityResolver, identityKey } from "./identity-resolver.js";
 import { TopologyTracker } from "./topology-tracker.js";
 
 const MAX_ENTITY_ID_LENGTH = 150;
@@ -185,6 +185,8 @@ export class BridgeEndpointManager extends Service {
   // Comparing earlier would announce a half set on every start.
   private pluginsStarted = false;
   private entitiesReconciled = false;
+  // a compare during a refresh would see a half applied set
+  private refreshing = false;
 
   // Whether each controller held a subscription when the device list moved,
   // one that did not only sees the change when it subscribes again. A held
@@ -326,7 +328,12 @@ export class BridgeEndpointManager extends Service {
     this.root = new AggregatorEndpoint("aggregator");
     this.topology = new TopologyTracker(
       this.root,
-      () => this.pluginsStarted && this.entitiesReconciled,
+      () =>
+        this.pluginsStarted &&
+        this.entitiesReconciled &&
+        !this.refreshing &&
+        // a partial set waits for its retries, not past them
+        (!this._refreshIncomplete || this.registry.refreshRetriesSpent),
       log,
     );
     this.identityResolver = new IdentityResolver(
@@ -459,6 +466,10 @@ export class BridgeEndpointManager extends Service {
           `Plugin "${pluginName}": failed to add device "${device.id}":`,
           e,
         );
+        // an add that threw after attaching left it mounted, a stop closes it
+        if (this.root.parts.has(endpoint)) {
+          this.pluginEndpoints.set(device.id, endpoint);
+        }
         return false;
       }
       return true;
@@ -498,7 +509,9 @@ export class BridgeEndpointManager extends Service {
             e,
           );
         }
-        this.pluginEndpoints.delete(deviceId);
+        // a failed close leaves it mounted, it stays tracked for the next try
+        if (!this.root.parts.has(endpoint))
+          this.pluginEndpoints.delete(deviceId);
       }
     };
 
@@ -592,7 +605,8 @@ export class BridgeEndpointManager extends Service {
     await this.pluginManager?.startAll();
     await this.pluginManager?.configureAll();
     this.pluginsStarted = true;
-    this.topology.settle();
+    // completes the set the first reconcile could not arm for
+    this.topology.reconciled();
   }
 
   // Built-in plugins ship inside the backend bundle, so they share the same
@@ -770,6 +784,8 @@ export class BridgeEndpointManager extends Service {
       if (!(endpoint instanceof VacuumAreaSwitchEndpoint)) {
         await this.closeAreaSwitchesOf(endpoint);
       }
+      // the endpoint may stay unmounted, controllers have to hear about it
+      this.topology.settle();
       // One remount per period via a fresh registry retry, a repeat isolation
       // within it stays closed so an endpoint that keeps failing cannot loop.
       const now = Date.now();
@@ -962,12 +978,20 @@ export class BridgeEndpointManager extends Service {
   refreshDevices(checkFilteredReservations = false): Promise<boolean> {
     const next = this.refreshChain.then(async () => {
       let complete = false;
+      this.refreshing = true;
       try {
         await this.runRefreshDevices(checkFilteredReservations);
         complete = !this._refreshIncomplete;
       } finally {
+        this.refreshing = false;
         // a start, an API refresh or a recheck needs the retry as much as a tick
-        if (!complete) this.registry.markRefreshIncomplete();
+        if (!complete) {
+          // a throw left a partial set too, the gate waits for its retry
+          this._refreshIncomplete = true;
+          this.registry.markRefreshIncomplete();
+          // the run that spends the last retry opens the gate, a deferred one too
+          this.topology.reconciled();
+        }
       }
       return complete;
     });
@@ -1069,6 +1093,15 @@ export class BridgeEndpointManager extends Service {
     // maps to the same endpoint id, so the endpoint is rebuilt under its
     // preserved number instead of being torn down and re-added (#404).
     const stableIdentity = this.registry.isStableIdentityEnabled();
+    // Reconcile orphan tombstones against the FULL HA registry (keyed by the
+    // rename-stable identity key, so a rename, a filter change, or a scope
+    // narrowing never reads as a removal). Stamp/clear only, never delete.
+    // Before the resolve, it tells an entity outside the bridge from a gone one.
+    stampIdentityPresence(
+      this.identityStorage,
+      this.bridgeId,
+      buildPresentIdentityKeys(fullEntities),
+    );
     const resolvedByEntity = await this.identityResolver.resolveIdentities(
       this.bridgeId,
       this.entityIds.map((entityId) => ({
@@ -1106,14 +1139,6 @@ export class BridgeEndpointManager extends Service {
       }
     }
 
-    // Reconcile orphan tombstones against the FULL HA registry (keyed by the
-    // rename-stable identity key, so a rename, a filter change, or a scope
-    // narrowing never reads as a removal). Stamp/clear only, never delete.
-    stampIdentityPresence(
-      this.identityStorage,
-      this.bridgeId,
-      buildPresentIdentityKeys(fullEntities),
-    );
     // Same reconcile for stray custom mappings, keyed by entity_id: it catches a
     // flag-off rename that left the mapping at the old id and keyless entities
     // that have no identity record.
@@ -1188,6 +1213,44 @@ export class BridgeEndpointManager extends Service {
         this.mappingFingerprints.delete(endpoint.entityId);
         continue;
       }
+      // The device follows its identity key, not the entity_id: a new entity
+      // on the old entity_id of one outside the bridge gets its own endpoint,
+      // close() keeps the number for the owner.
+      // Only for an id another stored identity holds, a customName edit that
+      // moves the id stays on the mapping change path below.
+      const ownId = resolvedByEntity.get(endpoint.entityId)?.endpointId;
+      if (
+        stableIdentity &&
+        ownId != null &&
+        ownId !== endpoint.id &&
+        this.identityStorage.heldByOtherIdentity(
+          this.bridgeId,
+          endpoint.id,
+          identityKey({
+            entity_id: endpoint.entityId,
+            registry: this.registry.entity(endpoint.entityId),
+          }),
+        )
+      ) {
+        this.log.info(
+          `Endpoint ${endpoint.id} belongs to another identity, moving ${endpoint.entityId} to ${ownId}`,
+        );
+        this.pendingRemovals.delete(endpoint.entityId);
+        try {
+          await endpoint.close();
+        } catch (e) {
+          // still mounted at the old id, the next pass tries again
+          this.log.warn(`Failed to close endpoint ${endpoint.id}:`, e);
+          const reason = this.extractErrorReason(e);
+          this.trackFailure(endpoint.entityId, reason);
+          this.addFailedEntity(endpoint.entityId, reason);
+          existingEndpoints.push(endpoint);
+          continue;
+        }
+        await this.closeAreaSwitchesOf(endpoint);
+        this.mappingFingerprints.delete(endpoint.entityId);
+        continue;
+      }
 
       if (present) {
         this.pendingRemovals.delete(endpoint.entityId);
@@ -1245,15 +1308,21 @@ export class BridgeEndpointManager extends Service {
         try {
           // The only number-erasing path with no trace: say it out loud, a
           // controller holding the old number sees a dead endpoint (#423).
+          // Stable Device Identity keeps the number for a return (#543).
           this.log.info(
-            `Removing endpoint ${endpoint.entityId} (ep ${endpoint.number}) after the grace window, controllers will see a new number if it returns`,
+            `Removing endpoint ${endpoint.entityId} (ep ${endpoint.number}) after the grace window, ${stableIdentity ? "it keeps its number if it returns" : "controllers will see a new number if it returns"}`,
           );
-          await endpoint.delete();
+          if (stableIdentity) {
+            await endpoint.close();
+            // its room switches keep their numbers too, like the filter path
+            await this.closeAreaSwitchesOf(endpoint);
+          } else await endpoint.delete();
+          this.mappingFingerprints.delete(endpoint.entityId);
+          this.pendingRemovals.delete(endpoint.entityId);
         } catch (e) {
+          // the kept entry lets the removal recheck try again
           this.log.warn(`Failed to delete endpoint ${endpoint.entityId}:`, e);
         }
-        this.mappingFingerprints.delete(endpoint.entityId);
-        this.pendingRemovals.delete(endpoint.entityId);
       } else if (
         this.registry.isAutoComposedDevicesEnabled() &&
         this.registry.isComposedSubEntityUsed(endpoint.entityId)
@@ -1305,8 +1374,9 @@ export class BridgeEndpointManager extends Service {
           storedFp,
         );
         if (currentFp !== storedFp) {
+          const detail = fingerprintChange(storedFp, currentFp);
           this.log.info(
-            `Mapping changed for ${endpoint.entityId}, recreating endpoint`,
+            `Mapping changed for ${endpoint.entityId}, recreating endpoint${detail && ` (${detail})`}`,
           );
           // #404: if the recreate keeps the same endpoint id, close() (not
           // delete()) so matter.js keeps the persisted number and Alexa keeps
@@ -1533,14 +1603,15 @@ export class BridgeEndpointManager extends Service {
       );
     }
 
+    // before the count reset below, a failing room switch keeps its count
+    await this.reconcileAreaSwitches();
+
     // a success or an entity that left the pass starts its count over
     for (const id of this.createFailures.keys()) {
       if (!this._failedEntities.some((f) => f.entityId === id)) {
         this.createFailures.delete(id);
       }
     }
-
-    await this.reconcileAreaSwitches();
 
     // Again for the area switch removals the reconcile just held.
     if (lifecycle === this.lifecycle) {
@@ -1575,6 +1646,8 @@ export class BridgeEndpointManager extends Service {
     // Not added/removed: an isolation closes endpoints between reconciles.
     if (lifecycle === this.lifecycle) {
       this.entitiesReconciled = true;
+      // the set is applied, reconciled() has to be able to arm
+      this.refreshing = false;
       this.topology.reconciled();
     }
 
@@ -1692,7 +1765,16 @@ export class BridgeEndpointManager extends Service {
           await sw.delete();
         }
       } catch (e) {
-        this.log.warn(`Failed to remove area switch ${sw.id}:`, e);
+        // still mounted at its id, the registry retry tries again
+        const reason = this.extractErrorReason(e);
+        const message = `Failed to remove area switch ${sw.id}:`;
+        if (this.trackFailure(sw.id, reason)) {
+          this.log.warn(message, e);
+        } else {
+          this.log.debug(message, e);
+        }
+        this.addFailedEntity(sw.id, reason);
+        kept.add(sw.id);
       }
     }
 
@@ -1740,10 +1822,14 @@ export class BridgeEndpointManager extends Service {
           await this.root.add(endpoint);
           EntityIsolationService.clearIsolatedEntity(this.bridgeId, switchId);
         } catch (e) {
-          this.log.warn(
-            `Failed to add area switch ${switchId} for ${entityId}:`,
-            e,
-          );
+          const reason = this.extractErrorReason(e);
+          const message = `Failed to add area switch ${switchId} for ${entityId}:`;
+          if (this.trackFailure(switchId, reason)) {
+            this.log.warn(message, e);
+          } else {
+            this.log.debug(message, e);
+          }
+          this.addFailedEntity(switchId, reason);
         }
       }
     }

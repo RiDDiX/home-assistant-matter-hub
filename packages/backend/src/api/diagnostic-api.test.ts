@@ -74,6 +74,8 @@ const sessionInfo = {
       id: 7,
       peerNodeId: "0x1234",
       fabricIndex: 1,
+      compressedFabricId: "a5304e53616f4273",
+      peerAddress: "192.168.7.46",
       subscriptionCount: 2,
       subscriptions: [],
       lastActiveMsAgo: 10,
@@ -90,6 +92,15 @@ const sessionInfo = {
   totalSessions: 1,
   totalSubscriptions: 2,
   fabrics: [{ fabricIndex: 1, sessions: 1, subscriptions: 2 }],
+  ignoredPeers: [
+    {
+      peerNodeId: "16",
+      fabricIndex: 1,
+      compressedFabricId: "a5304e53616f4273",
+      peerAddress: "fd12:3456:789a::46",
+      lastSeenMsAgo: 5,
+    },
+  ],
 };
 
 const bridge = {
@@ -180,8 +191,23 @@ describe("diagnosticApi", () => {
       ]) {
         expect(dump).not.toContain(raw);
       }
-      // Session diagnostics stay readable.
-      expect(report.bridges[0].sessions.sessions[0].peerNodeId).toBe("0x1234");
+      // Session diagnostics stay readable, the controller's address and
+      // fabric id do not leak (#565).
+      const sessions = report.bridges[0].sessions;
+      expect(sessions.sessions[0].peerNodeId).toBe("0x1234");
+      expect(sessions.sessions[0].peerAddress).toBe("[IP]");
+      expect(sessions.ignoredPeers[0].peerAddress).toBe("[IPv6 ULA]");
+      expect(sessions.sessions[0].compressedFabricId).toBe(
+        sessions.ignoredPeers[0].compressedFabricId,
+      );
+      const sessionDump = JSON.stringify(sessions);
+      for (const raw of [
+        "192.168.7.46",
+        "fd12:3456:789a::46",
+        "a5304e53616f4273",
+      ]) {
+        expect(sessionDump).not.toContain(raw);
+      }
     });
   });
 });

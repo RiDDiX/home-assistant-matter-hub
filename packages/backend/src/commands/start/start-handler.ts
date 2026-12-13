@@ -5,10 +5,10 @@ import { WebApi } from "../../api/web-api.js";
 import { configureDefaultEnvironment } from "../../core/app/configure-default-environment.js";
 import { Options } from "../../core/app/options.js";
 import { AppEnvironment } from "../../core/ioc/app-environment.js";
-import { patchLevelControlTlv } from "../../matter/patches/patch-level-control-tlv.js";
 import { BackupService } from "../../services/backup/backup-service.js";
 import { BridgeService } from "../../services/bridges/bridge-service.js";
 import { EntityIsolationService } from "../../services/bridges/entity-isolation-service.js";
+import { ignoredControllers } from "../../services/bridges/ignored-controllers.js";
 import { HomeAssistantClient } from "../../services/home-assistant/home-assistant-client.js";
 import { HomeAssistantRegistry } from "../../services/home-assistant/home-assistant-registry.js";
 import { AppSettingsStorage } from "../../services/storage/app-settings-storage.js";
@@ -83,9 +83,6 @@ export async function startHandler(
 ): Promise<void> {
   Object.assign(globalThis, { WebSocket: ws.WebSocket });
 
-  // Patch Matter.js TLV schemas before any clusters are instantiated
-  patchLevelControlTlv();
-
   const options = new Options({ ...startOptions, webUiDist });
   const rootEnv = configureDefaultEnvironment(options);
 
@@ -102,6 +99,10 @@ export async function startHandler(
   // Register final error handlers AFTER Matter.js initialization
   // This overrides Matter.js's crash handlers that would otherwise call process.exit(1)
   registerFinalErrorHandlers();
+
+  const settingsStorage$ = appEnvironment.load(AppSettingsStorage);
+  // before any bridge goes online, so an ignored controller gets no session (#565)
+  ignoredControllers.set((await settingsStorage$).ignoredControllers);
 
   const bridgeService$ = appEnvironment.load(BridgeService);
   const webApi$ = appEnvironment.load(WebApi);
@@ -123,7 +124,7 @@ export async function startHandler(
 
   const [haClient, settingsStorage] = await Promise.all([
     appEnvironment.load(HomeAssistantClient),
-    appEnvironment.load(AppSettingsStorage),
+    settingsStorage$,
   ]);
   // Use the persisted recovery settings instead of the built-in defaults.
   bridgeService.applyRecoverySettings(settingsStorage.recoverySettings);

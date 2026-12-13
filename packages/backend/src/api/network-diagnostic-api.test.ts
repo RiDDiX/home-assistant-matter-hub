@@ -1,9 +1,5 @@
 import * as net from "node:net";
 import type * as os from "node:os";
-import {
-  type BridgeDataWithMetadata,
-  BridgeStatus,
-} from "@home-assistant-matter-hub/common";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type NetworkDiagnosticCheck,
@@ -123,6 +119,24 @@ describe("network diagnostics ipv6 check", () => {
   });
 });
 
+describe("network diagnostics ipv4 check", () => {
+  const ipv4Check = async () =>
+    (await runDiagnostics(undefined, true)).checks.find(
+      (c) => c.name === "ipv4_available",
+    );
+
+  it("counts only the interfaces the ipv6 check counts", async () => {
+    fakeInterfaces = {
+      eth0: [addr("fe80::2")],
+      docker0: [addr("127.0.0.1")],
+    };
+    expect((await ipv4Check())?.status).toBe("warn");
+
+    fakeInterfaces.eth0 = [addr("127.0.0.1"), addr("fe80::2")];
+    expect((await ipv4Check())?.status).toBe("pass");
+  });
+});
+
 describe("network diagnostics interfaces", () => {
   it("raises nothing for the Docker interfaces of a HA OS host", async () => {
     fakeInterfaces = {
@@ -138,28 +152,5 @@ describe("network diagnostics interfaces", () => {
         (c) => c.status !== "pass" && c.name !== "port_80_in_use",
       ),
     ).toEqual([]);
-  });
-});
-
-describe("network diagnostics unpaired bridges check", () => {
-  const bridge = (isCommissioned: boolean) =>
-    ({
-      status: BridgeStatus.Running,
-      commissioning: { isCommissioned },
-    }) as BridgeDataWithMetadata;
-  const unpairedCheck = async (bridges: BridgeDataWithMetadata[]) =>
-    (await runDiagnostics(undefined, true, bridges)).checks.find(
-      (c) => c.name === "multiple_unpaired_bridges",
-    );
-
-  it("stays quiet with one unpaired bridge", async () => {
-    expect(await unpairedCheck([])).toBeUndefined();
-    expect(await unpairedCheck([bridge(false), bridge(true)])).toBeUndefined();
-  });
-
-  it("warns when two bridges wait to be paired", async () => {
-    const check = await unpairedCheck([bridge(false), bridge(false)]);
-    expect(check?.status).toBe("warn");
-    expect(check?.detail).toContain("Alexa");
   });
 });

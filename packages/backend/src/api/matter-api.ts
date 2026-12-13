@@ -1,4 +1,5 @@
 import {
+  bridgeConfigSchema,
   type CreateBridgeRequest,
   createBridgeRequestSchema,
   type HomeAssistantFilter,
@@ -26,6 +27,23 @@ import {
 import { endpointToJson } from "../utils/json/endpoint-to-json.js";
 
 const ajv = new Ajv();
+const priorityUpdatesSchema = {
+  type: "object",
+  properties: {
+    updates: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          id: updateBridgeRequestSchema.properties?.id,
+          priority: bridgeConfigSchema.properties?.priority,
+        },
+        required: ["id", "priority"],
+      },
+    },
+  },
+  required: ["updates"],
+};
 
 export function matterApi(
   bridgeService: BridgeService,
@@ -81,8 +99,12 @@ export function matterApi(
     const body = req.body as {
       updates: Array<{ id: string; priority: number }>;
     };
-    if (!body.updates || !Array.isArray(body.updates)) {
-      res.status(400).json({ error: "Invalid request body" });
+    if (!ajv.validate(priorityUpdatesSchema, body)) {
+      const details =
+        ajv.errors
+          ?.map((e) => `${e.instancePath || "/"}: ${e.message}`)
+          .join("; ") ?? "Unknown";
+      res.status(400).json({ error: `Validation failed: ${details}` });
       return;
     }
     try {
@@ -278,7 +300,7 @@ export function matterApi(
   router.post("/bridges/:bridgeId/actions/start", async (req, res) => {
     const bridgeId = req.params.bridgeId;
     const bridge = bridgeService.bridges.find((b) => b.id === bridgeId);
-    if (!bridge) {
+    if (!bridge || bridgeService.isDeleting(bridgeId)) {
       res.status(404).send("Not Found");
       return;
     }

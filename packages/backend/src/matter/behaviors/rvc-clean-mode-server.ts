@@ -33,10 +33,11 @@ export interface RvcCleanModeServerConfig {
   // undefined means the live mode is unknown right now, keep the current one
   getCurrentMode: ValueGetter<number | undefined>;
   getSupportedModes: ValueGetter<RvcCleanMode.ModeOption[]>;
+  // undefined means nothing to send, false means the change cannot be made
   setCleanMode: (
     value: number,
     agent: Agent,
-  ) => ReturnType<ValueSetter<number>> | undefined;
+  ) => ReturnType<ValueSetter<number>> | undefined | false;
 }
 
 export interface RvcCleanModeServerInitialState {
@@ -143,9 +144,15 @@ class RvcCleanModeServerBase extends Base {
         `for ${homeAssistant.entityId}`,
     );
 
-    this.state.currentMode = newMode;
-
     const action = this.state.config.setCleanMode(newMode, this.agent);
+    if (action === false) {
+      return {
+        status: ModeBase.ModeChangeStatus.GenericFailure,
+        statusText: "Cleaning mode not available",
+      };
+    }
+
+    this.state.currentMode = newMode;
     if (action) {
       // Nothing sent means no HA update will confirm it, so do not hold it.
       this.internal.pendingMode = newMode;

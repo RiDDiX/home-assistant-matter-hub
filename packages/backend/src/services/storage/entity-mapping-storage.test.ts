@@ -147,6 +147,29 @@ describe("EntityMappingStorage orphan tombstone", () => {
     expect(loaded?.vacuumRoomSwitches).toBe(true);
   });
 
+  it("persists a mapping holding only vacuumDirectModeChange (#563)", async () => {
+    const storage = new EntityMappingStorage(appStorage);
+    await storage.construction;
+    await storage.setMapping({
+      bridgeId: "b",
+      entityId: "vacuum.robot",
+      vacuumDirectModeChange: true,
+    });
+    await storage.flush();
+    const reloaded = new EntityMappingStorage(appStorage);
+    await reloaded.construction;
+    expect(
+      reloaded.getMapping("b", "vacuum.robot")?.vacuumDirectModeChange,
+    ).toBe(true);
+
+    await reloaded.setMapping({
+      bridgeId: "b",
+      entityId: "vacuum.robot",
+      vacuumDirectModeChange: false,
+    });
+    expect(reloaded.getMapping("b", "vacuum.robot")).toBeUndefined();
+  });
+
   // #443: the new per-entity fan debounce field must survive the storage
   // normalizer and a flushed reload like every other mapping field.
   it("persists fanSliderDebounceMs and round-trips it through a reload", async () => {
@@ -200,6 +223,130 @@ describe("EntityMappingStorage orphan tombstone", () => {
   });
 });
 
+describe("customFanSpeedTags validation", () => {
+  const bad = { quiet: "x", standard: -1, strong: 99999, turbo: 7 };
+
+  it("keeps only RvcCleanMode tags on write", async () => {
+    const storage = new EntityMappingStorage(appStorage);
+    await storage.construction;
+    await storage.setMapping({
+      bridgeId: "b",
+      entityId: "vacuum.v",
+      customFanSpeedTags: bad as never,
+    });
+    expect(storage.getMapping("b", "vacuum.v")?.customFanSpeedTags).toEqual({
+      turbo: 7,
+    });
+  });
+
+  it("drops invalid tags from a hand-edited file on load", async () => {
+    const ctx = appStorage.createContext("entity-mappings");
+    await ctx.set("data", {
+      version: 1,
+      mappings: { b: [{ entityId: "vacuum.v", customFanSpeedTags: bad }] },
+      // biome-ignore lint/suspicious/noExplicitAny: raw stored shape
+    } as any);
+
+    const storage = new EntityMappingStorage(appStorage);
+    await storage.construction;
+    expect(storage.getMapping("b", "vacuum.v")?.customFanSpeedTags).toEqual({
+      turbo: 7,
+    });
+  });
+});
+
+describe("mapping validation on load and write", () => {
+  const malformed = {
+    entityId: "vacuum.v",
+    customServiceAreas: [
+      { name: 5, service: "script.a" },
+      { name: "Yard" },
+      { name: "Yard", service: "script.yard", data: { zone: 1 } },
+    ],
+    // Vacuum, Mop and DeepClean
+    customFanSpeedTags: { quiet: 2, vac: 16385, mop: 16386, deep: 16384 },
+    fanWindPresets: { natural: ["a", 3] },
+  };
+  const clean = {
+    customServiceAreas: [
+      { name: "Yard", service: "script.yard", data: { zone: 1 } },
+    ],
+    customFanSpeedTags: { quiet: 2, deep: 16384 },
+    fanWindPresets: { natural: ["a"] },
+  };
+
+  async function load(...mappings: object[]) {
+    const ctx = appStorage.createContext("entity-mappings");
+    await ctx.set("data", {
+      version: 1,
+      mappings: { b: mappings },
+      // biome-ignore lint/suspicious/noExplicitAny: raw stored shape
+    } as any);
+    const storage = new EntityMappingStorage(appStorage);
+    await storage.construction;
+    return storage;
+  }
+
+  it("cleans a hand-edited file on load", async () => {
+    const storage = await load(malformed);
+    expect(storage.getMapping("b", "vacuum.v")).toMatchObject(clean);
+  });
+
+  it("cleans the same input on write", async () => {
+    const storage = new EntityMappingStorage(appStorage);
+    await storage.construction;
+    await storage.setMapping({ bridgeId: "b", ...malformed } as never);
+    expect(storage.getMapping("b", "vacuum.v")).toMatchObject(clean);
+  });
+
+  it("drops wrong shapes on load", async () => {
+    const storage = await load(
+      { entityId: "fan.f", customName: "F", fanWindPresets: { natural: 5 } },
+      {
+        entityId: "vacuum.v",
+        customName: "V",
+        customFanSpeedTags: [2],
+        customServiceAreas: "x",
+      },
+    );
+    expect(storage.getMapping("b", "fan.f")?.fanWindPresets).toBeUndefined();
+    const vacuum = storage.getMapping("b", "vacuum.v");
+    expect(vacuum?.customFanSpeedTags).toBeUndefined();
+    expect(vacuum?.customServiceAreas).toBeUndefined();
+  });
+
+  it("adds no keys to a mapping without them", async () => {
+    const storage = await load({ entityId: "light.l", customName: "L" });
+    expect(storage.getMapping("b", "light.l")).toStrictEqual({
+      entityId: "light.l",
+      customName: "L",
+    });
+  });
+
+  it("keeps valid input through write and reload", async () => {
+    const valid = {
+      customServiceAreas: [
+        {
+          name: "Yard",
+          service: "script.yard",
+          target: "vacuum.v",
+          data: { zone: 1 },
+        },
+      ],
+      customFanSpeedTags: { quiet: 2, max: 7 },
+      fanWindPresets: { natural: ["natural"], sleep: [] },
+    };
+    const storage = new EntityMappingStorage(appStorage);
+    await storage.construction;
+    await storage.setMapping({ bridgeId: "b", entityId: "vacuum.v", ...valid });
+    expect(storage.getMapping("b", "vacuum.v")).toMatchObject(valid);
+
+    const reloaded = new EntityMappingStorage(appStorage);
+    await reloaded.construction;
+    expect(reloaded.getMapping("b", "vacuum.v")).toMatchObject(valid);
+  });
+});
+
 describe("vacuum fault mapping persistence", () => {
   it("keeps a fault-only mapping through a flushed reload and permits clearing it", async () => {
     const storage = new EntityMappingStorage(appStorage);
@@ -229,7 +376,7 @@ it("accepts an explicit vacuum fault source through the actual mapping API", asy
   await storage.construction;
   const app = express();
   app.use(express.json());
-  app.use(entityMappingApi(storage, {} as never));
+  app.use(entityMappingApi(storage, {} as never, { bridges: [] } as never));
   const listener = app.listen(0, "127.0.0.1");
   await once(listener, "listening");
   try {

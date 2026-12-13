@@ -2,19 +2,20 @@ import type {
   VacuumDeviceAttributes,
   VacuumRoom,
 } from "@home-assistant-matter-hub/common";
-import { describe, expect, it } from "vitest";
+import { Logger } from "@matter/general";
+import { describe, expect, it, vi } from "vitest";
 import {
   isRoomMode,
   ROOM_MODE_BASE,
 } from "../../../../behaviors/rvc-run-mode-server.js";
 import {
-  getRoomIdFromMode,
-  getRoomModeValue,
+  getRoomModes,
   isDreameVacuum,
   isEcovacsVacuum,
   isUnnamedRoom,
   isXiaomiMiotVacuum,
   parseVacuumRooms,
+  toAreaId,
 } from "./parse-vacuum-rooms.js";
 
 describe("parseVacuumRooms", () => {
@@ -342,22 +343,76 @@ describe("isUnnamedRoom", () => {
   });
 });
 
-describe("getRoomModeValue", () => {
-  it("should calculate mode value for numeric room ID", () => {
-    const room: VacuumRoom = { id: 5, name: "Kitchen" };
-    expect(getRoomModeValue(room)).toBe(ROOM_MODE_BASE + 5);
+describe("getRoomModes", () => {
+  it("keeps ROOM_MODE_BASE + id for every room that fits", () => {
+    const rooms: VacuumRoom[] = [
+      { id: 0, name: "Den" },
+      { id: 5, name: "Kitchen" },
+      { id: 155, name: "Attic" },
+    ];
+    expect([...getRoomModes(rooms)]).toEqual([
+      [0, 100],
+      [5, 105],
+      [155, 255],
+    ]);
   });
 
-  it("should calculate mode value for string room ID", () => {
-    const room: VacuumRoom = { id: "kitchen", name: "Kitchen" };
-    const result = getRoomModeValue(room);
-    expect(result).toBeGreaterThanOrEqual(ROOM_MODE_BASE);
+  it("gives the other rooms a slot of their own id", () => {
+    const rooms: VacuumRoom[] = [
+      { id: 20000, name: "B" },
+      { id: 155, name: "Attic" },
+      { id: 10001, name: "A" },
+    ];
+    expect(getRoomModes(rooms).get(10001)).toBe(174);
+    expect(getRoomModes(rooms).get(20000)).toBe(250);
   });
 
-  it("should return consistent values for same string ID", () => {
-    const room1: VacuumRoom = { id: "kitchen", name: "Kitchen" };
-    const room2: VacuumRoom = { id: "kitchen", name: "Kitchen" };
-    expect(getRoomModeValue(room1)).toBe(getRoomModeValue(room2));
+  it("keeps an overflow room on its mode when another one is removed", () => {
+    const floor2: VacuumRoom[] = [
+      { id: 10001, name: "Bedroom" },
+      { id: 10002, name: "Bath" },
+    ];
+    expect([...getRoomModes(floor2)]).toEqual([
+      [10001, 174],
+      [10002, 173],
+    ]);
+    expect([...getRoomModes([floor2[1]])]).toEqual([[10002, 173]]);
+  });
+
+  it("probes down past a taken slot", () => {
+    // 10001 starts at 174, which room 74 already holds
+    const rooms: VacuumRoom[] = [
+      { id: 74, name: "Hall" },
+      { id: 10001, name: "Bedroom" },
+    ];
+    expect(getRoomModes(rooms).get(10001)).toBe(173);
+  });
+
+  it("returns the same mode for the same string id", () => {
+    const rooms: VacuumRoom[] = [{ id: "kitchen", name: "Kitchen" }];
+    expect(getRoomModes(rooms).get(toAreaId("kitchen"))).toBe(149);
+  });
+
+  it("drops and names the rooms left when every value is taken", () => {
+    const warn = vi
+      .spyOn(Logger.prototype, "warn")
+      .mockImplementation(() => {});
+    const tag = Math.random().toString(36).slice(2, 8);
+    const rooms: VacuumRoom[] = Array.from({ length: 157 }, (_, i) => ({
+      id: 1000 + i,
+      name: `${tag} ${i}`,
+    }));
+    const modes = getRoomModes(rooms);
+    getRoomModes(rooms);
+    const drops = warn.mock.calls
+      .map((c) => String(c[0]))
+      .filter((m) => m.includes(tag));
+    warn.mockRestore();
+    expect(modes.size).toBe(155);
+    expect(new Set(modes.values()).size).toBe(155);
+    expect(drops).toEqual([
+      `Rooms without a run mode, all mode values taken: ${tag} 155 (id 1155), ${tag} 156 (id 1156)`,
+    ]);
   });
 });
 
@@ -372,19 +427,6 @@ describe("isRoomMode", () => {
     expect(isRoomMode(0)).toBe(false);
     expect(isRoomMode(1)).toBe(false);
     expect(isRoomMode(99)).toBe(false);
-  });
-});
-
-describe("getRoomIdFromMode", () => {
-  it("should extract room ID from mode value", () => {
-    expect(getRoomIdFromMode(ROOM_MODE_BASE + 5)).toBe(5);
-    expect(getRoomIdFromMode(ROOM_MODE_BASE + 42)).toBe(42);
-  });
-
-  it("should return -1 for non-room modes", () => {
-    expect(getRoomIdFromMode(0)).toBe(-1);
-    expect(getRoomIdFromMode(1)).toBe(-1);
-    expect(getRoomIdFromMode(99)).toBe(-1);
   });
 });
 

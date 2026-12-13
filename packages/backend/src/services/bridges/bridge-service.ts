@@ -12,10 +12,14 @@ import {
   MIN_RECOVERY_INTERVAL_MS,
   type RecoverySettings,
 } from "../storage/app-settings-storage.js";
-import type { BridgeStorage } from "../storage/bridge-storage.js";
+import {
+  type BridgeStorage,
+  RESERVED_BRIDGE_IDS,
+} from "../storage/bridge-storage.js";
 import type { Bridge } from "./bridge.js";
 import { HA_READY_WAIT_COMMISSIONED_MS } from "./bridge-base.js";
 import type { BridgeFactory } from "./bridge-factory.js";
+import { pairingGraces } from "./ignored-controllers.js";
 
 export interface BridgeServiceProps {
   basicInformation: BridgeBasicInformation;
@@ -46,9 +50,26 @@ const REFRESH_TIMEOUT_MS = 120_000;
 const START_TIMEOUT_MS = HA_READY_WAIT_COMMISSIONED_MS + 60_000;
 const STOP_TIMEOUT_MS = 90_000;
 
+// undefined when the work is still running after ms, rejects with its error
+export async function settlesWithin<T>(
+  work: Promise<T>,
+  ms: number,
+): Promise<{ value: T } | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms);
+  });
+  try {
+    return await Promise.race([work.then((value) => ({ value })), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class BridgeService extends Service {
   private readonly pendingPorts = new Set<number>();
   private readonly deleting = new Map<string, Promise<void>>();
+  private readonly updating = new Map<string, Promise<unknown>>();
   private readonly slowRefreshes = new Map<string, boolean>();
   private readonly log = Logger.get("BridgeService");
   public readonly bridges: Bridge[] = [];
@@ -128,18 +149,19 @@ export class BridgeService extends Service {
 
   private normalizeBridgeData(bridgeData: BridgeData): BridgeData {
     const { basicInformation } = bridgeData;
+    const current = this.props.basicInformation;
     return {
       ...bridgeData,
       basicInformation: {
         ...basicInformation,
         hardwareVersionString:
           basicInformation.hardwareVersionString ??
-          this.props.basicInformation.hardwareVersionString ??
+          current.hardwareVersionString ??
           String(basicInformation.hardwareVersion),
+        // the spec wants the running software here, not the one that created the bridge
+        softwareVersion: current.softwareVersion,
         softwareVersionString:
-          basicInformation.softwareVersionString ??
-          this.props.basicInformation.softwareVersionString ??
-          String(basicInformation.softwareVersion),
+          current.softwareVersionString ?? String(current.softwareVersion),
       },
     };
   }
@@ -241,11 +263,19 @@ export class BridgeService extends Service {
 
   async restartBridge(bridgeId: string): Promise<boolean> {
     const bridge = this.get(bridgeId);
-    if (!bridge) return false;
-    await bridge.stop();
+    if (!bridge || this.deleting.has(bridgeId)) return false;
+    await this.enqueue(bridgeId, () => bridge.stop());
+    if (this.deleting.has(bridgeId) || !this.bridges.includes(bridge)) {
+      return false;
+    }
     await bridge.start();
     return true;
   }
+
+  isDeleting(bridgeId: string): boolean {
+    return this.deleting.has(bridgeId);
+  }
+
   override async dispose(): Promise<void> {
     this.stopAutoRecovery();
     await Promise.all(this.bridges.map((bridge) => bridge.dispose()));
@@ -281,7 +311,7 @@ export class BridgeService extends Service {
         continue;
       try {
         const start = bridge.start();
-        if (!(await this.settlesWithin(start, START_TIMEOUT_MS))) {
+        if (!(await settlesWithin(start, START_TIMEOUT_MS))) {
           this.log.warn(
             `Start of bridge ${bridge.id} still pending after ${START_TIMEOUT_MS / 60_000} min, continuing with the next bridge`,
           );
@@ -322,7 +352,7 @@ export class BridgeService extends Service {
       this.bridges.map(async (bridge) => {
         if (this.deleting.has(bridge.id)) return;
         try {
-          if (await this.settlesWithin(bridge.stop(), STOP_TIMEOUT_MS)) {
+          if (await settlesWithin(bridge.stop(), STOP_TIMEOUT_MS)) {
             return bridge;
           }
           this.log.warn(`Stop of bridge ${bridge.id} timed out during restart`);
@@ -353,7 +383,7 @@ export class BridgeService extends Service {
       }
       try {
         const refresh = bridge.refreshDevices(true);
-        const settled = await this.settlesWithin(refresh, REFRESH_TIMEOUT_MS);
+        const settled = await settlesWithin(refresh, REFRESH_TIMEOUT_MS);
         if (!settled) {
           this.log.warn(
             `Refresh of bridge ${bridge.id} did not finish within ${REFRESH_TIMEOUT_MS / 1000} s, continuing with the next bridge`,
@@ -402,22 +432,6 @@ export class BridgeService extends Service {
     return complete;
   }
 
-  // undefined when the work is still running after ms, rejects with its error
-  private async settlesWithin<T>(
-    work: Promise<T>,
-    ms: number,
-  ): Promise<{ value: T } | undefined> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => resolve(undefined), ms);
-    });
-    try {
-      return await Promise.race([work.then((value) => ({ value })), timeout]);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
   get(id: string): Bridge | undefined {
     return this.bridges.find((bridge) => bridge.id === id);
   }
@@ -448,29 +462,60 @@ export class BridgeService extends Service {
   // Apply an imported bridge live: overwrite the bridge with the same id or
   // add and start a new one. A taken port moves like it would on startup.
   async importBridge(data: BridgeData): Promise<Bridge> {
-    const port = this.portUsed(data.port, [data.id])
-      ? this.getNextAvailablePort(data.port)
-      : data.port;
-    const existing = this.get(data.id);
-    if (existing) {
-      const { basicInformation: _, ...config } = data;
-      await this.update({ ...config, port });
-      return existing;
-    }
-    this.pendingPorts.add(port);
-    try {
-      const bridge = await this.addStoredBridge(
-        this.normalizeBridgeData({ ...data, port }),
-      );
-      await bridge.start();
-      this.onBridgeChanged?.(bridge.id);
-      return bridge;
-    } finally {
-      this.pendingPorts.delete(port);
-    }
+    if (RESERVED_BRIDGE_IDS.has(data.id)) throw new Error("Invalid bridge id");
+    // overwrite or add and the port are decided when the job runs, not when requested
+    return this.enqueue(data.id, async () => {
+      // a stored bridge that failed to load keeps its port until the import replaces it
+      const failed = this.get(data.id)
+        ? undefined
+        : this.bridgeStorage.bridges.find((b) => b.id === data.id);
+      if (failed) this.pendingPorts.delete(failed.port);
+      const port = this.portUsed(data.port, [data.id])
+        ? this.getNextAvailablePort(data.port)
+        : data.port;
+      if (this.get(data.id)) {
+        const { basicInformation: _, ...config } = data;
+        const updated = await this.runUpdate({ ...config, port });
+        if (!updated) throw new Error("Bridge was removed during import");
+        return updated;
+      }
+      this.pendingPorts.add(port);
+      try {
+        const bridge = await this.addStoredBridge(
+          this.normalizeBridgeData({ ...data, port }),
+        );
+        await bridge.start();
+        this.onBridgeChanged?.(bridge.id);
+        return bridge;
+      } finally {
+        this.pendingPorts.delete(port);
+        if (failed && !this.get(data.id)) this.pendingPorts.add(failed.port);
+      }
+    });
   }
 
-  async update(request: UpdateBridgeRequest): Promise<Bridge | undefined> {
+  update(request: UpdateBridgeRequest): Promise<Bridge | undefined> {
+    // a second save or priority change waits, the running one holds this bridge's ports
+    return this.enqueue(request.id, () => this.runUpdate(request));
+  }
+
+  // every mutation of a bridge runs one at a time in arrival order
+  private enqueue<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.updating.get(id);
+    const run: Promise<T> = (
+      previous ? previous.catch(() => {}).then(work) : work()
+    ).finally(() => {
+      if (this.updating.get(id) === run) {
+        this.updating.delete(id);
+      }
+    });
+    this.updating.set(id, run);
+    return run;
+  }
+
+  private async runUpdate(
+    request: UpdateBridgeRequest,
+  ): Promise<Bridge | undefined> {
     const bridge = this.get(request.id);
     if (!bridge) {
       return;
@@ -493,6 +538,18 @@ export class BridgeService extends Service {
       if (!this.bridges.includes(bridge)) return;
       await this.bridgeStorage.add(bridge.data);
       this.onBridgeChanged?.(bridge.id);
+      // a fixed config should not wait for the next recovery pass
+      if (
+        bridge.data.status === "failed" &&
+        !this.deleting.has(bridge.id) &&
+        this.bridges.includes(bridge)
+      ) {
+        bridge
+          .start()
+          .catch((e) =>
+            this.log.error(`Failed to start bridge ${bridge.id}:`, e),
+          );
+      }
       return bridge;
     } finally {
       this.pendingPorts.delete(previousPort);
@@ -501,15 +558,17 @@ export class BridgeService extends Service {
   }
 
   delete(bridgeId: string): Promise<void> {
-    // a second delete while one runs (double click) waits for the first
-    let pending = this.deleting.get(bridgeId);
-    if (!pending) {
-      pending = this.runDelete(bridgeId).finally(() =>
-        this.deleting.delete(bridgeId),
-      );
-      this.deleting.set(bridgeId, pending);
-    }
-    return pending;
+    // a second delete while one runs (double click) waits for the first, but
+    // runs again when other work of this bridge, e.g. an import, queued between
+    const pending = this.deleting.get(bridgeId);
+    if (pending && this.updating.get(bridgeId) === pending) return pending;
+    const run = this.enqueue(bridgeId, () =>
+      this.runDelete(bridgeId).finally(() => {
+        if (this.deleting.get(bridgeId) === run) this.deleting.delete(bridgeId);
+      }),
+    );
+    this.deleting.set(bridgeId, run);
+    return run;
   }
 
   private async runDelete(bridgeId: string): Promise<void> {
@@ -520,6 +579,7 @@ export class BridgeService extends Service {
       if (stored) {
         await this.bridgeStorage.remove(bridgeId);
         this.pendingPorts.delete(stored.port);
+        pairingGraces.forget(bridgeId);
         this.onBridgeChanged?.(bridgeId);
       }
       return;
@@ -543,18 +603,22 @@ export class BridgeService extends Service {
     const index = this.bridges.indexOf(bridge);
     if (index >= 0) this.bridges.splice(index, 1);
     await this.bridgeStorage.remove(bridgeId);
+    pairingGraces.forget(bridgeId);
     this.onBridgeChanged?.(bridgeId);
   }
 
   async updatePriorities(
     updates: Array<{ id: string; priority: number }>,
   ): Promise<void> {
-    for (const update of updates) {
-      const bridge = this.get(update.id);
-      if (bridge) {
+    // queue every entry now, waiting per entry lets a later edit of the next bridge run first
+    const jobs = updates.map((update) =>
+      // read the data when the job runs, an earlier copy would undo the edits before it
+      this.enqueue(update.id, async () => {
+        const bridge = this.get(update.id);
+        if (!bridge) return;
         // An update replaces the config, so carry every optional key over
         const currentData = bridge.data;
-        await this.update({
+        await this.runUpdate({
           id: update.id,
           name: currentData.name,
           port: currentData.port,
@@ -567,8 +631,12 @@ export class BridgeService extends Service {
           sessionMaxAgeHours: currentData.sessionMaxAgeHours,
           priority: update.priority,
         });
-      }
-    }
+      }),
+    );
+    const failed = (await Promise.allSettled(jobs)).find(
+      (r): r is PromiseRejectedResult => r.status === "rejected",
+    );
+    if (failed) throw failed.reason;
   }
 
   private async addBridge(bridgeData: BridgeData): Promise<Bridge> {

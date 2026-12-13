@@ -29,9 +29,7 @@ export async function downloadBackupSnapshot(filename: string): Promise<void> {
   const res = await fetch(
     `api/backup/snapshots/${encodeURIComponent(filename)}/download`,
   );
-  if (!res.ok) {
-    throw new Error("Failed to download backup");
-  }
+  await assertOk(res, "Failed to download backup");
   const blob = await res.blob();
   const url = window.URL.createObjectURL(blob);
   const a = document.createElement("a");

@@ -25,6 +25,8 @@ const logger = Logger.get("CameraWebRtc");
 // are process wide, per-endpoint counters would collide across cameras.
 // Per spec the counter wraps past 65534 to 0 and must probe past live ids.
 let nextGlobalSessionId = 0;
+// The newest offer per session id, a replaced offer must not end its successor.
+const liveOffers = new Map<number, object>();
 function mintSessionId(): number {
   for (let i = 0; i <= 0xfffe; i++) {
     const id = nextGlobalSessionId;
@@ -116,7 +118,12 @@ export class CameraWebRtcProviderServer extends WebRtcTransportProviderServer {
       iceTransportPolicy: request.iceTransportPolicy,
     };
     const offerSdp = request.sdp;
+    const offer = {};
+    liveOffers.set(id, offer);
+    const owned = () => liveOffers.get(id) === offer;
     const cleanup = async () => {
+      if (!owned()) return;
+      liveOffers.delete(id);
       await bridge.endSession(id).catch(() => {});
       unregisterRequestor(id);
       // this command's state expires with its transaction, prune in a new one
@@ -133,7 +140,7 @@ export class CameraWebRtcProviderServer extends WebRtcTransportProviderServer {
       }
     };
     this.context.transaction.onFinalize(() =>
-      answerOffer(id, entityId, bridge, offerSdp, ice, cleanup),
+      answerOffer(id, entityId, bridge, offerSdp, ice, cleanup, owned),
     );
     return {
       webRtcSessionId: id,
@@ -179,6 +186,7 @@ export class CameraWebRtcProviderServer extends WebRtcTransportProviderServer {
     );
     this.checkOwner(request.webRtcSessionId);
     await this.state.bridge.endSession(request.webRtcSessionId);
+    liveOffers.delete(request.webRtcSessionId);
     unregisterRequestor(request.webRtcSessionId);
     this.state.currentSessions = this.state.currentSessions.filter(
       (s) => s.id !== request.webRtcSessionId,
@@ -352,6 +360,7 @@ async function answerOffer(
   offerSdp: string,
   ice: Parameters<WebRtcBridge["acceptControllerOffer"]>[3],
   cleanup: () => Promise<void>,
+  owned: () => boolean,
 ): Promise<void> {
   let answerSdp: string;
   try {
@@ -366,6 +375,7 @@ async function answerOffer(
     logger.info(
       `provideOffer failed for ${entityId} session=${id}: ${errText(err)}`,
     );
+    if (!owned()) return;
     await sendEnd(id, WebRtcTransportDefinitions.WebRtcEndReason.NoUserMedia);
     await cleanup();
     return;

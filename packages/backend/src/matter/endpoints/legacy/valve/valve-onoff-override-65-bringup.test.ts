@@ -7,6 +7,7 @@ import type {
 } from "@home-assistant-matter-hub/common";
 import { Environment, VariableService } from "@matter/general";
 import { Endpoint, VendorId } from "@matter/main";
+import { ValveConfigurationAndControl } from "@matter/main/clusters";
 import { ServerNode } from "@matter/main/node";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { BridgeDataProvider } from "../../../../services/bridges/bridge-data-provider.js";
@@ -14,6 +15,7 @@ import {
   type HomeAssistantAction,
   HomeAssistantActions,
 } from "../../../../services/home-assistant/home-assistant-actions.js";
+import { HomeAssistantEntityBehavior } from "../../../behaviors/home-assistant-entity-behavior.js";
 import { AggregatorEndpoint } from "../../aggregator-endpoint.js";
 import { createLegacyEndpointType } from "../create-legacy-endpoint-type.js";
 
@@ -153,4 +155,52 @@ describe("valve on/off override routes to valve services (#65)", () => {
 
     expect(calls.map((c) => c.action)).toContain("homeassistant.turn_on");
   });
+});
+
+describe("valve state mapping", () => {
+  const { ValveState } = ValveConfigurationAndControl;
+
+  async function push(endpoint: Endpoint, entityId: string, state: string) {
+    const e = entity(entityId);
+    // biome-ignore lint/suspicious/noExplicitAny: test fixture
+    (e.state as any).state = state;
+    await endpoint.setStateOf(HomeAssistantEntityBehavior, { entity: e });
+    let out: { currentState: unknown; targetState: unknown } | undefined;
+    await endpoint.act((agent) => {
+      // biome-ignore lint/suspicious/noExplicitAny: read the cluster
+      const s = (agent as any).valveConfigurationAndControl.state;
+      out = { currentState: s.currentState, targetState: s.targetState };
+    });
+    return out!;
+  }
+
+  for (const offline of ["unavailable", "unknown"]) {
+    it(`keeps the last state when the valve goes ${offline}`, async () => {
+      const id = `valve.offline_${offline}`;
+      // biome-ignore lint/suspicious/noExplicitAny: default valve mapping
+      const endpoint = await mount(id, undefined as any);
+      expect((await push(endpoint, id, "open")).currentState).toBe(
+        ValveState.Open,
+      );
+      expect(await push(endpoint, id, offline)).toEqual({
+        currentState: ValveState.Open,
+        targetState: ValveState.Open,
+      });
+    });
+  }
+
+  for (const [moving, target] of [
+    ["opening", ValveState.Open],
+    ["closing", ValveState.Closed],
+  ] as const) {
+    it(`targets ${moving === "opening" ? "Open" : "Closed"} while ${moving}`, async () => {
+      const id = `valve.${moving}`;
+      // biome-ignore lint/suspicious/noExplicitAny: default valve mapping
+      const endpoint = await mount(id, undefined as any);
+      expect(await push(endpoint, id, moving)).toEqual({
+        currentState: ValveState.Transitioning,
+        targetState: target,
+      });
+    });
+  }
 });

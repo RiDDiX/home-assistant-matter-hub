@@ -476,4 +476,22 @@ describe("EntityIdentityStorage", () => {
       identities: { b1: { k1: record } },
     });
   });
+
+  it("only counts live records of other keys as holding an id", async () => {
+    const storage = new EntityIdentityStorage(appStorage);
+    await storage.construction;
+    const id = record.endpointId;
+    storage.setIdentity("b1", "own", record);
+    expect(storage.heldByOtherIdentity("b1", id, "own")).toBe(false);
+    expect(storage.heldByOtherIdentity("b1", id, null)).toBe(true);
+
+    storage.setIdentity("b1", "gone", {
+      ...record,
+      missingSince: "2026-01-02T00:00:00.000Z",
+    });
+    expect(storage.heldByOtherIdentity("b1", id, "own")).toBe(false);
+
+    storage.setIdentity("b1", "other", record);
+    expect(storage.heldByOtherIdentity("b1", id, "own")).toBe(true);
+  });
 });

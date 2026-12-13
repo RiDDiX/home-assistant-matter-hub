@@ -95,9 +95,9 @@ export class IdentityResolver {
 
   // Resolves one build pass in the given order. With the flag on, every id
   // frozen for an entity of this pass is reserved up front (the entity mounted
-  // at it wins, else the first record in order), so neither a new key nor a
-  // keyless entity takes it whatever the order. mounted maps entity_id to the
-  // endpoint id it is mounted at now.
+  // at it wins, else the first record in order), then every other stored id,
+  // so neither a new key nor a keyless entity takes it whatever the order.
+  // mounted maps entity_id to the endpoint id it is mounted at now.
   async resolveIdentities(
     bridgeId: string,
     entities: IdentityEntity[],
@@ -128,6 +128,19 @@ export class IdentityResolver {
         }
         const from = existing.lastEntityId ?? existing.anchorEntityId;
         if (from !== entity.entity_id) renames.push([from, entity.entity_id]);
+      }
+      // An entity still in HA but outside this pass keeps its id reserved, so
+      // it gets its own number back when it returns. A gone one leaves it to a
+      // re-pair on its entity_id.
+      for (const [key, r] of this.identityStorage.getBridgeIdentities(
+        bridgeId,
+      )) {
+        if (r.missingSince == null && !owners.has(r.endpointId)) {
+          owners.set(r.endpointId, {
+            key,
+            entityId: r.lastEntityId ?? r.anchorEntityId,
+          });
+        }
       }
       await this.rekeyMappings(bridgeId, renames);
     }
@@ -265,9 +278,14 @@ export class IdentityResolver {
         endpointId = `${desired}_${n++}`;
       }
       // A renamed entity keeps its old anchor; only a re-pair on this entity_id may share it.
+      // An owner still in HA was renamed while outside the bridge, not re-paired.
       const held = new Set(
         [...this.identityStorage.getBridgeIdentities(bridgeId).values()]
-          .filter((r) => (r.lastEntityId ?? r.anchorEntityId) !== entityId)
+          .filter(
+            (r) =>
+              (r.lastEntityId ?? r.anchorEntityId) !== entityId ||
+              r.missingSince == null,
+          )
           .map((r) => r.anchorEntityId),
       );
       for (let a = 2; held.has(anchorEntityId); a++) {

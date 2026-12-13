@@ -1,3 +1,4 @@
+import type { IgnoredController } from "@home-assistant-matter-hub/common";
 import { assertOk, parseJsonResponse } from "./fetch-utils.js";
 
 export interface SettingsAuthResponse {
@@ -53,5 +54,37 @@ export async function updateRecoverySettings(
     body: JSON.stringify(settings),
   });
   await assertOk(response, "Failed to update recovery settings");
+  return parseJsonResponse(response);
+}
+
+// Controllers every bridge turns away (#565). Add and remove work on the
+// stored list, so another tab's change is kept; each returns the new list.
+export async function fetchIgnoredControllers(): Promise<IgnoredController[]> {
+  const response = await fetch("api/settings/ignored-controllers");
+  await assertOk(response, "Failed to fetch ignored controllers");
+  return parseJsonResponse(response);
+}
+
+export async function addIgnoredController(
+  controller: IgnoredController,
+): Promise<IgnoredController[]> {
+  const response = await fetch("api/settings/ignored-controllers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(controller),
+  });
+  await assertOk(response, "Failed to ignore the controller");
+  return parseJsonResponse(response);
+}
+
+export async function removeIgnoredController(
+  compressedFabricId: string,
+  nodeId: string,
+): Promise<IgnoredController[]> {
+  const response = await fetch(
+    `api/settings/ignored-controllers/${encodeURIComponent(compressedFabricId)}/${encodeURIComponent(nodeId)}`,
+    { method: "DELETE" },
+  );
+  await assertOk(response, "Failed to stop ignoring the controller");
   return parseJsonResponse(response);
 }

@@ -51,6 +51,14 @@ describe("matterDeviceTypeControllerSupport", () => {
       "yes",
     );
     expect(matterDeviceTypeControllerSupport.speaker.aqara).toBe("yes");
+    // On/Off Switch is a 0x0100 light on every controller (#573)
+    expect(matterDeviceTypeControllerSupport.on_off_switch.note).toContain(
+      "light",
+    );
+    // Google Home has limited RVC support
+    expect(matterDeviceTypeControllerSupport.robot_vacuum_cleaner.google).toBe(
+      "partial",
+    );
   });
 });
 

@@ -1,4 +1,7 @@
-import { alexaPairingPortProblem } from "@home-assistant-matter-hub/common";
+import {
+  alexaPairingPortProblem,
+  type ControllerType,
+} from "@home-assistant-matter-hub/common";
 import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
@@ -22,6 +25,7 @@ const ALEXA_VENDOR_ID = 0x1217;
 
 interface PreflightPanelProps {
   port: number;
+  controller?: ControllerType;
 }
 
 const severityFor = (
@@ -83,7 +87,7 @@ function RemediationRow({ row }: { row: PreflightRow }) {
 
 // Surfaces the existing network diagnostics inside the wizard so problems show
 // up before the user pairs. Never blocks: it is advisory only.
-export function PreflightPanel({ port }: PreflightPanelProps) {
+export function PreflightPanel({ port, controller }: PreflightPanelProps) {
   const { t } = useTranslation();
   const [data, setData] = useState<NetworkDiagnosticResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -112,7 +116,13 @@ export function PreflightPanel({ port }: PreflightPanelProps) {
 
   const rows = data ? mapDiagnosticsToPreflightRows(data) : [];
   const summary = data ? summarizeChecks(data) : null;
-  const alexaPortHint = alexaPairingPortProblem(ALEXA_VENDOR_ID, port);
+  // no profile picked means Alexa is still possible
+  const alexaPossible =
+    controller === undefined ||
+    controller === "alexa" ||
+    controller === "multi_controller";
+  const alexaPortHint =
+    alexaPossible && alexaPairingPortProblem(ALEXA_VENDOR_ID, port);
 
   return (
     <Box sx={{ mt: 2 }}>

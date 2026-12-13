@@ -1,8 +1,8 @@
 import type { HomeAssistantEntityInformation } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
-import { LevelControlServer as Base } from "@matter/main/behaviors";
-import type { LevelControl } from "@matter/main/clusters/level-control";
+import { LevelControl } from "@matter/main/clusters/level-control";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
+import { DefaultTransitionLevelControlServer as Base } from "./default-transition-level-control-server.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
 
@@ -127,22 +127,6 @@ export class SpeakerLevelControlServerBase extends FeaturedBase {
     });
   }
 
-  override async moveToLevel(request: LevelControl.MoveToLevelRequest) {
-    if (request.transitionTime == null) {
-      request.transitionTime = 0;
-    }
-    return super.moveToLevel(request);
-  }
-
-  override async moveToLevelWithOnOff(
-    request: LevelControl.MoveToLevelRequest,
-  ) {
-    if (request.transitionTime == null) {
-      request.transitionTime = 0;
-    }
-    return super.moveToLevelWithOnOff(request);
-  }
-
   /**
    * Override to prevent the base LevelControlServer from resetting
    * currentLevel to onLevel whenever the OnOff state changes to ON.
@@ -156,6 +140,32 @@ export class SpeakerLevelControlServerBase extends FeaturedBase {
   override handleOnOffChange(_onOff: boolean) {
     // No-op: volume is driven by HA state, not by on-level restoration.
   }
+
+  override stepLogic(stepMode: LevelControl.StepMode, stepSize: number) {
+    let base = this.state.currentLevel;
+    if (base == null) {
+      const percent = this.state.config.getValuePercent(
+        this.agent.get(HomeAssistantEntityBehavior).entity.state,
+        this.agent,
+      );
+      if (percent == null) {
+        return;
+      }
+      base = Math.round(percent * 254);
+    }
+    const direction = stepMode === LevelControl.StepMode.Up ? 1 : -1;
+    const target = Math.max(
+      this.minLevel,
+      Math.min(this.maxLevel, base + stepSize * direction),
+    );
+    if (target === base) {
+      return;
+    }
+    this.moveToLevelLogic(target);
+  }
+
+  // Continuous move has no HA counterpart, so the level stays with HA.
+  override moveLogic() {}
 
   override moveToLevelLogic(level: number) {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
@@ -173,11 +183,17 @@ export class SpeakerLevelControlServerBase extends FeaturedBase {
       homeAssistant.entity.state,
       this.agent,
     );
-    if (levelPercent === current) {
+    const now = Date.now();
+    const pending = optimisticLevelState.get(entityId);
+    // an unconfirmed level counts, HA still reports the one before it
+    if (
+      pending && now - pending.timestamp <= OPTIMISTIC_TIMEOUT_MS
+        ? level === this.state.currentLevel
+        : levelPercent === current
+    ) {
       return;
     }
     this.state.currentLevel = level;
-    const now = Date.now();
     sweepOptimisticLevel(now);
     optimisticLevelState.set(entityId, {
       expectedLevel: level,

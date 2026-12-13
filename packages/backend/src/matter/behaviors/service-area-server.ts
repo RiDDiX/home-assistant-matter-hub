@@ -70,8 +70,22 @@ function selectAreas(
 
   // Store selected areas - actual cleaning starts when RvcRunMode.changeToMode(Cleaning) is called
   state.selectedAreas = uniqueAreas;
+  const session = getSession(behavior.endpoint);
   // A new selection, even an empty one, replaces a parked one (#492)
-  getSession(behavior.endpoint).parkedAreas = [];
+  session.parkedAreas = [];
+
+  // A job with rooms keeps them until the next start, also over a mid-job
+  // recharge. Wiping them sends Apple back to Preparing with nothing to
+  // restore them.
+  if (session.activeAreas.length > 0) {
+    logger.info(
+      `ServiceArea: Stored ${uniqueAreas.length} areas for the next clean: ${uniqueAreas.join(", ")}`,
+    );
+    return {
+      status: ServiceArea.SelectAreasStatus.Success,
+      statusText: "Areas selected for cleaning",
+    };
+  }
 
   // Initialize progress for all selected areas as Pending
   state.progress = uniqueAreas.map((areaId) => ({

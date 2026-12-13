@@ -107,7 +107,10 @@ export class HomeAssistantActions extends Service {
 
   // #446: the issuing entity of a call that failed after its retries. The
   // command already returned success, so its endpoint rolls back to HA state.
-  readonly failed = Observable<[entityId: string]>();
+  readonly failed =
+    Observable<
+      [entityId: string, action: string, target: string | undefined]
+    >();
 
   private readonly log: Logger;
   private readonly debounceContext = new DebounceContext(
@@ -205,7 +208,7 @@ export class HomeAssistantActions extends Service {
         // attributes by then, rolling back would undo its write.
         if (this.callSeq.get(origin) !== seq) return;
         try {
-          this.failed.emit(origin);
+          this.failed.emit(origin, action, entity_id);
         } catch (e) {
           this.log.debug(`Rollback for '${origin}' failed: ${e}`);
         }

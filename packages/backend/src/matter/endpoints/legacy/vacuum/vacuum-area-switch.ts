@@ -4,6 +4,7 @@ import type {
 } from "@home-assistant-matter-hub/common";
 import type { EndpointType } from "@matter/main";
 import { OnOffPlugInUnitDevice } from "@matter/main/devices";
+import { StatusCode, StatusResponseError } from "@matter/main/types";
 import type { HomeAssistantStates } from "../../../../services/home-assistant/home-assistant-registry.js";
 import { BasicInformationServer } from "../../../behaviors/basic-information-server.js";
 import { HomeAssistantEntityBehavior } from "../../../behaviors/home-assistant-entity-behavior.js";
@@ -11,7 +12,10 @@ import { IdentifyServer } from "../../../behaviors/identify-server.js";
 import { PlugOnOffServer } from "../../../behaviors/on-off-server.js";
 import { EntityEndpoint } from "../../entity-endpoint.js";
 import { updateEntityState } from "../../update-entity-state.js";
-import { dispatchRoomClean } from "./behaviors/vacuum-rvc-run-mode-server.js";
+import {
+  dispatchRoomClean,
+  getEntityState,
+} from "./behaviors/vacuum-rvc-run-mode-server.js";
 import type {
   VacuumArea,
   VacuumEffectiveConfig,
@@ -72,8 +76,18 @@ export class VacuumAreaSwitchEndpoint extends EntityEndpoint {
             parentEffective.mapping,
             ha.entityId,
             [areaId],
-            { callAction: (a) => ha.callAction(a) },
+            {
+              callAction: (a) => ha.callAction(a),
+              getState: (id) => getEntityState(agent, id),
+            },
           );
+          // Fail the command, an undefined action would leave the switch on
+          if (!action) {
+            throw new StatusResponseError(
+              `${area.name} cannot be cleaned right now`,
+              StatusCode.Failure,
+            );
+          }
           return action;
         },
       }),

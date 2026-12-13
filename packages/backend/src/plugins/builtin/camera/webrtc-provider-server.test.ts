@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AggregatorEndpoint } from "../../../matter/endpoints/aggregator-endpoint.js";
 import { createCameraEndpointType } from "./camera-endpoint.js";
 import {
+  hasRequestor,
   type RequestorInvocation,
   registerRequestor,
   setRequestorInvokeForTests,
@@ -493,6 +494,47 @@ describe("provideOffer negotiates after responding", () => {
       audioCall(endpoint, "audioStreamDeallocate", { audioStreamId }),
     );
     expect(allocatedAudioStreams(endpoint)).toEqual([]);
+  });
+  it("keeps a re-offer when the replaced offer fails late", async () => {
+    const invocations: RequestorInvocation[] = [];
+    setRequestorInvokeForTests(async (i) => {
+      invocations.push(i);
+      return true;
+    });
+    const endedSessions: number[] = [];
+    const offers: {
+      resolve: (sdp: string) => void;
+      reject: (e: Error) => void;
+    }[] = [];
+    const bridge = {
+      ...fakeBridge().bridge,
+      acceptControllerOffer: () =>
+        new Promise<string>((resolve, reject) => {
+          offers.push({ resolve, reject });
+        }),
+      endSession: async (id: number) => {
+        endedSessions.push(id);
+      },
+    } as unknown as WebRtcBridge;
+    const endpoint = await mountCamera(bridge);
+    touched.add(47);
+    registerRequestor(47, {
+      session: openSession(),
+      requestorEndpoint: EndpointNumber(1),
+      env: fakeEnv,
+    });
+
+    await provideOffer(endpoint, 47);
+    await provideOffer(endpoint, 47);
+    await vi.waitFor(() => expect(offers).toHaveLength(2));
+    offers[1].resolve(ANSWER);
+    await vi.waitFor(() => expect(invocations).toHaveLength(1));
+    offers[0].reject(new Error("session 47 ended before HA answered"));
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(invocations.map((i) => i.request.command)).toEqual(["answer"]);
+    expect(endedSessions).toEqual([]);
+    expect(hasRequestor(47)).toBe(true);
   });
 });
 

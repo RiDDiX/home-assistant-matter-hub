@@ -7,6 +7,7 @@ import type { WebApiProps } from "../../api/web-api.js";
 import type { StartOptions } from "../../commands/start/start-options.js";
 import type { BridgeServiceProps } from "../../services/bridges/bridge-service.js";
 import type { HomeAssistantClientProps } from "../../services/home-assistant/home-assistant-client.js";
+import { HA_MESSAGE_TIMEOUT_MS } from "../../utils/send-ha-message.js";
 import type { LoggerServiceProps } from "./logger.js";
 import type { MdnsOptions } from "./mdns.js";
 import type { StorageOptions } from "./storage.js";
@@ -77,11 +78,15 @@ export class Options {
   }
 
   get homeAssistant(): HomeAssistantClientProps {
+    const timeout = this.startOptions.haMessageTimeout;
     return {
       url: this.startOptions.homeAssistantUrl,
       accessToken: this.startOptions.homeAssistantAccessToken,
       refreshInterval: this.startOptions.homeAssistantRefreshInterval,
-      messageTimeoutMs: this.startOptions.haMessageTimeout,
+      messageTimeoutMs:
+        Number.isFinite(timeout) && timeout >= 1000
+          ? timeout
+          : HA_MESSAGE_TIMEOUT_MS,
     };
   }
 

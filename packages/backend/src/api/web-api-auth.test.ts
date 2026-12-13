@@ -3,10 +3,22 @@ import type * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { LoggerService } from "../core/app/logger.js";
 import { WebApi } from "./web-api.js";
+
+// Tests cannot connect from 172.30.32.2, so force the ingress predicate.
+const ingress = vi.hoisted(() => ({ forced: false }));
+vi.mock("./host-guard.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./host-guard.js")>();
+  return {
+    ...actual,
+    isSupervisorIngress: (
+      ...args: Parameters<typeof actual.isSupervisorIngress>
+    ) => ingress.forced || actual.isSupervisorIngress(...args),
+  };
+});
 
 type Credentials = { username: string; password: string };
 type Verify = (header: string | undefined) => Promise<boolean> | boolean;
@@ -16,6 +28,7 @@ const basic = (decoded: string) =>
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
+  ingress.forced = false;
   while (cleanup.length) await cleanup.pop()?.();
 });
 
@@ -161,6 +174,34 @@ describe("WebApi auth change", () => {
     expect(storage.auth).toBeUndefined();
   });
 
+  it("refuses a padded password and stores a valid one as typed", async () => {
+    const storage = settingsStorage();
+    const api = await webApi(storage);
+    await api.start();
+    cleanup.push(() => api.dispose());
+    const server = (api as unknown as { server: http.Server }).server;
+    const host = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const put = (password: string) =>
+      fetch(`http://${host}/api/settings/auth`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username: "user", password }),
+      });
+
+    const padded = await put(" pass ");
+    expect(padded.status).toBe(400);
+    expect(await padded.json()).toEqual({
+      error: "The password cannot start or end with a space",
+    });
+    expect(storage.auth).toBeUndefined();
+
+    expect((await put("pa ss")).status).toBe(200);
+    const login = await fetch(`http://${host}/api/settings/auth`, {
+      headers: { authorization: basic("user:pa ss") },
+    });
+    expect(login.status).toBe(200);
+  });
+
   it("keeps the login when a remote client asks to remove it", async () => {
     const storage = settingsStorage({ username: "user", password: "pass" });
     const api = await webApi(storage);
@@ -200,5 +241,73 @@ describe("WebApi auth change", () => {
     await closed;
 
     expect(await upgrade(new WebSocket(`ws://${host}/api/ws`))).toBe(401);
+  });
+});
+
+describe("WebApi login gate for risky routes", () => {
+  async function serve(stored?: Credentials) {
+    const api = await webApi(settingsStorage(stored));
+    await api.start();
+    cleanup.push(() => api.dispose());
+    const server = (api as unknown as { server: http.Server }).server;
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }
+  const install = (base: string, headers: Record<string, string> = {}) =>
+    fetch(`${base}/api/plugins/install`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: "{}",
+    });
+
+  it("refuses risky routes to a loopback client without a login", async () => {
+    const base = await serve();
+    const res = await install(base);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      error: "Set a login to use this from this connection",
+    });
+    expect(
+      (await fetch(`${base}/api/backup/download?includeIdentity=true`)).status,
+    ).toBe(403);
+    expect((await fetch(`${base}/api/backup/download`)).status).not.toBe(403);
+    for (const [method, path] of [
+      ["GET", "/api/backup/Download?includeIdentity=true"],
+      ["GET", "/api/backup/download/?includeIdentity=true"],
+      ["POST", "/api/backup/RESTART"],
+      ["POST", "/api/backup/Restore"],
+    ]) {
+      expect((await fetch(`${base}${path}`, { method })).status).toBe(403);
+    }
+    for (const path of ["upload", "uninstall", "install-local", "Install/"]) {
+      const res = await fetch(`${base}/api/plugins/${path}`, {
+        method: "POST",
+      });
+      expect(res.status).toBe(403);
+    }
+    for (const path of [
+      "/api/plugins/b/p/enable",
+      "/api/plugins/b/p/disable",
+      "/api/plugins/b/p/config",
+      "/api/plugins/b/p/reset",
+      "/api/backup/restore/preview",
+    ]) {
+      expect(
+        (await fetch(`${base}${path}`, { method: "POST" })).status,
+      ).not.toBe(403);
+    }
+    expect((await fetch(`${base}/api/plugins`)).status).toBe(200);
+  });
+
+  it("lets ingress through without a login", async () => {
+    const base = await serve();
+    ingress.forced = true;
+    const res = await install(base, { "x-ingress-path": "/hamh" });
+    expect(res.status).toBe(400);
+  });
+
+  it("stays out of the way once a login is set", async () => {
+    const base = await serve({ username: "user", password: "pass" });
+    const res = await install(base, { authorization: basic("user:pass") });
+    expect(res.status).toBe(400);
   });
 });

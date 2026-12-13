@@ -338,6 +338,7 @@ export const DevicesPage = () => {
           severity: "success",
         });
         setMappingDialogOpen(false);
+        dispatch(loadDevices(selectedMappingBridgeId));
       } catch (error) {
         setSnackbar({
           open: true,
@@ -348,7 +349,7 @@ export const DevicesPage = () => {
         });
       }
     },
-    [selectedMappingBridgeId, selectedEntityId, t],
+    [dispatch, selectedMappingBridgeId, selectedEntityId, t],
   );
 
   if (isLoading) {

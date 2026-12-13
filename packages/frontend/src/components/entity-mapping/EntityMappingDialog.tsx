@@ -124,6 +124,8 @@ interface EntityMappingDialogProps {
   currentMapping?: EntityMappingConfig;
   onSave: (config: Partial<EntityMappingConfig>) => void | Promise<void>;
   onClose: () => void;
+  existingMappings?: EntityMappingConfig[];
+  onEditExisting?: (config: EntityMappingConfig) => void;
 }
 
 export function EntityMappingDialog({
@@ -133,6 +135,8 @@ export function EntityMappingDialog({
   currentMapping,
   onSave,
   onClose,
+  existingMappings,
+  onEditExisting,
 }: EntityMappingDialogProps) {
   const { t } = useTranslation();
   const [editEntityId, setEditEntityId] = useState(entityId);
@@ -181,6 +185,7 @@ export function EntityMappingDialog({
   const [disableCustomAreaRoomModes, setDisableCustomAreaRoomModes] =
     useState(false);
   const [vacuumRoomSwitches, setVacuumRoomSwitches] = useState(false);
+  const [vacuumDirectModeChange, setVacuumDirectModeChange] = useState(false);
   const [customServiceAreas, setCustomServiceAreas] = useState<
     CustomServiceArea[]
   >([]);
@@ -219,6 +224,9 @@ export function EntityMappingDialog({
   const [saving, setSaving] = useState(false);
 
   const isNewMapping = !entityId;
+  const existingMapping = isNewMapping
+    ? existingMappings?.find((m) => m.entityId === editEntityId.trim())
+    : undefined;
   const [customFanSpeedTagsList, setCustomFanSpeedTagsList] = useState<
     { option: string; tag: number }[]
   >([]);
@@ -302,6 +310,9 @@ export function EntityMappingDialog({
         currentMapping?.disableCustomAreaRoomModes || false,
       );
       setVacuumRoomSwitches(currentMapping?.vacuumRoomSwitches || false);
+      setVacuumDirectModeChange(
+        currentMapping?.vacuumDirectModeChange || false,
+      );
       setCustomServiceAreas(currentMapping?.customServiceAreas || []);
       setAreaDataDrafts(
         (currentMapping?.customServiceAreas || []).map((a) =>
@@ -477,6 +488,7 @@ export function EntityMappingDialog({
         vacuumAscendingRoomOrder: vacuumAscendingRoomOrder || undefined,
         disableCustomAreaRoomModes: disableCustomAreaRoomModes || undefined,
         vacuumRoomSwitches: vacuumRoomSwitches || undefined,
+        vacuumDirectModeChange: vacuumDirectModeChange || undefined,
         customFanSpeedTags:
           Object.keys(customFanSpeedTags).length > 0
             ? customFanSpeedTags
@@ -558,6 +570,7 @@ export function EntityMappingDialog({
     vacuumAscendingRoomOrder,
     disableCustomAreaRoomModes,
     vacuumRoomSwitches,
+    vacuumDirectModeChange,
     customServiceAreas,
     customFanSpeedTagsList,
     fanNaturalPresets,
@@ -625,8 +638,7 @@ export function EntityMappingDialog({
   const showCleaningModeField = currentDomain === "vacuum";
 
   // Show Valetudo identifier field for Valetudo vacuums
-  const showValetudoIdentifierField =
-    currentDomain === "vacuum" && editEntityId.startsWith("vacuum.valetudo_");
+  const showValetudoIdentifierField = currentDomain === "vacuum";
 
   // Show room entities field for vacuums (Roborock room selection)
   const showRoomEntitiesField = currentDomain === "vacuum";
@@ -709,6 +721,8 @@ export function EntityMappingDialog({
     domainToDefaultMatterTypes[
       currentDomain as keyof typeof domainToDefaultMatterTypes
     ] || [];
+  const supportWarning =
+    matterDeviceType !== "" && controllerSupportWarning(matterDeviceType);
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
@@ -726,6 +740,24 @@ export function EntityMappingDialog({
             placeholder="light.living_room"
             helperText={t("mapping.dialog.entityIdHelp")}
           />
+        )}
+        {existingMapping && (
+          <Alert
+            severity="warning"
+            action={
+              onEditExisting && (
+                <Button
+                  color="inherit"
+                  size="small"
+                  onClick={() => onEditExisting(existingMapping)}
+                >
+                  {t("mapping.dialog.editExisting")}
+                </Button>
+              )
+            }
+          >
+            {t("mapping.dialog.alreadyMapped")}
+          </Alert>
         )}
         <FormControl fullWidth margin="normal">
           <InputLabel id="matter-device-type-label">
@@ -773,12 +805,11 @@ export function EntityMappingDialog({
               ))}
           </Select>
         </FormControl>
-        {matterDeviceType !== "" &&
-          controllerSupportWarning(matterDeviceType) && (
-            <Alert severity="info" sx={{ mt: 1 }}>
-              {controllerSupportWarning(matterDeviceType)}
-            </Alert>
-          )}
+        {supportWarning && (
+          <Alert severity="info" sx={{ mt: 1 }}>
+            {supportWarning}
+          </Alert>
+        )}
         {currentDomain === "light" &&
           matterDeviceType === "on_off_plugin_unit" && (
             <Alert severity="warning" sx={{ mt: 1 }}>
@@ -1036,6 +1067,16 @@ export function EntityMappingDialog({
                 />
               }
               label={t("mapping.dialog.vacuumRoomSwitches")}
+              sx={{ mt: 1, display: "block" }}
+            />
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={vacuumDirectModeChange}
+                  onChange={(e) => setVacuumDirectModeChange(e.target.checked)}
+                />
+              }
+              label={t("mapping.dialog.vacuumDirectModeChange")}
               sx={{ mt: 1, display: "block" }}
             />
             {showValetudoIdentifierField && (
@@ -1965,7 +2006,12 @@ export function EntityMappingDialog({
         <Button
           onClick={handleSave}
           variant="contained"
-          disabled={!editEntityId.trim() || saving || hasInvalidInput}
+          disabled={
+            !editEntityId.trim() ||
+            saving ||
+            hasInvalidInput ||
+            !!existingMapping
+          }
           startIcon={saving ? <CircularProgress size={16} /> : undefined}
         >
           {t("common.save")}

@@ -2,6 +2,7 @@ import {
   type CleanAreaRoom,
   type CustomServiceArea,
   type EntityMappingConfig,
+  type HomeAssistantEntityState,
   type VacuumDeviceAttributes,
   VacuumState,
 } from "@home-assistant-matter-hub/common";
@@ -9,19 +10,21 @@ import { Logger } from "@matter/general";
 import type { Agent } from "@matter/main";
 import { ServiceAreaBehavior } from "@matter/main/behaviors";
 import { RvcRunMode } from "@matter/main/clusters";
+import { EntityStateProvider } from "../../../../../services/bridges/entity-state-provider.js";
 import type { HomeAssistantAction } from "../../../../../services/home-assistant/home-assistant-actions.js";
+import { isSentinelState } from "../../../../../utils/sentinel-state.js";
 import { trimToLength } from "../../../../../utils/trim-to-length.js";
 import { HomeAssistantEntityBehavior } from "../../../../behaviors/home-assistant-entity-behavior.js";
 import {
   type CleaningSession,
   getSession,
+  newCleaningSession,
   ROOM_MODE_BASE,
   RvcRunModeServer,
   RvcSupportedRunMode,
 } from "../../../../behaviors/rvc-run-mode-server.js";
 import {
-  getRoomIdFromMode,
-  getRoomModeValue,
+  getRoomModes,
   isDreameVacuum,
   isEcovacsVacuum,
   isRoborockVacuum,
@@ -39,6 +42,17 @@ import {
 
 const logger = Logger.get("VacuumRvcRunModeServer");
 
+// A renamed Valetudo entity keeps working through the mapped identifier
+export function isValetudoVacuum(
+  entityId: string,
+  mapping: EntityMappingConfig | undefined,
+): boolean {
+  return (
+    !!mapping?.valetudoIdentifier?.trim() ||
+    entityId.startsWith("vacuum.valetudo_")
+  );
+}
+
 /**
  * Build an mqtt.publish action for Valetudo segment cleaning.
  * Valetudo uses MQTT (not vacuum.send_command) for segment-based cleaning.
@@ -55,7 +69,8 @@ function buildValetudoSegmentAction(
   valetudoIdentifier?: string,
 ) {
   const identifier =
-    valetudoIdentifier || vacuumEntityId.replace(/^vacuum\.valetudo_/, "");
+    valetudoIdentifier?.trim() ||
+    vacuumEntityId.replace(/^vacuum\.valetudo_/, "");
   const topic = `valetudo/${identifier}/MapSegmentationCapability/clean/set`;
   logger.info(
     `Valetudo: mqtt.publish to ${topic}, segments: ${segmentIds.join(", ")}`,
@@ -76,6 +91,14 @@ function buildValetudoSegmentAction(
 }
 
 type RoomModeSource = { name: string; mapName?: string };
+
+// The named room behind a room mode, resolved like buildSupportedModes builds it
+function findRoomForMode(attributes: VacuumDeviceAttributes, mode: number) {
+  const modes = getRoomModes(parseVacuumRooms(attributes, true));
+  return parseVacuumRooms(attributes).find(
+    (r) => modes.get(toAreaId(r.id)) === mode,
+  );
+}
 
 // Mode labels must be unique and at most 64 bytes, or the endpoint fails.
 // Repeated names get their map appended (#506). Unique short names stay.
@@ -162,7 +185,10 @@ export function buildSupportedModes(
     const sorted = customAreaModes(customAreas);
     for (let i = 0; i < sorted.length; i++) {
       const modeValue = ROOM_MODE_BASE + i + 1;
-      if (modeValue > 255) continue;
+      if (modeValue > 255) {
+        logger.warn(`Custom area "${sorted[i].label}" gets no run mode`);
+        continue;
+      }
       modes.push({
         label: sorted[i].label,
         mode: modeValue,
@@ -172,10 +198,10 @@ export function buildSupportedModes(
   } else {
     // Regular room modes from vacuum attributes (Dreame, Roborock, etc.)
     const rooms = parseVacuumRooms(attributes, includeUnnamedRooms);
+    const roomModes = getRoomModes(parseVacuumRooms(attributes, true));
     for (const { area: room, label } of customAreaModes(rooms)) {
-      const modeValue = getRoomModeValue(room);
-      // Mode values must fit in uint8 (Matter spec: ModeBase mode is uint8)
-      if (modeValue > 255) continue;
+      const modeValue = roomModes.get(toAreaId(room.id));
+      if (modeValue === undefined) continue;
       modes.push({
         label,
         mode: modeValue,
@@ -282,9 +308,9 @@ export function handleCustomServiceAreas(
 
   if (matched.length === 0) {
     logger.warn(
-      `Custom service areas: no match for selected IDs ${selectedAreas.join(", ")}`,
+      `Custom service areas: no match for selected IDs ${selectedAreas.join(", ")}, not cleaning`,
     );
-    return { action: "vacuum.start" };
+    return undefined;
   }
 
   // Batch dispatch: one call for all selected areas, injecting combined data.
@@ -367,11 +393,65 @@ export function vacuumIsCleaning(state: string | undefined): boolean {
  *  reaching into a matter.js agent, so dispatchRoomClean stays pure. */
 export interface RoomCleanSeam {
   callAction(action: HomeAssistantAction): void;
+  getState(entityId: string): HomeAssistantEntityState | undefined;
+}
+
+export function getEntityState(
+  agent: Agent,
+  entityId: string,
+): HomeAssistantEntityState | undefined {
+  return agent.env.get(EntityStateProvider).getState(entityId);
 }
 
 export interface RoomCleanResult {
-  action: HomeAssistantAction;
+  /** undefined: the rooms cannot be cleaned, send nothing */
+  action: HomeAssistantAction | undefined;
   pending: { areaId: number; action: HomeAssistantAction }[];
+}
+
+/**
+ * Multi-floor Dreame: switch to the room's map before the segment clean.
+ * False when the map select cannot switch to it and the vacuum has several
+ * maps, the segment id would then clean a room on whichever map is active.
+ */
+function selectDreameMap(
+  attributes: VacuumDeviceAttributes,
+  mapping: EntityMappingConfig | undefined,
+  entityId: string,
+  mapName: string | undefined,
+  seam: RoomCleanSeam,
+): boolean {
+  if (!mapName) return true;
+  const selectedMapEntity =
+    mapping?.selectedMapEntity ??
+    `select.${entityId.replace("vacuum.", "")}_selected_map`;
+  const select = seam.getState(selectedMapEntity);
+  if (select && !isSentinelState(select.state)) {
+    if (select.state === mapName) return true;
+    const options = (select.attributes as { options?: unknown } | undefined)
+      ?.options;
+    if (!Array.isArray(options) || options.includes(mapName)) {
+      logger.info(
+        `Dreame multi-floor: switching to map "${mapName}" via ${selectedMapEntity}`,
+      );
+      seam.callAction({
+        action: "select.select_option",
+        target: selectedMapEntity,
+        data: { option: mapName },
+      });
+      return true;
+    }
+  }
+  const maps = new Set(
+    parseVacuumRooms(attributes, true).map((r) => r.mapName),
+  );
+  if (maps.size > 1) {
+    logger.warn(
+      `Dreame multi-floor: ${selectedMapEntity} cannot switch to map "${mapName}", not cleaning`,
+    );
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -382,7 +462,10 @@ export interface RoomCleanResult {
  * multi-floor pre-select through the seam. Shared by the RvcRunMode start path
  * and the per-area room switches (#355) so both dispatch identically.
  *
- * Assumes selectedAreas is non-empty; returns vacuum.start when nothing matches.
+ * Assumes selectedAreas is non-empty. No action when the selected areas match
+ * no room, the integration cannot clean only those rooms, or a multi-floor
+ * Dreame cannot switch maps. vacuum.start only stands for the whole home: a
+ * vacuum without rooms, or every room selected on an unknown integration.
  */
 export function dispatchRoomClean(
   attributes: VacuumDeviceAttributes,
@@ -394,17 +477,7 @@ export function dispatchRoomClean(
   // Custom service areas first (lawn mowers, generic zone robots).
   const customAreas = mapping?.customServiceAreas;
   if (customAreas && customAreas.length > 0) {
-    const ephemeral: CleaningSession = {
-      completedAreas: new Set(),
-      lastCurrentArea: null,
-      activeAreas: [],
-      loggedShortCircuits: new Set(),
-      observedCleaning: false,
-      pendingDispatches: [],
-      cleanedAreaBaseline: null,
-      parkedAreas: [],
-      haCleaning: false,
-    };
+    const ephemeral = newCleaningSession();
     const action = handleCustomServiceAreas(
       selectedAreas,
       customAreas,
@@ -427,6 +500,11 @@ export function dispatchRoomClean(
         pending: [],
       };
     }
+    // HA areas replace the vacuum's rooms, a stale id is none of them
+    logger.warn(
+      `CLEAN_AREA: no HA area for the selected areas ${selectedAreas.join(", ")}, not cleaning`,
+    );
+    return { action: undefined, pending: [] };
   }
 
   // Roborock button entities: each press triggers app_segment_clean for one
@@ -453,19 +531,40 @@ export function dispatchRoomClean(
         })),
       };
     }
+    // The buttons replace the vacuum's rooms, a stale id is none of them
+    logger.warn(
+      `Roborock: no room button for the selected areas ${selectedAreas.join(", ")}, not cleaning`,
+    );
+    return { action: undefined, pending: [] };
   }
 
-  // Valetudo vacuums: rooms come from sensor.*_map_segments, so the
-  // selected areas are the segment IDs (toAreaId(numericId) === numericId).
-  if (entityId.startsWith("vacuum.valetudo_")) {
-    return {
-      action: buildValetudoSegmentAction(
-        entityId,
-        selectedAreas,
-        mapping?.valetudoIdentifier,
-      ),
-      pending: [],
-    };
+  // Valetudo vacuums: rooms come from sensor.*_map_segments, the segment
+  // ids are the room ids.
+  if (isValetudoVacuum(entityId, mapping)) {
+    const rooms = parseVacuumRooms(attributes, true);
+    // Without known segments pass the ids through, a missing sensor must
+    // not turn a room clean into a whole-home run
+    const segmentIds =
+      rooms.length === 0
+        ? selectedAreas
+        : selectedAreas.flatMap((areaId) => {
+            const room = rooms.find((r) => toAreaId(r.id) === areaId);
+            return room ? [room.id] : [];
+          });
+    if (segmentIds.length > 0) {
+      return {
+        action: buildValetudoSegmentAction(
+          entityId,
+          segmentIds,
+          mapping?.valetudoIdentifier,
+        ),
+        pending: [],
+      };
+    }
+    logger.warn(
+      `Valetudo: no segment for the selected areas ${selectedAreas.join(", ")}, not cleaning`,
+    );
+    return { action: undefined, pending: [] };
   }
 
   // Fallback: find rooms from vacuum attributes (Dreame, Xiaomi Miot).
@@ -490,18 +589,10 @@ export function dispatchRoomClean(
 
     // Dreame vacuums use their own service.
     if (isDreameVacuum(attributes)) {
-      // Switch to correct floor before cleaning (multi-floor Dreame).
-      if (targetMapName) {
-        const vacName = entityId.replace("vacuum.", "");
-        const selectedMapEntity = `select.${vacName}_selected_map`;
-        logger.info(
-          `Dreame multi-floor: switching to map "${targetMapName}" via ${selectedMapEntity}`,
-        );
-        seam.callAction({
-          action: "select.select_option",
-          target: selectedMapEntity,
-          data: { option: targetMapName },
-        });
+      if (
+        !selectDreameMap(attributes, mapping, entityId, targetMapName, seam)
+      ) {
+        return { action: undefined, pending: [] };
       }
       return {
         action: {
@@ -540,15 +631,31 @@ export function dispatchRoomClean(
       };
     }
 
-    // Unknown vacuum type - fall back to regular start. app_segment_clean is
-    // Roborock-specific and will fail on other integrations (e.g. Ecovacs/Deebot
-    // rejects list params).
+    // Unknown vacuum type. app_segment_clean is Roborock-specific and will
+    // fail on other integrations (e.g. Ecovacs/Deebot rejects list params).
+    // Every room selected is the whole home, which vacuum.start does clean.
+    // Unnamed rooms count too, controllers never see them to select them.
+    const allRooms = parseVacuumRooms(attributes, true);
+    if (allRooms.every((r) => selectedAreas.includes(toAreaId(r.id)))) {
+      logger.info(
+        "Room cleaning not supported for this vacuum type, every room selected: vacuum.start",
+      );
+      return { action: { action: "vacuum.start" }, pending: [] };
+    }
     logger.warn(
-      `Room cleaning via send_command not supported for this vacuum type. Rooms: ${roomIds.join(", ")}. Falling back to vacuum.start`,
+      `Room cleaning via send_command not supported for this vacuum type. Rooms: ${roomIds.join(", ")} not cleaned`,
     );
+    return { action: undefined, pending: [] };
   }
 
-  return { action: { action: "vacuum.start" }, pending: [] };
+  // No rooms: the only area is the default Home
+  if (rooms.length === 0) {
+    return { action: { action: "vacuum.start" }, pending: [] };
+  }
+  logger.warn(
+    `No room for the selected areas ${selectedAreas.join(", ")}, not cleaning`,
+  );
+  return { action: undefined, pending: [] };
 }
 
 const vacuumRvcRunModeConfig = {
@@ -598,9 +705,7 @@ const vacuumRvcRunModeConfig = {
     if (mapping?.roomEntities?.length) return undefined;
     const attributes = agent.get(HomeAssistantEntityBehavior).entity.state
       .attributes as VacuumDeviceAttributes;
-    const room = parseVacuumRooms(attributes).find(
-      (r) => getRoomModeValue(r) === mode,
-    );
+    const room = findRoomForMode(attributes, mode);
     return room ? toAreaId(room.id) : undefined;
   },
 
@@ -644,7 +749,10 @@ const vacuumRvcRunModeConfig = {
         mapping,
         homeAssistant.entityId,
         selectedAreas,
-        { callAction: (a) => homeAssistant.callAction(a) },
+        {
+          callAction: (a) => homeAssistant.callAction(a),
+          getState: (id) => getEntityState(agent, id),
+        },
       );
       session.pendingDispatches = result.pending;
       return result.action;
@@ -656,14 +764,11 @@ const vacuumRvcRunModeConfig = {
   returnToBase: () => ({ action: "vacuum.return_to_base" }),
   pause: vacuumPause,
 
+  // undefined when the room cannot be cleaned, never a whole-home start
   cleanRoom: (
     roomMode: number,
-    agent: {
-      get: (
-        type: typeof HomeAssistantEntityBehavior,
-      ) => HomeAssistantEntityBehavior;
-    },
-  ) => {
+    agent: Agent,
+  ): HomeAssistantAction | undefined => {
     const homeAssistant = agent.get(HomeAssistantEntityBehavior);
     const entity = homeAssistant.entity;
     const attributes = entity.state.attributes as VacuumDeviceAttributes;
@@ -685,6 +790,9 @@ const vacuumRvcRunModeConfig = {
           data: { cleaning_area_id: [area.haAreaId] },
         };
       }
+      // The room modes are the HA areas, a stale one is no vacuum room
+      logger.warn(`cleanRoom: no HA area for mode ${roomMode}`);
+      return undefined;
     }
 
     // Handle user-defined custom service areas first (lawn mowers, generic zone robots).
@@ -704,30 +812,24 @@ const vacuumRvcRunModeConfig = {
           data: area.data,
         };
       }
-    }
-
-    // Valetudo vacuums: rooms come from sensor.*_map_segments. The segment
-    // ID equals roomMode - ROOM_MODE_BASE (toAreaId(numericId) === numericId).
-    const vacuumEntityId = entity.entity_id;
-    if (vacuumEntityId.startsWith("vacuum.valetudo_")) {
-      const segmentId = getRoomIdFromMode(roomMode);
-      return buildValetudoSegmentAction(
-        vacuumEntityId,
-        [segmentId],
-        homeAssistant.state.mapping?.valetudoIdentifier,
-      );
+      // Custom areas replace the room modes too
+      logger.warn(`cleanRoom: no custom area for mode ${roomMode}`);
+      return undefined;
     }
 
     // Regular room handling from vacuum attributes (Dreame, Roborock, etc.)
-    const rooms = parseVacuumRooms(attributes);
-    const numericIdFromMode = getRoomIdFromMode(roomMode);
+    const room = findRoomForMode(attributes, roomMode);
+    const vacuumEntityId = entity.entity_id;
 
-    logger.info(
-      `cleanRoom: numericIdFromMode=${numericIdFromMode}, available rooms: ${JSON.stringify(rooms.map((r) => ({ id: r.id, name: r.name, modeValue: getRoomModeValue(r) })))}`,
-    );
-
-    // Find the room by matching mode value (ensures consistency)
-    const room = rooms.find((r) => getRoomModeValue(r) === roomMode);
+    // Valetudo vacuums: rooms come from sensor.*_map_segments, the segment
+    // ids are the room ids.
+    if (room && isValetudoVacuum(vacuumEntityId, homeAssistant.state.mapping)) {
+      return buildValetudoSegmentAction(
+        vacuumEntityId,
+        [room.id],
+        homeAssistant.state.mapping?.valetudoIdentifier,
+      );
+    }
 
     if (room) {
       // Use originalId for commands (Dreame multi-floor: id is deduplicated, originalId is per-floor)
@@ -735,18 +837,19 @@ const vacuumRvcRunModeConfig = {
 
       // Dreame vacuums use their own service: dreame_vacuum.vacuum_clean_segment
       if (isDreameVacuum(attributes)) {
-        // Switch to correct floor before cleaning (multi-floor Dreame)
-        if (room.mapName) {
-          const vacuumName = vacuumEntityId.replace("vacuum.", "");
-          const selectedMapEntity = `select.${vacuumName}_selected_map`;
-          logger.info(
-            `Dreame multi-floor: switching to map "${room.mapName}" via ${selectedMapEntity}`,
-          );
-          homeAssistant.callAction({
-            action: "select.select_option",
-            target: selectedMapEntity,
-            data: { option: room.mapName },
-          });
+        if (
+          !selectDreameMap(
+            attributes,
+            homeAssistant.state.mapping,
+            vacuumEntityId,
+            room.mapName,
+            {
+              callAction: (a) => homeAssistant.callAction(a),
+              getState: (id) => getEntityState(agent, id),
+            },
+          )
+        ) {
+          return undefined;
         }
         logger.debug(
           `Dreame vacuum detected, using dreame_vacuum.vacuum_clean_segment for room ${room.name} (commandId: ${commandId}, id: ${room.id})`,
@@ -792,12 +895,14 @@ const vacuumRvcRunModeConfig = {
         };
       }
 
-      // Unknown vacuum type - fall back to regular start
+      // Unknown vacuum type, a whole-home start is not what was asked
       logger.warn(
-        `Room cleaning via send_command not supported for this vacuum type. Room: ${room.name} (id=${commandId}). Falling back to vacuum.start`,
+        `Room cleaning via send_command not supported for this vacuum type. Room: ${room.name} (id=${commandId}) not cleaned`,
       );
+      return undefined;
     }
-    return { action: "vacuum.start" };
+    logger.warn(`cleanRoom: no room for mode ${roomMode}`);
+    return undefined;
   },
 };
 
@@ -878,7 +983,10 @@ function buildCleanAreaModes(
   const sorted = customAreaModes(cleanAreaRooms);
   for (let i = 0; i < sorted.length; i++) {
     const modeValue = ROOM_MODE_BASE + i + 1;
-    if (modeValue > 255) continue;
+    if (modeValue > 255) {
+      logger.warn(`HA area "${sorted[i].label}" gets no run mode`);
+      continue;
+    }
     modes.push({
       label: sorted[i].label,
       mode: modeValue,

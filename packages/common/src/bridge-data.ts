@@ -14,6 +14,15 @@ interface AllBridgeFeatureFlags {
    */
   readonly serverMode: boolean;
   /**
+   * Apple Adaptive Temperature: Enable Apple Home Adaptive Temperature (iOS 26+)
+   * for climate entities on this bridge. Implies Server Mode, plain Thermostat
+   * device type (disables FanControl and OnOff), Apple 0x1349 MEI preset
+   * extensions, and allowlisted thermostat Vendor/Product IDs (0x115F / 0x4801).
+   * Best with one thermostat per bridge for independent room assignment.
+   * Default: false (disabled)
+   */
+  readonly appleAdaptiveTemperature: boolean;
+  /**
    * Auto Battery Mapping: Automatically assign battery sensors from the same Home Assistant device
    * to the main entity. When enabled, battery sensors will be merged into their parent devices
    * instead of appearing as separate devices in Matter controllers.
@@ -71,6 +80,8 @@ interface AllBridgeFeatureFlags {
    * commands that relied on the short entity name. With this flag enabled,
    * nodeLabel resolves as customName → registry.name → registry.original_name →
    * friendly_name → entity_id. A per-entity customName still takes precedence.
+   * Without the flag the registry name, then original_name, is only used when
+   * friendly_name is missing.
    * Matter has no alias concept, so multiple names per endpoint cannot be
    * exposed, this only controls which single name is reported.
    * Default: false (disabled)
@@ -79,10 +90,11 @@ interface AllBridgeFeatureFlags {
   /**
    * Prefer Entity Alias: Use the first Home Assistant entity alias (entity
    * settings, Voice assistants, Aliases) as nodeLabel. nodeLabel resolves as
-   * customName → first alias → registry name (with preferEntityRegistryName)
-   * → friendly_name → entity_id. Blank and null aliases are skipped, an entity
-   * without an alias keeps its normal name. A per-entity customName still
-   * takes precedence.
+   * customName → first alias → registry name, original_name (with
+   * preferEntityRegistryName) → friendly_name → registry name, original_name
+   * → entity_id. Blank and null aliases are skipped, an entity without an
+   * alias keeps its normal name. A per-entity customName still takes
+   * precedence.
    * Default: false (disabled)
    */
   readonly preferEntityAlias: boolean;
@@ -176,6 +188,12 @@ interface AllBridgeFeatureFlags {
 }
 
 export type BridgeFeatureFlags = Partial<AllBridgeFeatureFlags>;
+
+// appleAdaptiveTemperature runs the bridge in server mode without storing
+// serverMode, so turning it off again leaves the user's own choice in place
+export function isServerModeBridge(flags?: BridgeFeatureFlags): boolean {
+  return flags?.serverMode === true || flags?.appleAdaptiveTemperature === true;
+}
 
 /** Matter cover percent is 100 - HA percent unless one of the cover flags is set. */
 export function isCoverPositionInverted(flags?: BridgeFeatureFlags): boolean {

@@ -8,7 +8,9 @@ import type {
   MappingProfileImportResult,
 } from "@home-assistant-matter-hub/common";
 import express from "express";
+import type { BridgeService } from "../services/bridges/bridge-service.js";
 import type { EntityMappingStorage } from "../services/storage/entity-mapping-storage.js";
+import { refreshAfterMappingChange } from "./entity-mapping-api.js";
 
 function configToProfileEntry(
   config: EntityMappingConfig,
@@ -58,6 +60,7 @@ export function matchProfileEntries(
 
 export function mappingProfileApi(
   mappingStorage: EntityMappingStorage,
+  bridgeService: BridgeService,
 ): express.Router {
   const router = express.Router();
 
@@ -177,6 +180,9 @@ export function mappingProfileApi(
           error: e instanceof Error ? e.message : "Unknown error",
         });
       }
+    }
+    if (applied > 0) {
+      await refreshAfterMappingChange(bridgeService, bridgeId);
     }
 
     const result: MappingProfileImportResult = {

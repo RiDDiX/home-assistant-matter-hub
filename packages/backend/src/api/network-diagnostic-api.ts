@@ -1,12 +1,7 @@
 import * as net from "node:net";
 import * as os from "node:os";
-import {
-  type BridgeDataWithMetadata,
-  BridgeStatus,
-} from "@home-assistant-matter-hub/common";
 import express from "express";
 import { DOCKER_NAME } from "../core/app/select-mdns-interface.js";
-import type { BridgeService } from "../services/bridges/bridge-service.js";
 
 export interface NetworkInterfaceInfo {
   name: string;
@@ -36,17 +31,11 @@ export interface NetworkDiagnosticResult {
 export function networkDiagnosticApi(
   mdnsInterface: string | undefined,
   mdnsIpv4: boolean,
-  bridgeService?: BridgeService,
 ): express.Router {
   const router = express.Router();
 
   router.get("/", async (_, res) => {
-    const result = await runDiagnostics(
-      mdnsInterface,
-      mdnsIpv4,
-      bridgeService?.bridges.map((b) => b.data),
-    );
-    res.json(result);
+    res.json(await runDiagnostics(mdnsInterface, mdnsIpv4));
   });
 
   return router;
@@ -96,7 +85,6 @@ async function isPort80Taken(host: string): Promise<boolean> {
 export async function runDiagnostics(
   mdnsInterface: string | undefined,
   mdnsIpv4: boolean,
-  bridges: readonly BridgeDataWithMetadata[] = [],
 ): Promise<NetworkDiagnosticResult> {
   const interfaces = getNetworkInterfaces();
   const checks: NetworkDiagnosticCheck[] = [];
@@ -151,13 +139,13 @@ export async function runDiagnostics(
     });
   }
 
-  // Check 3: IPv4 availability
-  const ipv4Interfaces = external.filter((i) => i.ipv4.length > 0);
+  // Check 3: IPv4 on the same advertised interfaces
+  const ipv4Interfaces = advertised.filter((i) => i.ipv4.length > 0);
   if (ipv4Interfaces.length === 0) {
     checks.push({
       name: "ipv4_available",
       status: "warn",
-      message: "No IPv4 addresses found on external interfaces",
+      message: "No IPv4 address is advertised",
       detail: "Some controllers use IPv4 for mDNS discovery.",
     });
   } else {
@@ -240,23 +228,6 @@ export async function runDiagnostics(
       detail:
         `Answering on ${busy.join(", ")}. That is fine on its own. Two users could only pair Alexa after freeing port 80 (#449, #478), nobody knows why yet. ` +
         "If Alexa won't pair, stop whatever holds it while pairing, then turn it back on.",
-    });
-  }
-
-  // Check 7: matter.js answers a plain _matterc browse with only the first
-  // unpaired bridge, and Alexa browses exactly that way
-  const unpaired = bridges.filter(
-    (b) =>
-      b.status === BridgeStatus.Running &&
-      b.commissioning?.isCommissioned === false,
-  );
-  if (unpaired.length > 1) {
-    checks.push({
-      name: "multiple_unpaired_bridges",
-      status: "warn",
-      message: `${unpaired.length} bridges are waiting to be paired`,
-      detail:
-        "Alexa can only find one unpaired bridge at a time. Stop the other unpaired bridges while pairing.",
     });
   }
 

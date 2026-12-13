@@ -197,6 +197,20 @@ const featureFlagSchema: JSONSchema7 = {
       default: false,
     },
 
+    appleAdaptiveTemperature: {
+      title: "Apple Adaptive Temperature (Server Mode)",
+      description:
+        "Enable Apple Home Adaptive Temperature (iOS 26+) for thermostats on this bridge. " +
+        "Runs the bridge in Server Mode, as a plain Thermostat (no FanControl, no OnOff), with Apple's 0x1349 preset extensions. " +
+        "The bridge identifies itself to controllers as an Aqara Thermostat Hub W200 (vendor id 0x115F, product id 0x4801) and Apple Home may show it under that name. " +
+        "Meant for a bridge paired with Apple Home only, other controllers may treat it differently. " +
+        "Unofficial, it can stop working with any iOS update. " +
+        "Turning it on or off takes effect after restarting the app; then remove the bridge from Apple Home and pair it again, its type and identity change. " +
+        "Best with one thermostat per bridge.",
+      type: "boolean",
+      default: false,
+    },
+
     autoBatteryMapping: {
       title: "Auto Battery Mapping",
       description:
@@ -269,8 +283,9 @@ const featureFlagSchema: JSONSchema7 = {
         "Use the entity registry name (or original_name) as nodeLabel instead of the composed friendly_name. " +
         "Since Home Assistant 2026.4, friendly_name is prefixed with the device name, which breaks voice " +
         "commands that relied on the short entity name. " +
-        "Resolution order: customName → registry name → registry original_name → friendly_name → entity_id. " +
-        "Matter has no alias concept, this only changes which single name is reported.",
+        "Resolution order: customName → alias (with preferEntityAlias) → registry name → registry original_name → friendly_name → entity_id. " +
+        "Matter reports a single name per device, this flag only changes which one. " +
+        "Without it the registry name is only used when friendly_name is missing.",
       type: "boolean",
       default: false,
     },

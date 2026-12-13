@@ -803,6 +803,35 @@ describe("HomeAssistantRegistry", () => {
     registry.disableAutoRefresh();
   });
 
+  it("clamps a 0, negative or NaN refresh interval instead of reloading back to back", async () => {
+    for (const [refreshInterval, ticks] of [
+      [0, 6],
+      [-5, 6],
+      [Number.NaN, 1],
+    ]) {
+      const fake = makeConnection();
+      fake.connection.sendMessagePromise = vi.fn((message: { type: string }) =>
+        Promise.resolve(
+          message.type === "config/entity_registry/list"
+            ? [{ entity_id: "light.a" }]
+            : [],
+        ),
+      ) as unknown as Connection["sendMessagePromise"];
+      const registry = new HomeAssistantRegistry(
+        { connection: fake.connection, haRunning: true } as HomeAssistantClient,
+        { ...defaultOptions, refreshInterval },
+      );
+      await vi.runAllTimersAsync();
+      await registry.construction;
+
+      const reload = vi.spyOn(registry, "reload").mockResolvedValue(false);
+      registry.enableAutoRefresh(vi.fn());
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(reload).toHaveBeenCalledTimes(ticks);
+      registry.disableAutoRefresh();
+    }
+  });
+
   describe("incomplete bridge refresh", () => {
     afterEach(() => {
       vi.restoreAllMocks();
@@ -919,6 +948,26 @@ describe("HomeAssistantRegistry", () => {
       reload.mockResolvedValueOnce(true);
       await tick();
       expect(onRefresh).toHaveBeenCalledTimes(5);
+      registry.disableAutoRefresh();
+    });
+
+    it("reports the budget spent from the last retry until a grant", async () => {
+      vi.spyOn(Logger.prototype, "warn").mockImplementation(() => {});
+      let spent = () => false;
+      const seen: boolean[] = [];
+      const onRefresh = vi.fn(async () => {
+        seen.push(spent());
+        return false;
+      });
+      const { registry } = await setup(onRefresh);
+      spent = () => registry.refreshRetriesSpent;
+      for (let i = 0; i < 6; i++) await tick();
+      // the change run and two retries get another, the third does not
+      expect(seen).toEqual([false, false, false, true]);
+      expect(registry.refreshRetriesSpent).toBe(true);
+
+      registry.grantRefreshRetries();
+      expect(registry.refreshRetriesSpent).toBe(false);
       registry.disableAutoRefresh();
     });
 

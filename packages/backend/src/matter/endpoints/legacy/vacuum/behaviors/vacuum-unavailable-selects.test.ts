@@ -90,13 +90,7 @@ describe("Dreame with all auxiliary selects unavailable", () => {
     for (const a of [...sent, ...actions]) {
       expect(JSON.stringify(a ?? {})).not.toContain("unavailable");
     }
-    expect(sent).toEqual([
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-    ]);
+    expect(sent).toEqual([false, false, false, false, false]);
     expect(actions).toEqual([]);
   });
 
@@ -136,6 +130,66 @@ describe("Dreame with all auxiliary selects unavailable", () => {
         target: "select.cleaning_mode",
       },
     ]);
+  });
+});
+
+describe("Dreame intensity select hidden outside its cleaning type", () => {
+  const live = (states: States) => {
+    const { agent, actions } = agentFor(
+      {
+        "select.cleaning_mode": {
+          state: "sweeping",
+          attributes: { options: DREAME },
+        },
+        ...states,
+      },
+      mapping,
+    );
+    return {
+      config: createCleanModeConfig(fan, water, DREAME),
+      agent,
+      actions,
+    };
+  };
+  const type = (option: string) => ({
+    action: "select.select_option",
+    data: { option },
+    target: "select.cleaning_mode",
+  });
+
+  it.each([
+    [51, "select.water_volume", water, "medium", "mopping"],
+    [11, "select.suction_level", fan, "standard", "sweeping"],
+  ])("mode %i: switches the type, then sets %s", (mode, id, options, option, clean) => {
+    const { config, agent, actions } = live({
+      [id]: { state: options[0], attributes: { options } },
+    });
+    expect(config.setCleanMode(mode, agent)).toEqual({
+      action: "select.select_option",
+      data: { option },
+      target: id,
+    });
+    expect(actions).toEqual([type(clean)]);
+  });
+
+  it.each([
+    [51, "select.water_volume", "mopping"],
+    [11, "select.suction_level", "sweeping"],
+  ])("mode %i: only switches the type while %s is unavailable", (mode, id, clean) => {
+    const { config, agent, actions } = live({ [id]: SENTINEL });
+    expect(config.setCleanMode(mode, agent)).toBeUndefined();
+    expect(actions).toEqual([type(clean)]);
+  });
+
+  it.each([
+    [52, "select.water_volume", ["dry"]],
+    [13, "select.suction_level", ["eco"]],
+  ])("mode %i: sends nothing when %s has no matching option", (mode, id, options) => {
+    const { config, agent, actions } = live({
+      [id]: { state: options[0], attributes: { options } },
+    });
+    expect(config.setCleanMode(mode, agent)).toBe(false);
+    expect(actions).toEqual([]);
   });
 });
 

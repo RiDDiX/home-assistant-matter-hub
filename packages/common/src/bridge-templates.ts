@@ -128,6 +128,21 @@ export const bridgeTemplates: BridgeTemplate[] = [
     tags: ["vacuum", "server-mode", "apple-home"],
   },
   {
+    id: "apple_adaptive_thermostat",
+    name: "Apple Adaptive Thermostat",
+    description:
+      "Standalone thermostat bridge for Apple Home Adaptive Temperature (iOS 26+). Identifies itself as an Aqara Thermostat Hub W200 (0x115F / 0x4801), Apple Home may show it under that name. For Apple Home only, unofficial, can stop working with any iOS update. Best with one thermostat per bridge.",
+    icon: "climate",
+    filter: {
+      include: [{ type: HomeAssistantMatcherType.Domain, value: "climate" }],
+      exclude: [],
+    },
+    featureFlags: {
+      appleAdaptiveTemperature: true,
+    },
+    tags: ["climate", "thermostat", "server-mode", "apple-home"],
+  },
+  {
     id: "media_players",
     name: "Media Players & Speakers",
     description:

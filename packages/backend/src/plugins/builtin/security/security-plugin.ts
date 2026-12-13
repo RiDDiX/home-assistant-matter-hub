@@ -879,7 +879,11 @@ export class SecurityPlugin implements MatterHubPlugin {
       );
     }
     const custom = hasCustomUrl && hasCustomToken;
-    const haUrl = custom ? this.config.haUrl : this.context?.homeAssistant?.url;
+    const haUrl = (
+      custom ? this.config.haUrl : this.context?.homeAssistant?.url
+    )
+      ?.trim()
+      .replace(/\/+$/, "");
     const haToken = custom
       ? this.config.haToken
       : this.context?.homeAssistant?.accessToken;

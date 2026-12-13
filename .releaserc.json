@@ -20,11 +20,17 @@
         ]
       }
     ],
+    [
+      "@semantic-release/exec",
+      {
+        "generateNotesCmd": "bash .github/scripts/release-hint.sh ${nextRelease.version}"
+      }
+    ],
     ["@semantic-release/release-notes-generator"],
     [
       "@semantic-release/exec",
       {
-        "prepareCmd": "gh release download \"v${lastRelease.version}\" -p \"CHANGELOG_FULL.md\" || echo \"No previous changelog found\""
+        "prepareCmd": "gh release download \"v${lastRelease.version}\" -p \"CHANGELOG_FULL.md\""
       }
     ],
     ["@semantic-release/changelog", { "changelogFile": "CHANGELOG.md" }],

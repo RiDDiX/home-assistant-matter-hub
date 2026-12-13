@@ -286,7 +286,7 @@ vacuum. Home supplies the localized display names; personal suction/water
 pairings require their own profile implementation.
 
 Cleaning type tags (Vacuum, Mop, Vacuum then mop) do not fit a fan speed,
-every speed already carries Vacuum. Since v2.2.0-alpha.1025 such tags, and a
+every speed already carries Vacuum. Since v2.1.1 such tags, and a
 saved value that is not a map of speed names to tags, are dropped when the
 mapping loads, with a warning in the log.
 
@@ -360,13 +360,13 @@ When `CLEAN_AREA` mapping is detected, it takes priority over all vendor-specifi
 
 Apple Home uses the Matter 1.4 **Service Area** cluster for room selection. This is automatically enabled when your vacuum exposes room data (via Clean Area mapping, vendor attributes, or manual configuration). Requires **Server Mode**.
 
-An all-rooms clean started from a controller lists every room ([#562](https://github.com/RiDDiX/home-assistant-matter-hub/issues/562)). Without a current room sensor the first room is marked as the one being cleaned, so the room shown may not be where the robot is. With a current room sensor mapped you see the real room. The cleaned area sensor is not used to move on to the next room for such a job, because the robot may clean in its own order. This needs more than one room. Without a cleaning job sensor, a recharge in the middle of the job ends the room list for the rest of the run. Rooms left unvisited are cleared when the job ends. A job that ends in an error marks the rooms it never reached as Skipped (changed in v2.2.0-alpha.1033). A clean started from Home Assistant or the vendor app shows no room progress.
+An all-rooms clean started from a controller lists every room ([#562](https://github.com/RiDDiX/home-assistant-matter-hub/issues/562)). Without a current room sensor the first room is marked as the one being cleaned, so the room shown may not be where the robot is. With a current room sensor mapped you see the real room. The cleaned area sensor is not used to move on to the next room for such a job, because the robot may clean in its own order. This needs more than one room. Without a cleaning job sensor, a recharge in the middle of the job ends the room list for the rest of the run. Rooms left unvisited are cleared when the job ends. A job that ends in an error marks the rooms it never reached as Skipped (changed in v2.1.1). A clean started from Home Assistant or the vendor app shows no room progress.
 
 Picking rooms while a job runs keeps the current room list until the next start. A start that fails in Home Assistant, or that reports an error before the robot starts cleaning, clears the room list again. With custom service areas, a selection of rooms runs through the areas' own services, not the vacuum's full clean. For the vacuum's own full clean, add a custom area such as "Full Home" with service `vacuum.start` and batch dispatch off, and pick only that area.
 
 ### 3. RVC Run Mode (Google Home, Alexa, etc.)
 
-Each room is also added as a run mode named after the room, e.g. "Kitchen", "Living Room". Picking one starts a clean of that room only. Since v2.2.0-alpha.1033, rooms with ids from 156 up, for example Dreame rooms on a second floor, also get a run mode. Existing mode numbers stay the same.
+Each room is also added as a run mode named after the room, e.g. "Kitchen", "Living Room". Picking one starts a clean of that room only. Since v2.1.1, rooms with ids from 156 up, for example Dreame rooms on a second floor, also get a run mode. Existing mode numbers stay the same.
 
 Google Home lists run and clean modes by their number (0, 1, 101, ...), not by name, even for the fixed Idle and Cleaning modes ([#516](https://github.com/RiDDiX/home-assistant-matter-hub/issues/516)). HAMH sends the names, the Google Home app does not show them. Picking a number still runs that mode: 101 and up are the rooms in alphabetical order.
 
@@ -378,7 +378,7 @@ Apple Home can trip over these modes. Pick all rooms and press start, and it may
 
 ### Rooms that cannot be cleaned
 
-Since v2.2.0-alpha.1025 a room start that HAMH cannot send fails with "Room not available" ([#568](https://github.com/RiDDiX/home-assistant-matter-hub/issues/568)). Before, the vacuum got a whole-home clean instead. This happens when:
+Since v2.1.1 a room start that HAMH cannot send fails with "Room not available" ([#568](https://github.com/RiDDiX/home-assistant-matter-hub/issues/568)). Before, the vacuum got a whole-home clean instead. This happens when:
 
 - the room is no longer in the vacuum's room list
 - the area id is stale, for example from an HA area, a room button or a custom service area that was removed
@@ -479,7 +479,7 @@ Since v2.0.27, HAMH has **native Valetudo support**. Valetudo-based vacuums (Dre
 3. Room cleaning commands are sent via `mqtt.publish` to avoid HA entity targeting issues
 4. No manual configuration needed, just add your Valetudo vacuum to a Server Mode bridge
 
-A renamed robot whose entity id no longer starts with `vacuum.valetudo_` needs its Valetudo identifier in the entity mapping. The field shows for every vacuum. Changed in v2.2.0-alpha.1033.
+A renamed robot whose entity id no longer starts with `vacuum.valetudo_` needs its Valetudo identifier in the entity mapping. The field shows for every vacuum. Changed in v2.1.1.
 
 ### Requirements
 
@@ -565,7 +565,7 @@ Areas with the same `mapName` form one Matter map. Maps are listed in the order 
 
 `floorNumber` is a whole number. 0 is the main floor. Negative is below ground. Anything else is ignored.
 
-The same room name can be used on two maps. Its fallback run mode is labelled with the map, for example "Bath (Upstairs)". Two rooms with the same name and floor number on one map, or without maps, show as "Bath" and "Bath 2" since v2.2.0-alpha.1024, because Matter needs unique area names on a map. A selection can hold areas from several maps. HAMH calls each area's service in order, same as without maps.
+The same room name can be used on two maps. Its fallback run mode is labelled with the map, for example "Bath (Upstairs)". Two rooms with the same name and floor number on one map, or without maps, show as "Bath" and "Bath 2" since v2.1.1, because Matter needs unique area names on a map. A selection can hold areas from several maps. HAMH calls each area's service in order, same as without maps.
 
 One [report](https://github.com/orgs/home-assistant/discussions/738) says Apple Home on iOS 26 lists Matter maps as floors. Nothing shows a controller using the floor number. Home Assistant's Matter integration reads only the area names.
 
@@ -738,7 +738,7 @@ the bridge reads that attribute for a vacuum in `error`:
 | 80, 81, 90 to 99, 200 (stuck) | Stuck |
 | 1000 (return to the dock failed) | FailedToFindChargingDock |
 
-Codes 8, 69, 126, 215, 86 and 118 are mapped since v2.2.0-alpha.1025. Any other
+Codes 8, 69, 126, 215, 86 and 118 are mapped since v2.1.1. Any other
 code reports UnableToCompleteOperation with the Dreame text in
 `errorStateDetails`. Codes the Dreame integration treats as warnings, such as a
 low water tank, are skipped when the bridge picks the fault. Home Assistant

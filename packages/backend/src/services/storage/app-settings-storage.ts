@@ -1,10 +1,19 @@
 import { randomBytes, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
+import {
+  IGNORED_CONTROLLERS_MAX,
+  type IgnoredController,
+  ignoredControllerKey,
+  parseIgnoredController,
+} from "@home-assistant-matter-hub/common";
+import { Logger } from "@matter/general";
 import type { StorageContext, SupportedStorageTypes } from "@matter/main";
 import { Service } from "../../core/ioc/service.js";
 import type { AppStorage } from "./app-storage.js";
 
 type StorageObjectType = { [key: string]: SupportedStorageTypes };
+
+const logger = Logger.get("AppSettingsStorage");
 
 // Scrypt parameters. N=16384 gives ~30-80 ms per verification on typical
 // server hardware, which is acceptable for an admin basic-auth endpoint
@@ -68,6 +77,7 @@ interface StoredSettings {
   auth?: StoredAuth;
   backup?: Partial<BackupSettings>;
   recovery?: Partial<RecoverySettings>;
+  ignoredControllers?: IgnoredController[];
 }
 
 function hashPassword(plain: string): {
@@ -122,6 +132,38 @@ function constantTimeStringEquals(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
+// A stored entry that no longer parses is dropped with a warning, the valid
+// ones still load (#565).
+function loadIgnoredControllers(stored: unknown): IgnoredController[] {
+  const value: IgnoredController[] = [];
+  const seen = new Set<string>();
+  let overLimit = 0;
+  for (const entry of Array.isArray(stored) ? stored : [stored]) {
+    const parsed = parseIgnoredController(entry);
+    if ("error" in parsed) {
+      logger.warn(`Dropped a stored ignored controller: ${parsed.error}`);
+      continue;
+    }
+    const key = ignoredControllerKey(
+      parsed.value.compressedFabricId,
+      parsed.value.nodeId,
+    );
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (value.length >= IGNORED_CONTROLLERS_MAX) {
+      overLimit++;
+      continue;
+    }
+    value.push(parsed.value);
+  }
+  if (overLimit > 0) {
+    logger.warn(
+      `Dropped ${overLimit} stored ignored controllers over the limit of ${IGNORED_CONTROLLERS_MAX}`,
+    );
+  }
+  return value;
+}
+
 export class AppSettingsStorage extends Service {
   private storage!: StorageContext;
   private settings: StoredSettings = {};
@@ -143,6 +185,11 @@ export class AppSettingsStorage extends Service {
       {} as StorageObjectType,
     );
     this.settings = (stored as unknown as StoredSettings) ?? {};
+    if (this.settings.ignoredControllers !== undefined) {
+      this.settings.ignoredControllers = loadIgnoredControllers(
+        this.settings.ignoredControllers,
+      );
+    }
   }
 
   get auth(): AuthInfo | undefined {
@@ -255,6 +302,26 @@ export class AppSettingsStorage extends Service {
   ): Promise<void> {
     this.settings.recovery = { ...this.settings.recovery, ...settings };
     await this.persist();
+  }
+
+  // Controllers the bridges turn away (#565), checked once on load.
+  get ignoredControllers(): IgnoredController[] {
+    return [...(this.settings.ignoredControllers ?? [])];
+  }
+
+  // On a failed write the old list stays, unless a newer write replaced it.
+  async setIgnoredControllers(list: IgnoredController[]): Promise<void> {
+    const previous = this.settings.ignoredControllers;
+    const next = list.map((c) => ({ ...c }));
+    this.settings.ignoredControllers = next;
+    try {
+      await this.persist();
+    } catch (e) {
+      if (this.settings.ignoredControllers === next) {
+        this.settings.ignoredControllers = previous;
+      }
+      throw e;
+    }
   }
 
   private async persist(): Promise<void> {

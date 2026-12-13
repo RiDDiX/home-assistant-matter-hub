@@ -741,6 +741,38 @@ describe("filter edits reconcile without the grace window (#468)", () => {
     expect(switchNumbers(manager)).toEqual(before);
   });
 
+  it("retries a failed room switch add within the retry budget until a later pass mounts it", async () => {
+    const ha = makeHa();
+    ha.states[VACUUM].attributes.rooms = { "16": "Kitchen", "17": "Bedroom" };
+    const { manager, mapping, log } = await buildManager(ha);
+    mapping.put("bridge-468", { entityId: VACUUM, vacuumRoomSwitches: true });
+    const add = manager.root.add.bind(manager.root);
+    let failing = true;
+    vi.spyOn(manager.root, "add").mockImplementation(((ep: EntityEndpoint) => {
+      if (failing && ep instanceof VacuumAreaSwitchEndpoint) {
+        throw new Error("add failed");
+      }
+      return add(ep);
+    }) as typeof manager.root.add);
+
+    for (let i = 0; i < 3; i++) {
+      await expect(manager.refreshDevices()).resolves.toBe(false);
+    }
+    // past the budget a switch that keeps failing arms no more retries
+    await expect(manager.refreshDevices()).resolves.toBe(true);
+    expect(switchNumbers(manager)).toEqual({});
+    const warned = vi
+      .mocked(log.warn)
+      .mock.calls.filter((c) =>
+        String(c[0]).startsWith("Failed to add area switch"),
+      );
+    expect(warned).toHaveLength(2);
+
+    failing = false;
+    await expect(manager.refreshDevices()).resolves.toBe(true);
+    expect(Object.keys(switchNumbers(manager))).toHaveLength(2);
+  });
+
   it("an isolation queued behind a rebuild of the same endpoint leaves the new one mounted", async () => {
     const ha = makeHa();
     const { manager, mapping } = await buildManager(ha);

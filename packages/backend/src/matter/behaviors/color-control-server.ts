@@ -2,7 +2,7 @@ import {
   ColorConverter,
   type HomeAssistantEntityInformation,
 } from "@home-assistant-matter-hub/common";
-import { Logger } from "@matter/general";
+import { type Duration, Logger, Seconds } from "@matter/general";
 import { OnOffServer } from "@matter/main/behaviors";
 import { ColorControlServer as Base } from "@matter/main/behaviors/color-control";
 import { ColorControl } from "@matter/main/clusters";
@@ -59,7 +59,6 @@ const FeaturedBase = Base.with("ColorTemperature", "HueSaturation", "Xy");
 
 export class ColorControlServerBase extends FeaturedBase {
   declare state: ColorControlServerBase.State;
-  private pendingTransitionTime: number | undefined;
 
   override async [Symbol.asyncDispose]() {
     const entityId = this.agent.get(HomeAssistantEntityBehavior).entityId;
@@ -327,16 +326,10 @@ export class ColorControlServerBase extends FeaturedBase {
     });
   }
 
-  override moveToColorTemperature(
-    request: ColorControl.MoveToColorTemperatureRequest,
-  ) {
-    this.pendingTransitionTime = request.transitionTime;
-    return super.moveToColorTemperature(request);
-  }
-
   override stepColorTemperatureLogic(
     stepMode: ColorControl.StepMode,
     stepSize: number,
+    transitionTime: Duration,
   ) {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const current = homeAssistant.entity.state;
@@ -407,7 +400,7 @@ export class ColorControlServerBase extends FeaturedBase {
 
     const targetMireds = ColorConverter.temperatureKelvinToMireds(targetKelvin);
     const action = this.state.config.setTemperature(targetKelvin, this.agent);
-    this.applyTransition(action);
+    this.applyTransition(action, transitionTime);
     applyPatchState(this.state, {
       colorTemperatureMireds: targetMireds,
       colorMode: ColorControl.ColorMode.ColorTemperatureMireds,
@@ -425,7 +418,10 @@ export class ColorControlServerBase extends FeaturedBase {
     homeAssistant.callAction(action);
   }
 
-  override moveToColorTemperatureLogic(targetMireds: number) {
+  override moveToColorTemperatureLogic(
+    targetMireds: number,
+    transitionTime: Duration,
+  ) {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const current = homeAssistant.entity.state;
     const currentKelvin = this.state.config.getCurrentKelvin(
@@ -445,7 +441,7 @@ export class ColorControlServerBase extends FeaturedBase {
     }
 
     const action = this.state.config.setTemperature(targetKelvin, this.agent);
-    this.applyTransition(action);
+    this.applyTransition(action, transitionTime);
     applyPatchState(this.state, {
       colorTemperatureMireds: targetMireds,
       colorMode: ColorControl.ColorMode.ColorTemperatureMireds,
@@ -463,24 +459,33 @@ export class ColorControlServerBase extends FeaturedBase {
     homeAssistant.callAction(action);
   }
 
-  override moveToHueLogic(targetHue: number) {
-    this.moveToHueAndSaturationLogic(targetHue, this.state.currentSaturation);
-  }
-
-  override moveToSaturationLogic(targetSaturation: number) {
-    this.moveToHueAndSaturationLogic(this.state.currentHue, targetSaturation);
-  }
-
-  override moveToHueAndSaturation(
-    request: ColorControl.MoveToHueAndSaturationRequest,
+  override moveToHueLogic(
+    targetHue: number,
+    _direction: ColorControl.Direction,
+    transitionTime: Duration,
   ) {
-    this.pendingTransitionTime = request.transitionTime;
-    return super.moveToHueAndSaturation(request);
+    this.moveToHueAndSaturationLogic(
+      targetHue,
+      this.state.currentSaturation,
+      transitionTime,
+    );
+  }
+
+  override moveToSaturationLogic(
+    targetSaturation: number,
+    transitionTime: Duration,
+  ) {
+    this.moveToHueAndSaturationLogic(
+      this.state.currentHue,
+      targetSaturation,
+      transitionTime,
+    );
   }
 
   override moveToHueAndSaturationLogic(
     targetHue: number,
     targetSaturation: number,
+    transitionTime: Duration,
   ) {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const haColor = this.state.config.getColor(
@@ -495,7 +500,7 @@ export class ColorControlServerBase extends FeaturedBase {
     }
     const color = ColorConverter.fromMatterHS(targetHue, targetSaturation);
     const action = this.state.config.setColor(color, this.agent);
-    this.applyTransition(action);
+    this.applyTransition(action, transitionTime);
     applyPatchState(this.state, {
       currentHue: targetHue,
       currentSaturation: targetSaturation,
@@ -516,19 +521,18 @@ export class ColorControlServerBase extends FeaturedBase {
     homeAssistant.callAction(action);
   }
 
-  override moveToColor(request: ColorControl.MoveToColorRequest) {
-    this.pendingTransitionTime = request.transitionTime;
-    return super.moveToColor(request);
-  }
-
-  override moveToColorLogic(targetX: number, targetY: number) {
+  override moveToColorLogic(
+    targetX: number,
+    targetY: number,
+    transitionTime: Duration,
+  ) {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     if (targetX === this.state.currentX && targetY === this.state.currentY) {
       return;
     }
     const color = ColorConverter.fromXY(targetX / 65536, targetY / 65536);
     const action = this.state.config.setColor(color, this.agent);
-    this.applyTransition(action);
+    this.applyTransition(action, transitionTime);
     applyPatchState(this.state, {
       currentX: targetX,
       currentY: targetY,
@@ -561,11 +565,12 @@ export class ColorControlServerBase extends FeaturedBase {
     return homeAssistant.entity.state.state === "off";
   }
 
-  private applyTransition(action: { data?: object }) {
-    const tenths = this.pendingTransitionTime;
-    this.pendingTransitionTime = undefined;
-    if (tenths && tenths > 0) {
-      action.data = { ...action.data, transition: tenths / 10 };
+  private applyTransition(action: { data?: object }, transitionTime: Duration) {
+    if (transitionTime > 0) {
+      action.data = {
+        ...action.data,
+        transition: Seconds.fractionalOf(transitionTime),
+      };
     }
   }
 

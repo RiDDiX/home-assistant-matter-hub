@@ -87,14 +87,22 @@ const HumiditySubType = HumiditySensorDevice.with(
   HumidityMeasurementServer(humidityConfig),
 );
 
+// explicitly mapped sensors may sit outside the bridge filter, auto-detected ones may not
 function buildEntityPayload(
   registry: BridgeRegistry,
   entityId: string,
+  unfiltered = false,
 ): HomeAssistantEntityInformation | undefined {
-  const state = registry.initialState(entityId);
+  const state = unfiltered
+    ? registry.initialStateIncludingUnfiltered(entityId)
+    : registry.initialState(entityId);
   if (!state) return undefined;
-  const entity = registry.entity(entityId);
-  const deviceRegistry = registry.deviceOf(entityId);
+  const entity = unfiltered
+    ? registry.entityIncludingUnfiltered(entityId)
+    : registry.entity(entityId);
+  const deviceRegistry = unfiltered
+    ? registry.deviceOfIncludingUnfiltered(entityId)
+    : registry.deviceOf(entityId);
   return {
     entity_id: entityId,
     state,
@@ -270,6 +278,7 @@ export class ComposedAirPurifierEndpoint extends Endpoint {
       const tempPayload = buildEntityPayload(
         registry,
         config.temperatureEntityId,
+        config.mapping?.temperatureEntity === config.temperatureEntityId,
       );
       if (tempPayload) {
         tempSub = new Endpoint(
@@ -285,7 +294,11 @@ export class ComposedAirPurifierEndpoint extends Endpoint {
     // Humidity sub-endpoint (if mapped)
     let humSub: Endpoint | undefined;
     if (config.humidityEntityId) {
-      const humPayload = buildEntityPayload(registry, config.humidityEntityId);
+      const humPayload = buildEntityPayload(
+        registry,
+        config.humidityEntityId,
+        config.mapping?.humidityEntity === config.humidityEntityId,
+      );
       if (humPayload) {
         humSub = new Endpoint(
           HumiditySubType.set({

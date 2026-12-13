@@ -108,7 +108,7 @@ describe("combined-only cleaning modes", () => {
       "vacuum_then_mop",
     ]);
     const action = config.setCleanMode(mode, agent);
-    const cleanAction = [...actions, action].find(
+    const cleanAction = [...actions, action || undefined].find(
       (item) => item?.target === "select.clean_mode",
     );
     expect(cleanAction?.data).toEqual({ option: "vac_and_mop" });
@@ -149,7 +149,7 @@ describe("combined-only cleaning modes", () => {
         mode,
         agent,
       );
-      const cleanAction = [...actions, action].find(
+      const cleanAction = [...actions, action || undefined].find(
         (item) => item?.target === "select.clean_mode",
       );
       expect(cleanAction?.data).toEqual({ option: "mop" });

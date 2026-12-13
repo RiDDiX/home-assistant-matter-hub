@@ -18,7 +18,15 @@ export function resolveNodeLabel(
   const registryNames = featureFlags?.preferEntityRegistryName
     ? [registry?.name, registry?.original_name]
     : [];
-  for (const name of [customName, alias, ...registryNames, friendlyName]) {
+  // HA plans to drop friendly_name, registry names then beat the entity id
+  for (const name of [
+    customName,
+    alias,
+    ...registryNames,
+    friendlyName,
+    registry?.name,
+    registry?.original_name,
+  ]) {
     const label = trimToLength(name, 32, "...");
     if (label) return label;
   }

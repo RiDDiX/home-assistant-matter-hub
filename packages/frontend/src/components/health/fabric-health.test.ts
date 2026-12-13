@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   describeSubscriptionScope,
+  type FabricController,
+  isLastWorkingController,
+  summarizeFabricControllers,
   summarizeFabricHealth,
 } from "./fabric-health.ts";
 
@@ -106,5 +109,166 @@ describe("describeSubscriptionScope", () => {
         { scope: "endpoint-specific", endpointIds: [] },
       ]),
     ).toBeNull();
+  });
+});
+
+describe("summarizeFabricControllers (#565)", () => {
+  const FABRIC = "a5304e53616f4273";
+
+  it("lists each controller of the fabric once, with its address", () => {
+    const rows = summarizeFabricControllers(
+      1,
+      [
+        {
+          fabricIndex: 1,
+          peerNodeId: "16",
+          compressedFabricId: FABRIC,
+          peerAddress: "192.168.1.50",
+          subscriptionCount: 2,
+          lastActiveMsAgo: 5_000,
+        },
+        {
+          fabricIndex: 1,
+          peerNodeId: "16",
+          compressedFabricId: FABRIC,
+          peerAddress: "192.168.1.50",
+          subscriptionCount: 0,
+          lastActiveMsAgo: 1_000,
+        },
+        {
+          fabricIndex: 2,
+          peerNodeId: "99",
+          compressedFabricId: "0b0b0b0b0b0b0b0b",
+          subscriptionCount: 1,
+        },
+      ],
+      [],
+      [],
+    );
+    expect(rows).toEqual([
+      {
+        nodeId: "16",
+        compressedFabricId: FABRIC,
+        peerAddress: "192.168.1.50",
+        label: undefined,
+        ignored: false,
+        sessions: 2,
+        subscriptions: 2,
+        lastSeenMsAgo: 1_000,
+      },
+    ]);
+  });
+
+  it("shows a turned-away controller as ignored, after the connected ones", () => {
+    const rows = summarizeFabricControllers(
+      1,
+      [
+        {
+          fabricIndex: 1,
+          peerNodeId: "17",
+          compressedFabricId: FABRIC,
+          subscriptionCount: 1,
+        },
+      ],
+      [
+        {
+          peerNodeId: "16",
+          fabricIndex: 1,
+          compressedFabricId: FABRIC,
+          peerAddress: "192.168.1.46",
+          lastSeenMsAgo: 30_000,
+        },
+      ],
+      [{ compressedFabricId: FABRIC, nodeId: "16", label: "Old Echo" }],
+    );
+    expect(rows.map((r) => [r.nodeId, r.ignored, r.label])).toEqual([
+      ["17", false, undefined],
+      ["16", true, "Old Echo"],
+    ]);
+    expect(rows[1].peerAddress).toBe("192.168.1.46");
+  });
+
+  it("offers no row for the PASE session of a pairing", () => {
+    expect(
+      summarizeFabricControllers(
+        1,
+        [
+          {
+            fabricIndex: 1,
+            peerNodeId: "0",
+            compressedFabricId: FABRIC,
+            subscriptionCount: 0,
+          },
+        ],
+        [],
+        [],
+      ),
+    ).toEqual([]);
+  });
+
+  it("marks a listed controller whose session is still closing as ignored", () => {
+    const [row] = summarizeFabricControllers(
+      1,
+      [
+        {
+          fabricIndex: 1,
+          peerNodeId: "16",
+          compressedFabricId: FABRIC,
+          subscriptionCount: 0,
+        },
+      ],
+      [],
+      [{ compressedFabricId: FABRIC, nodeId: "16" }],
+    );
+    expect(row.ignored).toBe(true);
+  });
+});
+
+describe("isLastWorkingController (#565)", () => {
+  const controller = (
+    nodeId: string,
+    compressedFabricId: string,
+    ignored = false,
+  ): FabricController => ({
+    nodeId,
+    compressedFabricId,
+    peerAddress: null,
+    ignored,
+    sessions: 1,
+    subscriptions: 1,
+    lastSeenMsAgo: 0,
+  });
+
+  it("warns when no other controller of the fabric is left", () => {
+    const old = controller("16", "a5304e53616f4273");
+    expect(
+      isLastWorkingController(old, [
+        old,
+        controller("17", "a5304e53616f4273", true),
+        controller("18", "0b0b0b0b0b0b0b0b"),
+      ]),
+    ).toBe(true);
+  });
+
+  it("does not warn for a controller without a fabric id", () => {
+    const unknown = { ...controller("16", ""), compressedFabricId: null };
+    expect(
+      isLastWorkingController(unknown, [
+        unknown,
+        { ...controller("17", ""), compressedFabricId: null, ignored: true },
+      ]),
+    ).toBe(false);
+  });
+
+  it("does not warn while another controller of the fabric works", () => {
+    const old = controller("16", "a5304e53616f4273");
+    // the same controller seen on a second bridge counts once
+    expect(
+      isLastWorkingController(old, [
+        old,
+        { ...old },
+        controller("17", "a5304e53616f4273"),
+      ]),
+    ).toBe(false);
   });
 });

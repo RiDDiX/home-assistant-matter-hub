@@ -114,6 +114,39 @@ describe("HomeAssistantActions availability (#446)", () => {
   });
 });
 
+describe("HomeAssistantActions failed (#446)", () => {
+  async function failedArgs(
+    action: { action: string; target?: string | false },
+    entityId: string,
+  ) {
+    const { actions } = makeActions(
+      async () => {
+        throw new Error("Connection lost");
+      },
+      { retryAttempts: 2 },
+    );
+    const failed = vi.fn();
+    actions.failed.on(failed);
+    actions.call(action, entityId);
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(1));
+    return failed.mock.calls[0];
+  }
+
+  it("names the issuing entity, the action and its target", async () => {
+    expect(await failedArgs({ action: "vacuum.start" }, "vacuum.r")).toEqual([
+      "vacuum.r",
+      "vacuum.start",
+      "vacuum.r",
+    ]);
+  });
+
+  it("has no target for a call without entity targeting", async () => {
+    expect(
+      await failedArgs({ action: "mqtt.publish", target: false }, "vacuum.r"),
+    ).toEqual(["vacuum.r", "mqtt.publish", undefined]);
+  });
+});
+
 describe("HomeAssistantActions debounce", () => {
   it("keeps explicit commands separate while coalescing adjustments", async () => {
     // fake timers: on real ones the two debouncers can fire in either order

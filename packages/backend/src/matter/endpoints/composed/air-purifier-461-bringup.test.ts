@@ -89,13 +89,13 @@ function haRegistry(withBattery: boolean): HomeAssistantRegistry {
   } as any;
 }
 
-function dataProvider(): BridgeDataProvider {
+function dataProvider(include = "*"): BridgeDataProvider {
   return new BridgeDataProvider({
     id: "b",
     name: "b",
     port: 0,
     filter: {
-      include: [{ type: HomeAssistantMatcherType.Pattern, value: "*" }],
+      include: [{ type: HomeAssistantMatcherType.Pattern, value: include }],
       exclude: [],
       includeMode: "any",
     },
@@ -278,5 +278,50 @@ describe("#461 air purifier rebuild loop", () => {
     await endpoint.close();
     await delay(200);
     expect(updateEntityState).not.toHaveBeenCalled();
+  });
+});
+
+describe("air purifier with a mapped sensor outside the bridge filter", () => {
+  it("keeps the temperature sub-endpoint and feeds it updates", async () => {
+    const registry = new BridgeRegistry(haRegistry(false), dataProvider(FAN));
+    expect(registry.initialState(TEMPERATURE)).toBeUndefined();
+    const endpoint = await ComposedAirPurifierEndpoint.create({
+      registry,
+      primaryEntityId: FAN,
+      temperatureEntityId: TEMPERATURE,
+      mapping: { entityId: FAN, temperatureEntity: TEMPERATURE },
+    });
+    expect(endpoint).toBeDefined();
+    const tempId = `${endpoint!.id}_temp`;
+    expect([...endpoint!.parts].map((p) => p.id)).toContain(tempId);
+    expect(endpoint!.mappedEntityIds).toContain(TEMPERATURE);
+
+    await mount(endpoint!);
+    vi.mocked(updateEntityState).mockClear();
+    await endpoint!.updateStates({
+      [FAN]: state(FAN, "off", { supported_features: 56 }),
+      [TEMPERATURE]: state(TEMPERATURE, "23", {
+        device_class: "temperature",
+        unit_of_measurement: "°C",
+      }),
+    });
+    await delay(200);
+    const pushed = vi
+      .mocked(updateEntityState)
+      .mock.calls.find(([ep]) => ep.id === tempId);
+    expect(pushed?.[1]?.state).toBe("23");
+  });
+
+  it("drops an auto-detected sensor the filter excludes", async () => {
+    const registry = new BridgeRegistry(haRegistry(false), dataProvider(FAN));
+    const endpoint = await ComposedAirPurifierEndpoint.create({
+      registry,
+      primaryEntityId: FAN,
+      temperatureEntityId: TEMPERATURE,
+      mapping: { entityId: FAN },
+    });
+    expect([...endpoint!.parts].map((p) => p.id)).not.toContain(
+      `${endpoint!.id}_temp`,
+    );
   });
 });

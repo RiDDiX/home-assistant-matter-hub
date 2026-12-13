@@ -1,9 +1,12 @@
 import type {
+  CustomServiceArea,
   EntityMappingConfig,
   EntityMappingRequest,
+  FanWindPresets,
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import type { StorageContext, SupportedStorageTypes } from "@matter/main";
+import { RvcCleanMode } from "@matter/main/clusters";
 import { Service } from "../../core/ioc/service.js";
 import type { AppStorage } from "./app-storage.js";
 
@@ -82,7 +85,7 @@ export class EntityMappingStorage extends Service {
     for (const [bridgeId, configs] of Object.entries(data.mappings ?? {})) {
       const bridgeMap = new Map<string, StoredMapping>();
       for (const config of configs) {
-        bridgeMap.set(config.entityId, config);
+        bridgeMap.set(config.entityId, sanitizeLoaded(config));
       }
       this.mappings.set(bridgeId, bridgeMap);
     }
@@ -93,7 +96,7 @@ export class EntityMappingStorage extends Service {
       for (const [bridgeId, configs] of Object.entries(data.mappings)) {
         const bridgeMap = new Map<string, EntityMappingConfig>();
         for (const config of configs) {
-          bridgeMap.set(config.entityId, config);
+          bridgeMap.set(config.entityId, sanitizeLoaded(config));
         }
         this.mappings.set(bridgeId, bridgeMap);
       }
@@ -250,21 +253,12 @@ export class EntityMappingStorage extends Service {
       pressureEntity: request.pressureEntity?.trim() || undefined,
       suctionLevelEntity: request.suctionLevelEntity?.trim() || undefined,
       mopIntensityEntity: request.mopIntensityEntity?.trim() || undefined,
-      customServiceAreas:
-        request.customServiceAreas?.filter(
-          (a) => a.name?.trim() && a.service?.trim(),
-        ) ?? undefined,
-      customFanSpeedTags:
-        request.customFanSpeedTags &&
-        Object.keys(request.customFanSpeedTags).length > 0
-          ? request.customFanSpeedTags
-          : undefined,
-      fanWindPresets:
-        request.fanWindPresets &&
-        ((request.fanWindPresets.natural?.length ?? 0) > 0 ||
-          (request.fanWindPresets.sleep?.length ?? 0) > 0)
-          ? request.fanWindPresets
-          : undefined,
+      customServiceAreas: sanitizeServiceAreas(request.customServiceAreas),
+      customFanSpeedTags: sanitizeFanSpeedTags(
+        request.customFanSpeedTags,
+        request.entityId,
+      ),
+      fanWindPresets: sanitizeWindPresets(request.fanWindPresets),
       fanRestoreSpeedOnPowerOn: request.fanRestoreSpeedOnPowerOn || undefined,
       currentRoomEntity: request.currentRoomEntity?.trim() || undefined,
       cleanedAreaEntity: request.cleanedAreaEntity?.trim() || undefined,
@@ -272,6 +266,7 @@ export class EntityMappingStorage extends Service {
       vacuumRoomSwitches: request.vacuumRoomSwitches || undefined,
       disableCustomAreaRoomModes:
         request.disableCustomAreaRoomModes || undefined,
+      vacuumDirectModeChange: request.vacuumDirectModeChange || undefined,
       valetudoIdentifier: request.valetudoIdentifier?.trim() || undefined,
       coverSwapOpenClose: request.coverSwapOpenClose || undefined,
       coverOpenCloseAsPosition: request.coverOpenCloseAsPosition || undefined,
@@ -345,6 +340,7 @@ export class EntityMappingStorage extends Service {
       !config.vacuumAscendingRoomOrder &&
       !config.vacuumRoomSwitches &&
       !config.disableCustomAreaRoomModes &&
+      !config.vacuumDirectModeChange &&
       !config.valetudoIdentifier &&
       !config.coverSwapOpenClose &&
       !config.coverOpenCloseAsPosition &&
@@ -479,4 +475,81 @@ function sanitizeThrottleMs(value: unknown): number | undefined {
     return undefined;
   }
   return Math.min(60000, Math.round(n));
+}
+
+// Fan speed modes are already tagged Vacuum, a cleaning type tag would clash.
+const MODE_TAGS: unknown[] = Object.values(RvcCleanMode.ModeTag).filter(
+  (tag) =>
+    tag !== RvcCleanMode.ModeTag.Vacuum &&
+    tag !== RvcCleanMode.ModeTag.Mop &&
+    tag !== RvcCleanMode.ModeTag.VacuumThenMop,
+);
+
+// A tag outside RvcCleanMode.ModeTag fails the vacuum endpoint on mount.
+function sanitizeFanSpeedTags(
+  value: unknown,
+  entityId: string,
+): Record<string, number> | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  if (Array.isArray(value)) {
+    logger.warn(`[${entityId}] Ignoring fan speed tags, not a name to tag map`);
+    return undefined;
+  }
+  const tags: Record<string, number> = {};
+  const dropped: string[] = [];
+  for (const [key, tag] of Object.entries(value)) {
+    if (Number.isInteger(tag) && MODE_TAGS.includes(tag)) {
+      tags[key] = tag as number;
+    } else {
+      dropped.push(key);
+    }
+  }
+  if (dropped.length > 0) {
+    logger.warn(
+      `[${entityId}] Ignoring fan speed tags ${dropped.join(", ")}, no supported speed tag`,
+    );
+  }
+  return Object.keys(tags).length > 0 ? tags : undefined;
+}
+
+function isFilledString(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+function sanitizeServiceAreas(value: unknown): CustomServiceArea[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter(
+    (a) => a && isFilledString(a.name) && isFilledString(a.service),
+  );
+}
+
+function sanitizeWindPresets(value: unknown): FanWindPresets | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { natural, sleep } = value as Record<string, unknown>;
+  const isString = (p: unknown): p is string => typeof p === "string";
+  const presets: FanWindPresets = {
+    ...(Array.isArray(natural) && { natural: natural.filter(isString) }),
+    ...(Array.isArray(sleep) && { sleep: sleep.filter(isString) }),
+  };
+  return presets.natural?.length || presets.sleep?.length ? presets : undefined;
+}
+
+// A hand-edited or file-restored store never passed applyMapping.
+function sanitizeLoaded(config: StoredMapping): StoredMapping {
+  const { customServiceAreas, customFanSpeedTags, fanWindPresets } = config;
+  return {
+    ...config,
+    ...(customServiceAreas !== undefined && {
+      customServiceAreas: sanitizeServiceAreas(customServiceAreas),
+    }),
+    ...(customFanSpeedTags !== undefined && {
+      customFanSpeedTags: sanitizeFanSpeedTags(
+        customFanSpeedTags,
+        config.entityId,
+      ),
+    }),
+    ...(fanWindPresets !== undefined && {
+      fanWindPresets: sanitizeWindPresets(fanWindPresets),
+    }),
+  };
 }

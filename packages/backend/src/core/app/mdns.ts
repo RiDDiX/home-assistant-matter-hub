@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import * as os from "node:os";
 import { Logger } from "@matter/general";
 import { type Environment, Network } from "@matter/main";
@@ -6,6 +7,7 @@ import { FilteredNetwork } from "./filtered-network.js";
 import {
   DOCKER_NAME,
   describeInterface,
+  hasOtbrUlaRoute,
   inDockerRange,
   selectMdnsInterface,
 } from "./select-mdns-interface.js";
@@ -50,8 +52,13 @@ export function warnAboutAdvertising(options: MdnsOptions) {
     );
   }
   // the OTBR route applies to the whole host, pinning does not change it
-  const host = name ? selectMdnsInterface(raw) : choice;
-  if (host.hasThreadInterface) {
+  let routes = "";
+  try {
+    routes = readFileSync("/proc/net/ipv6_route", "utf8");
+  } catch {
+    // not Linux or no IPv6, nothing to check
+  }
+  if (hasOtbrUlaRoute(routes)) {
     logger.warn(
       'An OpenThread/OTBR interface (wpan/otbr) is present. OTBR adds a kernel route for fc00::/7 via wpan0 that can send replies to controllers on another ULA VLAN into the Thread mesh, so devices show offline (#388). If that matches, add a more specific route, see "OTBR route trap across ULA VLANs" in the connectivity guide.',
     );

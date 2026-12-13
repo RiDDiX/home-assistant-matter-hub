@@ -45,6 +45,7 @@ import {
   restoreBackupSnapshot,
   updateBackupSettings,
 } from "../../api/backup.js";
+import { assertOk } from "../../api/fetch-utils.js";
 import { useNotifications } from "../notifications/use-notifications.ts";
 
 interface BackupPreview {
@@ -242,9 +243,7 @@ export function BackupRestore() {
         ? "api/backup/download?includeIdentity=true"
         : "api/backup/download";
       const response = await fetch(downloadUrl);
-      if (!response.ok) {
-        throw new Error("Failed to create backup");
-      }
+      await assertOk(response, "Failed to create backup");
       const blob = await response.blob();
       const blobUrl = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -394,8 +393,7 @@ export function BackupRestore() {
     setLoading(true);
     try {
       const res = await fetch("api/backup/restart", { method: "POST" });
-      if (!res.ok)
-        throw new Error(`${t("backup.restartFailed")} (HTTP ${res.status})`);
+      await assertOk(res, t("backup.restartFailed"));
       // The app will restart, so we just wait
       setSuccess(t("backup.restarting"));
     } catch (e) {

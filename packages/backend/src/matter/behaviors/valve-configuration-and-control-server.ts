@@ -1,6 +1,6 @@
 import type { HomeAssistantEntityInformation } from "@home-assistant-matter-hub/common";
 import { ValveConfigurationAndControlServer as Base } from "@matter/main/behaviors";
-import type { ValveConfigurationAndControl } from "@matter/main/clusters";
+import { ValveConfigurationAndControl } from "@matter/main/clusters";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
@@ -26,13 +26,22 @@ class ValveConfigurationAndControlServerBase extends Base {
     if (!entity.state || !entity.state.attributes) {
       return;
     }
+    if (!this.agent.get(HomeAssistantEntityBehavior).isAvailable) {
+      return;
+    }
     const config = this.state.config;
     const currentState = config.getCurrentState(entity.state, this.agent);
+    const { ValveState } = ValveConfigurationAndControl;
+    const moving = { opening: ValveState.Open, closing: ValveState.Closed }[
+      entity.state.state
+    ];
 
-    applyPatchState(this.state, {
-      currentState,
-      targetState: currentState,
-    });
+    applyPatchState(
+      this.state,
+      currentState === ValveState.Transitioning
+        ? { currentState, ...(moving != null ? { targetState: moving } : {}) }
+        : { currentState, targetState: currentState },
+    );
   }
 
   override open() {

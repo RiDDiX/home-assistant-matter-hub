@@ -57,10 +57,10 @@ describe("BridgeStorage.add", () => {
     );
   });
 
-  it("refuses an id that is one of its own storage keys", async () => {
+  it("refuses an id that is one of its own storage keys or a reserved name", async () => {
     const storage = new BridgeStorage(appStorage);
     await storage.construction;
-    for (const id of ["ids", "version", 123]) {
+    for (const id of ["ids", "version", "app", 123]) {
       await expect(
         storage.add({
           id,
