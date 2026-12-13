@@ -624,7 +624,7 @@ You can override the default device type mapping per entity using the Entity Map
 - Map an appliance's power `switch` to Dishwasher, Laundry Washer or Laundry Dryer for OperationalState support
 - Force a specific light type
 
-> **Note:** Since v2.0.25, entity mapping changes take effect automatically within ~30 seconds. No bridge restart is required.
+> **Note:** Entity mapping changes take effect as soon as you save them. No bridge restart is required.
 
 ---
 

@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.0 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1033 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1034 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -645,6 +645,10 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1034:**
+- **Entity mappings**: a saved, deleted or imported mapping now applies right away. Before, a new custom name or device type only showed up after the next change in the Home Assistant registry ([#580](https://github.com/RiDDiX/home-assistant-matter-hub/issues/580)).
+- **Device names**: an entity without a friendly name now uses its registry name instead of the entity id.
 
 **v2.2.0-alpha.1033:**
 - **Login for risky actions**: without a login, plugin install, upload and uninstall, backup restore, restart and backup downloads that contain the Matter identity now answer 403, unless the request comes through Home Assistant ingress or from a whitelisted address. Set a login to use them from localhost. See [Reverse Proxy](https://riddix.github.io/home-assistant-matter-hub/guides/reverse-proxy).

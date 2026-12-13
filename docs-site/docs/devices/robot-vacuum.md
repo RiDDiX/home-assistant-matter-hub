@@ -118,7 +118,7 @@ For vacuums where the cleaning mode entity can't be auto-detected, you need to c
 1. Go to your **bridge settings** → **Entity Mappings**
 2. **Edit your vacuum entity** (e.g., `vacuum.t20_omni`)
 3. Set **Cleaning Mode Entity** to the select entity that controls the cleaning mode
-4. Changes take effect automatically within ~30 seconds
+4. Save. The change takes effect right away
 
 :::tip
 To find the correct select entity, look in Home Assistant for a `select.*` entity belonging to your vacuum device that has options like "Vacuum", "Mop", "Vacuum and mop", etc. The naming varies by brand and language.
