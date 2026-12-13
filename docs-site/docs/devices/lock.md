@@ -47,6 +47,8 @@ For a lock without a keypad, turn on **Lock has no keypad** in the entity mappin
 
 ### Several PINs
 
+New in v2.2.0-alpha.1036. Earlier versions, including Stable up to v2.1.1, keep one PIN per lock.
+
 Controllers that support it can set up to ten users on a lock whose PINs are kept by HAMH, each user with one PIN. A PIN that already exists stays user 1. Any of the enabled PINs unlocks the lock.
 
 The **Lock Credentials** page lists the PINs set by controllers and can disable or delete each one. Adding or changing a PIN on that page applies to user 1.

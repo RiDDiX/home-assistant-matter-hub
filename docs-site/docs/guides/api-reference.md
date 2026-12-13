@@ -387,7 +387,7 @@ Base path: `/api/lock-credentials`
 
 ### GET /api/lock-credentials
 
-Get all lock credentials: every user slot of every lock. Each entry carries `slot` (`1` is the PIN set in the web UI, `2` to `10` were set by a Matter controller) and an optional `userName`.
+Get all lock credentials: every user slot of every lock. Each entry carries `slot` (`1` is the PIN set in the web UI, `2` to `10` were set by a Matter controller) and an optional `userName`. Slots above `1`, `userName` and the `slot` query parameter exist since v2.2.0-alpha.1036.
 
 ### GET /api/lock-credentials/:entityId
 

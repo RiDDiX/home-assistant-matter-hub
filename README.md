@@ -39,13 +39,13 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.1 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1035 | Currently level with Stable; next pre-release lands here first |
+| **Alpha** | `alpha` | v2.2.0-alpha.1036 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
 
 - **Most users**: Use **Stable** (`main` branch) - thoroughly tested
-- **Early adopters**: Use **Alpha** (`alpha` branch) - currently level with Stable until the next pre-release lands
+- **Early adopters**: Use **Alpha** (`alpha` branch) - gets every fix and feature first, see Alpha Features below
 - **Developers/Testers**: Use **Testing** (`testing` branch) - bleeding edge, expect breakage
 
 ### Read this before updating to v2.1.1
@@ -711,7 +711,10 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
 
-**Alpha is currently level with Stable (v2.1.1).** All alpha work up to the latest pre-release has been promoted into v2.1.1. New alpha work continues from the next pre-release tag (v2.2.0-alpha.1036) onward and will appear here as development progresses.
+**v2.2.0-alpha.1036:**
+- **Several PINs per lock**: controllers that support it can set up to ten users with one PIN each on a lock whose PIN is kept by HAMH. The Lock Credentials page lists these PINs and can disable or delete each one. Any paired controller can remove a user or PIN, and a PIN that is already in use on the lock is rejected. Locks that program a keypad slot keep one PIN. See [Several PINs](https://riddix.github.io/home-assistant-matter-hub/devices/lock#several-pins) ([#583](https://github.com/RiDDiX/home-assistant-matter-hub/pull/583), thanks @Wheemer).
+- **Wrong code lockout**: wrong PINs that arrive at the same moment are now counted one by one, so the lockout after three wrong codes holds.
+- **Disabled lock users**: a user that a controller disables keeps its PIN, but the PIN no longer unlocks.
 
 </details>
 

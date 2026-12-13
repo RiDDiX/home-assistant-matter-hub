@@ -111,7 +111,7 @@ Mapped to **DoorLock** with PIN code support where available.
 - `open` / `opening` → Matter Unlatched
 
 **Feature Flags:**
-- **PIN Credentials** - Set the PIN on the Lock Credentials page. Controllers can add more users, up to ten.
+- **PIN Credentials** - Set the PIN on the Lock Credentials page. Controllers can add more users, up to ten (since v2.2.0-alpha.1036).
 - **Lock without PIN** - Locking is always allowed, only unlock requires PIN
 - **Unlatch (Unbolting)** - Automatically enabled when HA lock supports `OPEN` feature. Maps to `lock.open` action. Apple Home has no Unlatch button, its Unlock opens the latch.
 
