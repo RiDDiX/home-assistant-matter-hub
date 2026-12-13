@@ -648,6 +648,10 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1034:**
+- **Entity mappings**: a saved, deleted or imported mapping now applies right away. Before, a new custom name or device type only showed up after the next change in the Home Assistant registry ([#580](https://github.com/RiDDiX/home-assistant-matter-hub/issues/580)).
+- **Device names**: an entity without a friendly name now uses its registry name instead of the entity id.
+
 **v2.2.0-alpha.1033:**
 - **Login for risky actions**: without a login, plugin install, upload and uninstall, backup restore, restart and backup downloads that contain the Matter identity now answer 403, unless the request comes through Home Assistant ingress or from a whitelisted address. Set a login to use them from localhost. See [Reverse Proxy](./guides/reverse-proxy.md).
 - **Adaptive Temperature**: an expired hold now clears itself while the thermostat is off and leaves it off. Before, it could switch the unit back on.
