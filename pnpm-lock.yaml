@@ -95,20 +95,20 @@ importers:
   apps/home-assistant-matter-hub:
     dependencies:
       '@matter/general':
-        specifier: 0.18.2-alpha.0-20261204-cadd436a9
-        version: 0.18.2-alpha.0-20261204-cadd436a9
+        specifier: 0.18.2
+        version: 0.18.2
       '@matter/main':
-        specifier: 0.18.2-alpha.0-20261204-cadd436a9
-        version: 0.18.2-alpha.0-20261204-cadd436a9
+        specifier: 0.18.2
+        version: 0.18.2
       '@matter/nodejs':
-        specifier: 0.18.2-alpha.0-20261204-cadd436a9
-        version: 0.18.2-alpha.0-20261204-cadd436a9
+        specifier: 0.18.2
+        version: 0.18.2
       '@matter/protocol':
-        specifier: 0.18.2-alpha.0-20261204-cadd436a9
-        version: 0.18.2-alpha.0-20261204-cadd436a9
+        specifier: 0.18.2
+        version: 0.18.2
       '@matter/types':
-        specifier: 0.18.2-alpha.0-20261204-cadd436a9
-        version: 0.18.2-alpha.0-20261204-cadd436a9
+        specifier: 0.18.2
+        version: 0.18.2
       ajv:
         specifier: 8.18.0
         version: 8.18.0
@@ -174,20 +174,20 @@ importers:
         specifier: workspace:*
         version: link:../common
       '@matter/general':
-        specifier: 0.18.2-alpha.0-20261204-cadd436a9
-        version: 0.18.2-alpha.0-20261204-cadd436a9
+        specifier: 0.18.2
+        version: 0.18.2
       '@matter/main':
-        specifier: 0.18.2-alpha.0-20261204-cadd436a9
-        version: 0.18.2-alpha.0-20261204-cadd436a9
+        specifier: 0.18.2
+        version: 0.18.2
       '@matter/nodejs':
-        specifier: 0.18.2-alpha.0-20261204-cadd436a9
-        version: 0.18.2-alpha.0-20261204-cadd436a9
+        specifier: 0.18.2
+        version: 0.18.2
       '@matter/protocol':
-        specifier: 0.18.2-alpha.0-20261204-cadd436a9
-        version: 0.18.2-alpha.0-20261204-cadd436a9
+        specifier: 0.18.2
+        version: 0.18.2
       '@matter/types':
-        specifier: 0.18.2-alpha.0-20261204-cadd436a9
-        version: 0.18.2-alpha.0-20261204-cadd436a9
+        specifier: 0.18.2
+        version: 0.18.2
       ajv:
         specifier: 8.18.0
         version: 8.18.0
@@ -936,27 +936,27 @@ packages:
   '@marijn/find-cluster-break@1.0.2':
     resolution: {integrity: sha512-l0h88YhZFyKdXIFNfSWpyjStDjGHwZ/U7iobcK1cQQD8sejsONdQtTVU+1wVN1PBw40PiiHB1vA5S7VTfQiP9g==}
 
-  '@matter/general@0.18.2-alpha.0-20261204-cadd436a9':
-    resolution: {integrity: sha512-6NPDTTU04nOP+qm2nJgUOsywxpnnS+VOm8WMBf1ydBd2vtcDWqw4AtkUGfV+QhfratD8Qhe3f7evsHfX+gZcpg==}
+  '@matter/general@0.18.2':
+    resolution: {integrity: sha512-FDHylK64J17497S4Kq+dyQElKtl4IXsNQ0XnnrSTkai4LQMokrDLFinG0oYBF71uQQ+w3YNxpMPoseFTceT2ww==}
 
-  '@matter/main@0.18.2-alpha.0-20261204-cadd436a9':
-    resolution: {integrity: sha512-9GitR2DO81BNe+aFipDi6o0E7YAETMBwnvgld0nETlLXFMadokoHqO4yGZjcf0JGFp2WOkZEn+C/a5ri/1wKVQ==}
+  '@matter/main@0.18.2':
+    resolution: {integrity: sha512-utvj2ZMMjjRT7ACX7iptf944jwknv3YTrGfBSr9WFb8x7XfLhNgAChH9B1s8E9dvHLfLuRapD77NwH9cHZv4IA==}
 
-  '@matter/model@0.18.2-alpha.0-20261204-cadd436a9':
-    resolution: {integrity: sha512-5kpFW+xr5HbHXfUiyYboNHQASmjBmxIM/2iaVhSErPRC+H/62f0oivNNUBtNsfL63W+QwA2uKHdl6acgVlIqog==}
+  '@matter/model@0.18.2':
+    resolution: {integrity: sha512-J1/7NElVjhYexuIcC5p9cvMzgSAsyT+PjQqYHB0kFwuKvuzAKxEwxIOrCAr6wU5mh0e2CWnDR8vr/yQkUwMZDw==}
 
-  '@matter/node@0.18.2-alpha.0-20261204-cadd436a9':
-    resolution: {integrity: sha512-jyWgqo8/5HiyZOX1vYsKkSPFo/ous3EQC19nxvkjat07MoPmp2k4SphpFjJuk9k2ylafoQ+CUUNtRmXjqCRvDA==}
+  '@matter/node@0.18.2':
+    resolution: {integrity: sha512-IH2yWnq0bF1W5TYsVxMHuAWgqxFx+ggIT8cT4DFIxyHAbQJyVa0DDv5c658Q/ppko2ByTs78sfGHdUNgcf8XaA==}
 
-  '@matter/nodejs@0.18.2-alpha.0-20261204-cadd436a9':
-    resolution: {integrity: sha512-r6F0JYJoFQB+7oIk9zc4PLX1SlkVTrZ42c4gKSvs44VceUZvfnjcTR4+qDC7ym0pDc0ErILjWwCDOe1TuGv7tQ==}
+  '@matter/nodejs@0.18.2':
+    resolution: {integrity: sha512-VsvnM+1PAXO2wbEbhN9hWc8IPhCBvPpel0g5a7O5cDjLfy0IAlLokQ3rD06vTpNiVFuOjBbvdHB6kusAopN0xQ==}
     engines: {node: '>=20.19.0 <21.0.0 || >=22.13.0'}
 
-  '@matter/protocol@0.18.2-alpha.0-20261204-cadd436a9':
-    resolution: {integrity: sha512-AT2AnG8xJ7JuZPWzcCdM8qSuXrScH0ZEC2d3TI8AMAjW6YDNaGEwLpSh7/jkBB0OtOJYckKMqhuM5s+vMFjBiA==}
+  '@matter/protocol@0.18.2':
+    resolution: {integrity: sha512-JobcRjHWbOcqm4PCkbUaMHRliSrOXMBu/Hy1Vdq4/PL2uFQc3aFcmtolwXaLwDJ252kCuD+m+vHoTAZOIW+yPw==}
 
-  '@matter/types@0.18.2-alpha.0-20261204-cadd436a9':
-    resolution: {integrity: sha512-YGRzO0uM7PseN95Nl+lMlBhfcapg4jH750XzuGzZ0q5glcI2Ga+zR+AgGSDngLp09+a38mwKkDvarsNcjNRdfg==}
+  '@matter/types@0.18.2':
+    resolution: {integrity: sha512-tyBOz9E2wJkrdXlSbmegGa3Uga59DIhdi1SLRCgJLRpXyyka7MUvHQBsMD3BqqC4vz3QdC2k8bDsaT7iAyYCNA==}
 
   '@minhducsun2002/leb128@1.0.0':
     resolution: {integrity: sha512-eFrYUPDVHeuwWHluTG1kwNQUEUcFjVKYwPkU8z9DR1JH3AW7JtJsG9cRVGmwz809kKtGfwGJj58juCZxEvnI/g==}
@@ -5179,50 +5179,50 @@ snapshots:
 
   '@marijn/find-cluster-break@1.0.2': {}
 
-  '@matter/general@0.18.2-alpha.0-20261204-cadd436a9':
+  '@matter/general@0.18.2':
     dependencies:
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
       '@noble/post-quantum': 0.7.1
 
-  '@matter/main@0.18.2-alpha.0-20261204-cadd436a9':
+  '@matter/main@0.18.2':
     dependencies:
-      '@matter/general': 0.18.2-alpha.0-20261204-cadd436a9
-      '@matter/model': 0.18.2-alpha.0-20261204-cadd436a9
-      '@matter/node': 0.18.2-alpha.0-20261204-cadd436a9
-      '@matter/protocol': 0.18.2-alpha.0-20261204-cadd436a9
-      '@matter/types': 0.18.2-alpha.0-20261204-cadd436a9
+      '@matter/general': 0.18.2
+      '@matter/model': 0.18.2
+      '@matter/node': 0.18.2
+      '@matter/protocol': 0.18.2
+      '@matter/types': 0.18.2
     optionalDependencies:
-      '@matter/nodejs': 0.18.2-alpha.0-20261204-cadd436a9
+      '@matter/nodejs': 0.18.2
 
-  '@matter/model@0.18.2-alpha.0-20261204-cadd436a9':
+  '@matter/model@0.18.2':
     dependencies:
-      '@matter/general': 0.18.2-alpha.0-20261204-cadd436a9
+      '@matter/general': 0.18.2
 
-  '@matter/node@0.18.2-alpha.0-20261204-cadd436a9':
+  '@matter/node@0.18.2':
     dependencies:
-      '@matter/general': 0.18.2-alpha.0-20261204-cadd436a9
-      '@matter/model': 0.18.2-alpha.0-20261204-cadd436a9
-      '@matter/protocol': 0.18.2-alpha.0-20261204-cadd436a9
-      '@matter/types': 0.18.2-alpha.0-20261204-cadd436a9
+      '@matter/general': 0.18.2
+      '@matter/model': 0.18.2
+      '@matter/protocol': 0.18.2
+      '@matter/types': 0.18.2
 
-  '@matter/nodejs@0.18.2-alpha.0-20261204-cadd436a9':
+  '@matter/nodejs@0.18.2':
     dependencies:
-      '@matter/general': 0.18.2-alpha.0-20261204-cadd436a9
-      '@matter/node': 0.18.2-alpha.0-20261204-cadd436a9
-      '@matter/protocol': 0.18.2-alpha.0-20261204-cadd436a9
-      '@matter/types': 0.18.2-alpha.0-20261204-cadd436a9
+      '@matter/general': 0.18.2
+      '@matter/node': 0.18.2
+      '@matter/protocol': 0.18.2
+      '@matter/types': 0.18.2
 
-  '@matter/protocol@0.18.2-alpha.0-20261204-cadd436a9':
+  '@matter/protocol@0.18.2':
     dependencies:
-      '@matter/general': 0.18.2-alpha.0-20261204-cadd436a9
-      '@matter/model': 0.18.2-alpha.0-20261204-cadd436a9
-      '@matter/types': 0.18.2-alpha.0-20261204-cadd436a9
+      '@matter/general': 0.18.2
+      '@matter/model': 0.18.2
+      '@matter/types': 0.18.2
 
-  '@matter/types@0.18.2-alpha.0-20261204-cadd436a9':
+  '@matter/types@0.18.2':
     dependencies:
-      '@matter/general': 0.18.2-alpha.0-20261204-cadd436a9
-      '@matter/model': 0.18.2-alpha.0-20261204-cadd436a9
+      '@matter/general': 0.18.2
+      '@matter/model': 0.18.2
 
   '@minhducsun2002/leb128@1.0.0': {}
 

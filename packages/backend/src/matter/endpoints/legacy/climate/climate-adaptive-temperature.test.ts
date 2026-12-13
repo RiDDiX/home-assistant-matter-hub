@@ -12,6 +12,7 @@ import { Thermostat } from "@matter/main/clusters";
 import { Endpoint, ServerNode } from "@matter/main/node";
 import { Invoke, Read, Write } from "@matter/main/protocol";
 import {
+  AtomicRequestType,
   DeviceTypeId,
   TlvAny,
   TlvBoolean,
@@ -429,7 +430,7 @@ describe(
         emptyTlvStruct,
       );
       await remoteInvoke(client, endpoint.number, Thermostat, "atomicRequest", {
-        requestType: Thermostat.RequestType.BeginWrite,
+        requestType: AtomicRequestType.BeginWrite,
         attributeRequests: [0x13490010],
         timeout: 3000,
       });
@@ -441,7 +442,7 @@ describe(
         [{ presetHandle: occupiedHandle, f1: 1, f2: true }],
       );
       await remoteInvoke(client, endpoint.number, Thermostat, "atomicRequest", {
-        requestType: Thermostat.RequestType.CommitWrite,
+        requestType: AtomicRequestType.CommitWrite,
         attributeRequests: [0x13490010],
       });
       await remoteWriteAttr(
@@ -503,7 +504,7 @@ describe(
       // 3. Edit preset via AtomicRequest([0x0050])
       calls = [];
       await remoteInvoke(client, endpoint.number, Thermostat, "atomicRequest", {
-        requestType: Thermostat.RequestType.BeginWrite,
+        requestType: AtomicRequestType.BeginWrite,
         attributeRequests: [80],
         timeout: 3000,
       });
@@ -521,7 +522,7 @@ describe(
         updatedPresets,
       );
       await remoteInvoke(client, endpoint.number, Thermostat, "atomicRequest", {
-        requestType: Thermostat.RequestType.CommitWrite,
+        requestType: AtomicRequestType.CommitWrite,
         attributeRequests: [80],
       });
       expect(t.occupiedHeatingSetpoint).toBe(2150);
