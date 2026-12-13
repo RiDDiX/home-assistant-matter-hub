@@ -44,7 +44,7 @@ HAMH_HTTP_ALLOWED_HOSTS=matter.example.org
 ```
 
 HAMH only checks the address the connection comes from, never `X-Forwarded-For` or similar headers, so a forged header cannot get anyone in. Every address not on the list gets a `403`, so also add your LAN range if other devices should reach HAMH directly. Those devices then get in without a login too.
-On Stable 2.1.0 an environment variable takes only one value. Since v2.2.0-alpha.1012 `HAMH_HTTP_IP_WHITELIST` and `HAMH_HTTP_ALLOWED_HOSTS` also take a comma-separated list. Otherwise use a CIDR that covers them, repeat `--http-ip-whitelist` on the command line, or list them in a config file:
+Up to v2.1.0 an environment variable takes only one value. Since v2.1.1 `HAMH_HTTP_IP_WHITELIST` and `HAMH_HTTP_ALLOWED_HOSTS` also take a comma-separated list. Otherwise use a CIDR that covers them, repeat `--http-ip-whitelist` on the command line, or list them in a config file:
 
 ```json
 {"httpIpWhitelist": ["192.168.1.0/24", "172.18.0.0/16"]}
@@ -67,7 +67,7 @@ proxy_set_header Host $host;
 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 ```
 
-Since v2.2.0-alpha.1033, plugin installs, restores, restarts and backup downloads that include the Matter identity need a login, unless the request comes through Home Assistant ingress or from a whitelisted address. Local requests without a login get 403 there.
+Since v2.1.1, plugin installs, restores, restarts and backup downloads that include the Matter identity need a login, unless the request comes through Home Assistant ingress or from a whitelisted address. Local requests without a login get 403 there.
 
 ## Running in a sub-path
 
