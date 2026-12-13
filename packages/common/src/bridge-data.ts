@@ -80,6 +80,8 @@ interface AllBridgeFeatureFlags {
    * commands that relied on the short entity name. With this flag enabled,
    * nodeLabel resolves as customName → registry.name → registry.original_name →
    * friendly_name → entity_id. A per-entity customName still takes precedence.
+   * Without the flag the registry name, then original_name, is only used when
+   * friendly_name is missing.
    * Matter has no alias concept, so multiple names per endpoint cannot be
    * exposed, this only controls which single name is reported.
    * Default: false (disabled)
@@ -88,10 +90,11 @@ interface AllBridgeFeatureFlags {
   /**
    * Prefer Entity Alias: Use the first Home Assistant entity alias (entity
    * settings, Voice assistants, Aliases) as nodeLabel. nodeLabel resolves as
-   * customName → first alias → registry name (with preferEntityRegistryName)
-   * → friendly_name → entity_id. Blank and null aliases are skipped, an entity
-   * without an alias keeps its normal name. A per-entity customName still
-   * takes precedence.
+   * customName → first alias → registry name, original_name (with
+   * preferEntityRegistryName) → friendly_name → registry name, original_name
+   * → entity_id. Blank and null aliases are skipped, an entity without an
+   * alias keeps its normal name. A per-entity customName still takes
+   * precedence.
    * Default: false (disabled)
    */
   readonly preferEntityAlias: boolean;

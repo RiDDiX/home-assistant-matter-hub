@@ -2,6 +2,7 @@ import type { AddressInfo } from "node:net";
 import type { MappingProfileEntry } from "@home-assistant-matter-hub/common";
 import express from "express";
 import { describe, expect, it, vi } from "vitest";
+import type { BridgeService } from "../services/bridges/bridge-service.js";
 import type { EntityMappingStorage } from "../services/storage/entity-mapping-storage.js";
 import {
   mappingProfileApi,
@@ -56,7 +57,10 @@ describe("POST /import/apply", () => {
     app.use(express.json());
     app.use(
       "/profiles",
-      mappingProfileApi({ setMapping } as unknown as EntityMappingStorage),
+      mappingProfileApi(
+        { setMapping } as unknown as EntityMappingStorage,
+        { bridges: [] } as unknown as BridgeService,
+      ),
     );
     const server = app.listen(0);
     try {
@@ -90,6 +94,65 @@ describe("POST /import/apply", () => {
   });
 });
 
+describe("POST /import/apply refresh (#580)", () => {
+  async function apply(selectedEntityIds: string[]) {
+    const setMapping = vi.fn().mockResolvedValue(undefined);
+    const refreshDevices = vi.fn().mockRejectedValue(new Error("stopped"));
+    const app = express();
+    app.use(express.json());
+    app.use(
+      "/profiles",
+      mappingProfileApi(
+        { setMapping } as unknown as EntityMappingStorage,
+        {
+          bridges: [{ id: "b1", refreshDevices }],
+          isDeleting: () => false,
+        } as unknown as BridgeService,
+      ),
+    );
+    const server = app.listen(0);
+    try {
+      await new Promise<void>((resolve) => server.once("listening", resolve));
+      const { port } = server.address() as AddressInfo;
+      const res = await fetch(
+        `http://127.0.0.1:${port}/profiles/import/apply/b1`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            profile: {
+              entries: [entry("switch.coffee"), entry("light.floor")],
+            },
+            selectedEntityIds,
+          }),
+        },
+      );
+      return { status: res.status, body: await res.json(), refreshDevices };
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  it("refreshes the bridge once and keeps the result when it fails", async () => {
+    const { status, body, refreshDevices } = await apply([
+      "switch.coffee",
+      "light.kitchen",
+    ]);
+
+    expect(status).toBe(200);
+    expect(body).toEqual({ applied: 2, skipped: 0, errors: [] });
+    expect(refreshDevices).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not refresh when nothing was applied", async () => {
+    const { status, body, refreshDevices } = await apply([]);
+
+    expect(status).toBe(200);
+    expect(body).toEqual({ applied: 0, skipped: 2, errors: [] });
+    expect(refreshDevices).not.toHaveBeenCalled();
+  });
+});
+
 describe("export then import", () => {
   it("round-trips every mapping field", async () => {
     const setMapping = vi.fn().mockResolvedValue(undefined);
@@ -103,10 +166,13 @@ describe("export then import", () => {
     app.use(express.json());
     app.use(
       "/profiles",
-      mappingProfileApi({
-        getMappingsForBridge: () => [mapping],
-        setMapping,
-      } as unknown as EntityMappingStorage),
+      mappingProfileApi(
+        {
+          getMappingsForBridge: () => [mapping],
+          setMapping,
+        } as unknown as EntityMappingStorage,
+        { bridges: [] } as unknown as BridgeService,
+      ),
     );
     const server = app.listen(0);
     try {

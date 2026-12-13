@@ -283,8 +283,9 @@ const featureFlagSchema: JSONSchema7 = {
         "Use the entity registry name (or original_name) as nodeLabel instead of the composed friendly_name. " +
         "Since Home Assistant 2026.4, friendly_name is prefixed with the device name, which breaks voice " +
         "commands that relied on the short entity name. " +
-        "Resolution order: customName → registry name → registry original_name → friendly_name → entity_id. " +
-        "Matter has no alias concept, this only changes which single name is reported.",
+        "Resolution order: customName → alias (with preferEntityAlias) → registry name → registry original_name → friendly_name → entity_id. " +
+        "Matter reports a single name per device, this flag only changes which one. " +
+        "Without it the registry name is only used when friendly_name is missing.",
       type: "boolean",
       default: false,
     },

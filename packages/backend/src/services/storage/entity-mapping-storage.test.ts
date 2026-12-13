@@ -376,7 +376,7 @@ it("accepts an explicit vacuum fault source through the actual mapping API", asy
   await storage.construction;
   const app = express();
   app.use(express.json());
-  app.use(entityMappingApi(storage, {} as never));
+  app.use(entityMappingApi(storage, {} as never, { bridges: [] } as never));
   const listener = app.listen(0, "127.0.0.1");
   await once(listener, "listening");
   try {

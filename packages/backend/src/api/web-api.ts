@@ -133,9 +133,16 @@ export class WebApi extends Service {
       )
       .use(
         "/entity-mappings",
-        entityMappingApi(this.mappingStorage, this.identityStorage),
+        entityMappingApi(
+          this.mappingStorage,
+          this.identityStorage,
+          this.bridgeService,
+        ),
       )
-      .use("/mapping-profiles", mappingProfileApi(this.mappingStorage))
+      .use(
+        "/mapping-profiles",
+        mappingProfileApi(this.mappingStorage, this.bridgeService),
+      )
       .use(
         "/lock-credentials",
         lockCredentialApi(this.lockCredentialStorage, (entityId) =>

@@ -44,6 +44,8 @@ import {
   previewMappingProfileImport,
 } from "../../api/mapping-profiles.js";
 import { useDevices } from "../../hooks/data/devices.js";
+import { loadDevices } from "../../state/devices/device-actions.js";
+import { useAppDispatch } from "../../state/hooks.js";
 import { collectLeafEndpoints } from "../endpoints/collect-leaf-endpoints.js";
 import { ConfirmDialog } from "../misc/ConfirmDialog.js";
 import { useNotifications } from "../notifications/use-notifications.js";
@@ -56,6 +58,7 @@ interface EntityMappingSectionProps {
 export function EntityMappingSection({ bridgeId }: EntityMappingSectionProps) {
   const { t } = useTranslation();
   const notifications = useNotifications();
+  const dispatch = useAppDispatch();
   const { content: devices } = useDevices(bridgeId);
   const [mappings, setMappings] = useState<EntityMappingResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -129,12 +132,13 @@ export function EntityMappingSection({ bridgeId }: EntityMappingSectionProps) {
       try {
         await deleteEntityMapping(bridgeId, entityId);
         setSuccessMsg(t("mapping.deleted", { entityId }));
+        dispatch(loadDevices(bridgeId));
         await loadMappings();
       } catch {
         setError(t("mapping.deleteFailed"));
       }
     },
-    [bridgeId, loadMappings, t],
+    [bridgeId, dispatch, loadMappings, t],
   );
 
   const handleSave = useCallback(
@@ -144,6 +148,7 @@ export function EntityMappingSection({ bridgeId }: EntityMappingSectionProps) {
         await updateEntityMapping(bridgeId, config.entityId, config);
         setDialogOpen(false);
         setEditingEntity(null);
+        dispatch(loadDevices(bridgeId));
         await loadMappings();
       } catch (e) {
         // a toast, the inline alert sits behind the open dialog
@@ -155,7 +160,7 @@ export function EntityMappingSection({ bridgeId }: EntityMappingSectionProps) {
         });
       }
     },
-    [bridgeId, loadMappings, notifications, t],
+    [bridgeId, dispatch, loadMappings, notifications, t],
   );
 
   const handleClose = useCallback(() => {
@@ -289,13 +294,14 @@ export function EntityMappingSection({ bridgeId }: EntityMappingSectionProps) {
           .filter(Boolean)
           .join(", "),
       );
+      dispatch(loadDevices(bridgeId));
       await loadMappings();
     } catch {
       setError(t("mapping.applyProfileFailed"));
     } finally {
       setImporting(false);
     }
-  }, [bridgeId, importProfile, importSelected, loadMappings, t]);
+  }, [bridgeId, dispatch, importProfile, importSelected, loadMappings, t]);
 
   const handleImportCancel = useCallback(() => {
     setImportPreview(null);

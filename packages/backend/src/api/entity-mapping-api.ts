@@ -1,11 +1,49 @@
 import type { EntityMappingRequest } from "@home-assistant-matter-hub/common";
+import { Logger } from "@matter/general";
 import express from "express";
+import {
+  type BridgeService,
+  settlesWithin,
+} from "../services/bridges/bridge-service.js";
 import type { EntityIdentityStorage } from "../services/storage/entity-identity-storage.js";
 import type { EntityMappingStorage } from "../services/storage/entity-mapping-storage.js";
+
+const logger = Logger.get("EntityMappingApi");
+
+// the refresh queues behind any running one, a hung one must not hold the request
+const MAPPING_REFRESH_TIMEOUT_MS = 15_000;
+
+// A stored mapping only reaches the endpoints on a device refresh, and the
+// registry tick refreshes on HA registry changes only (#580). The mapping is
+// saved already, so a failed refresh must not fail the request.
+export async function refreshAfterMappingChange(
+  bridgeService: BridgeService,
+  bridgeId: string,
+): Promise<void> {
+  const bridge = bridgeService.bridges.find((b) => b.id === bridgeId);
+  if (!bridge || bridgeService.isDeleting(bridgeId)) return;
+  const failed = (e: unknown) =>
+    logger.warn(
+      `Refresh of bridge ${bridgeId} after a mapping change failed:`,
+      e,
+    );
+  try {
+    const refresh = bridge.refreshDevices();
+    if (!(await settlesWithin(refresh, MAPPING_REFRESH_TIMEOUT_MS))) {
+      logger.info(
+        `Refresh of bridge ${bridgeId} after a mapping change still running after ${MAPPING_REFRESH_TIMEOUT_MS / 1000} s, the stored mapping applies when it finishes`,
+      );
+      refresh.catch(failed);
+    }
+  } catch (e) {
+    failed(e);
+  }
+}
 
 export function entityMappingApi(
   mappingStorage: EntityMappingStorage,
   identityStorage: EntityIdentityStorage,
+  bridgeService: BridgeService,
 ): express.Router {
   const router = express.Router();
 
@@ -100,12 +138,14 @@ export function entityMappingApi(
     };
 
     const config = await mappingStorage.setMapping(request);
+    await refreshAfterMappingChange(bridgeService, bridgeId);
     res.status(200).json(config);
   });
 
   router.delete("/:bridgeId/:entityId", async (req, res) => {
     const { bridgeId, entityId } = req.params;
     await mappingStorage.deleteMapping(bridgeId, entityId);
+    await refreshAfterMappingChange(bridgeService, bridgeId);
     res.status(204).send();
   });
 

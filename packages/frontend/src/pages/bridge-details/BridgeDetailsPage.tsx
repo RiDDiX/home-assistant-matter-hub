@@ -49,7 +49,8 @@ export const BridgeDetailsPage = () => {
 
   const handleMappingSaved = useCallback(() => {
     setMappingRefreshKey((prev) => prev + 1);
-  }, []);
+    dispatch(loadDevices(bridgeId));
+  }, [dispatch, bridgeId]);
 
   const timerCallback = useCallback(() => {
     dispatch(loadDevices(bridgeId));

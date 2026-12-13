@@ -396,7 +396,7 @@ devices; existing devices change shape after a bridge restart. The stored key st
 
 ## I changed the device type in Entity Mapping but nothing happened
 
-Since v2.0.25, entity mapping changes (device type, custom name, or any other field) are detected automatically on the next refresh cycle (~30 seconds). The old endpoint is deleted and recreated with the new config. You'll see a log line like `Mapping changed for media_player.tv, recreating endpoint`.
+Saving an entity mapping (device type, custom name, or any other field) refreshes the bridge's devices right away. The old endpoint is deleted and recreated with the new config. You'll see a log line like `Mapping changed for media_player.tv, recreating endpoint`.
 
 If changes still don't apply, check the logs for errors during endpoint recreation.
 

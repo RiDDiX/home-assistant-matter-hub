@@ -136,6 +136,38 @@ describe("resolveNodeLabel", () => {
       "Friendly",
     ],
     ["no registry entry", undefined, undefined, "Friendly", both, "Friendly"],
+    [
+      "flags off without friendly_name uses registry name",
+      undefined,
+      { name: "Reg", original_name: "Orig" },
+      undefined,
+      {},
+      "Reg",
+    ],
+    [
+      "flags off without friendly_name uses original_name",
+      undefined,
+      { original_name: "Orig" },
+      undefined,
+      {},
+      "Orig",
+    ],
+    [
+      "flags off keeps friendly_name over registry name",
+      undefined,
+      { name: "Reg" },
+      "Friendly",
+      {},
+      "Friendly",
+    ],
+    [
+      "flags off with nothing uses entity_id",
+      undefined,
+      {},
+      undefined,
+      {},
+      "light.kitchen",
+    ],
     ["entity_id last", "  ", { aliases: [""] }, " ", both, "light.kitchen"],
   ])("%s", (_, customName, registry, friendlyName, flags, expected) => {
     expect(

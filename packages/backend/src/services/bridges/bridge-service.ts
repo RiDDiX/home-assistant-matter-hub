@@ -50,6 +50,22 @@ const REFRESH_TIMEOUT_MS = 120_000;
 const START_TIMEOUT_MS = HA_READY_WAIT_COMMISSIONED_MS + 60_000;
 const STOP_TIMEOUT_MS = 90_000;
 
+// undefined when the work is still running after ms, rejects with its error
+export async function settlesWithin<T>(
+  work: Promise<T>,
+  ms: number,
+): Promise<{ value: T } | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms);
+  });
+  try {
+    return await Promise.race([work.then((value) => ({ value })), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class BridgeService extends Service {
   private readonly pendingPorts = new Set<number>();
   private readonly deleting = new Map<string, Promise<void>>();
@@ -295,7 +311,7 @@ export class BridgeService extends Service {
         continue;
       try {
         const start = bridge.start();
-        if (!(await this.settlesWithin(start, START_TIMEOUT_MS))) {
+        if (!(await settlesWithin(start, START_TIMEOUT_MS))) {
           this.log.warn(
             `Start of bridge ${bridge.id} still pending after ${START_TIMEOUT_MS / 60_000} min, continuing with the next bridge`,
           );
@@ -336,7 +352,7 @@ export class BridgeService extends Service {
       this.bridges.map(async (bridge) => {
         if (this.deleting.has(bridge.id)) return;
         try {
-          if (await this.settlesWithin(bridge.stop(), STOP_TIMEOUT_MS)) {
+          if (await settlesWithin(bridge.stop(), STOP_TIMEOUT_MS)) {
             return bridge;
           }
           this.log.warn(`Stop of bridge ${bridge.id} timed out during restart`);
@@ -367,7 +383,7 @@ export class BridgeService extends Service {
       }
       try {
         const refresh = bridge.refreshDevices(true);
-        const settled = await this.settlesWithin(refresh, REFRESH_TIMEOUT_MS);
+        const settled = await settlesWithin(refresh, REFRESH_TIMEOUT_MS);
         if (!settled) {
           this.log.warn(
             `Refresh of bridge ${bridge.id} did not finish within ${REFRESH_TIMEOUT_MS / 1000} s, continuing with the next bridge`,
@@ -414,22 +430,6 @@ export class BridgeService extends Service {
       }
     }
     return complete;
-  }
-
-  // undefined when the work is still running after ms, rejects with its error
-  private async settlesWithin<T>(
-    work: Promise<T>,
-    ms: number,
-  ): Promise<{ value: T } | undefined> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => resolve(undefined), ms);
-    });
-    try {
-      return await Promise.race([work.then((value) => ({ value })), timeout]);
-    } finally {
-      clearTimeout(timer);
-    }
   }
 
   get(id: string): Bridge | undefined {
