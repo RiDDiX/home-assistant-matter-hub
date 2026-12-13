@@ -67,7 +67,7 @@ proxy_set_header Host $host;
 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 ```
 
-Plugin installs, restores, restarts and backup downloads that include the Matter identity need a login, unless the request comes through Home Assistant ingress or from a whitelisted address. Local requests without a login get 403 there.
+Since v2.2.0-alpha.1033, plugin installs, restores, restarts and backup downloads that include the Matter identity need a login, unless the request comes through Home Assistant ingress or from a whitelisted address. Local requests without a login get 403 there.
 
 ## Running in a sub-path
 

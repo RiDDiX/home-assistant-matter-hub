@@ -35,7 +35,7 @@ curl -X POST http://localhost:8482/api/plugins/install-local \
 
 This creates a symlink, so changes to your plugin source apply on bridge restart. Note that locally linked plugins are not added to the internal `package.json` dependencies, they rely on the symlink persisting. This method is intended for development only.
 
-Installing, uploading or removing plugins needs a login unless the request comes through Home Assistant ingress or from an address in `--http-ip-whitelist`. Without a login these calls answer 403, so add `-u user:password` once a login is set.
+Since v2.2.0-alpha.1033, installing, uploading or removing plugins needs a login unless the request comes through Home Assistant ingress or from an address in `--http-ip-whitelist`. Without a login these calls answer 403, so add `-u user:password` once a login is set.
 
 ## Writing a Plugin
 
@@ -230,7 +230,7 @@ A Cosori Dual Blaze TwinFry (CAF-TF101S or CAF-TF102S) becomes one on/off plug p
 
 Etekcity outlets and wall switches (ESW01, ESW03, ESW10, ESW15, ESWL01, ESWL03, WHOGPLUG, BSDOG and similar smart plugs) become an on/off plug. Levoit air purifiers (Core 200S, 300S, 400S and 600S, LV-RH131S, Vital 100S and 200S, EverestAir, Sprout) become a Matter air purifier with on/off and fan speed. Tower and pedestal fans (LTF-F422S, LPF-R432S) become a fan with speed. Auto mode cannot be selected from a controller. A purifier running in auto shows a low speed. Humidifiers (Levoit Classic 200S and 300S, Dual 200S, LV600S, OasisMist, Superior 6000S, Sprout) become an on/off plug plus a humidity sensor.
 
-Not supported yet: bulbs, the ESWD16 dimmer, the two-socket outdoor plug, the 7A plug, LV-PUR131S, the thermostat, and the older CS137 and CS158 fryers. Accounts with two-factor sign-in cannot be used. Experimental: the request formats are ported from the pyvesync project and checked against captures of the real app, but ending a cook on a TwinFry has not been confirmed on real hardware yet. An offline device shows as unreachable.
+Not supported yet: bulbs, the ESWD16 dimmer, the two-socket outdoor plug, the 7A plug, LV-PUR131S, the thermostat, and the older CS137 and CS158 fryers. Accounts with two-factor sign-in cannot be used. Experimental: the request formats are ported from the pyvesync project and checked against captures of the real app, but ending a cook on a TwinFry has not been confirmed on real hardware yet. An offline device shows as unreachable. Since v2.2.0-alpha.1033, devices also show as unreachable after three failed polls in a row.
 
 Same rules as the other built-ins: standard bridges only, config per bridge, nothing registers until configured, and disabling removes the devices at once.
 

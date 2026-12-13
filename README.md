@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.0 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1030 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1033 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -645,6 +645,28 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1033:**
+- **Login for risky actions**: without a login, plugin install, upload and uninstall, backup restore, restart and backup downloads that contain the Matter identity now answer 403, unless the request comes through Home Assistant ingress or from a whitelisted address. Set a login to use them from localhost. See [Reverse Proxy](https://riddix.github.io/home-assistant-matter-hub/guides/reverse-proxy).
+- **Adaptive Temperature**: an expired hold now clears itself while the thermostat is off and leaves it off. Before, it could switch the unit back on.
+- **Bridges with a broken filter**: a bridge whose entity filter fails when it loads stays in the list as Failed with the reason. It can be edited or deleted, and it starts right after an edit that fixes it. Bridge import rejects reserved ids such as `app`, `backups` and `plugin-packages`.
+- **Valetudo**: a renamed Valetudo robot with a Valetudo identifier in its mapping now gets the MQTT segment command. The identifier field shows for every vacuum. See [Valetudo Support](https://riddix.github.io/home-assistant-matter-hub/devices/robot-vacuum#valetudo-support).
+- **Vacuum rooms**: rooms with ids from 156 up, for example Dreame rooms on a second floor, now get a run mode. Existing mode numbers stay the same. A job that ends in an error marks the rooms it never reached as Skipped.
+- **Valves**: an offline valve keeps its last state, and a moving valve reports where it is heading.
+- **Power readings**: mapped power, voltage and current read empty while their sensor is unavailable.
+- **Media player volume**: volume step commands from a controller now reach Home Assistant.
+- **Air purifier sensors**: explicitly mapped temperature and humidity sensors outside the bridge filter are kept.
+- **VeSync**: devices show as unreachable after three failed polls in a row.
+- **Camera and security plugins**: a Home Assistant URL with a trailing slash works. A late camera answer for an ended or replaced session leaves the newer stream running.
+- **Existing mappings**: adding a mapping for an entity that already has one shows a warning with an "Edit existing" button.
+- **API and options**: PUT /bridges/priorities checks its body, a restart that meets a delete of the same bridge stops there, and `--ha-message-timeout` below 1000 falls back to 60000.
+- **Standalone Docker image**: keeps its heap limit when NODE_OPTIONS is set.
+
+**v2.2.0-alpha.1032:**
+- **Dependency updates**: updated dependencies to resolve security alerts. No change in behavior.
+
+**v2.2.0-alpha.1031:**
+- **Auto-only climate entities** ([#577](https://github.com/RiDDiX/home-assistant-matter-hub/issues/577)): a system mode write from a controller now maps to an HVAC mode the entity offers. Climate entities that only offer auto, or only fan or dry, no longer get a mode Home Assistant rejects.
 
 **v2.2.0-alpha.1030:**
 - **Google "too cold / too warm"** ([#576](https://github.com/RiDDiX/home-assistant-matter-hub/issues/576)): Google Home sends these as a SetpointRaiseLower command without a mode. HAMH now handles it: Heat on a heat-only thermostat, Cool on a cool-only one, the active mode on one that does both, and both setpoints in Auto.
