@@ -360,13 +360,13 @@ When `CLEAN_AREA` mapping is detected, it takes priority over all vendor-specifi
 
 Apple Home uses the Matter 1.4 **Service Area** cluster for room selection. This is automatically enabled when your vacuum exposes room data (via Clean Area mapping, vendor attributes, or manual configuration). Requires **Server Mode**.
 
-An all-rooms clean started from a controller lists every room ([#562](https://github.com/RiDDiX/home-assistant-matter-hub/issues/562)). Without a current room sensor the first room is marked as the one being cleaned, so the room shown may not be where the robot is. With a current room sensor mapped you see the real room. The cleaned area sensor is not used to move on to the next room for such a job, because the robot may clean in its own order. This needs more than one room. Without a cleaning job sensor, a recharge in the middle of the job ends the room list for the rest of the run. Rooms left unvisited are cleared when the job ends. A clean started from Home Assistant or the vendor app shows no room progress.
+An all-rooms clean started from a controller lists every room ([#562](https://github.com/RiDDiX/home-assistant-matter-hub/issues/562)). Without a current room sensor the first room is marked as the one being cleaned, so the room shown may not be where the robot is. With a current room sensor mapped you see the real room. The cleaned area sensor is not used to move on to the next room for such a job, because the robot may clean in its own order. This needs more than one room. Without a cleaning job sensor, a recharge in the middle of the job ends the room list for the rest of the run. Rooms left unvisited are cleared when the job ends. A job that ends in an error marks the rooms it never reached as Skipped (changed in v2.2.0-alpha.1033). A clean started from Home Assistant or the vendor app shows no room progress.
 
 Picking rooms while a job runs keeps the current room list until the next start. A start that fails in Home Assistant, or that reports an error before the robot starts cleaning, clears the room list again. With custom service areas, a selection of rooms runs through the areas' own services, not the vacuum's full clean. For the vacuum's own full clean, add a custom area such as "Full Home" with service `vacuum.start` and batch dispatch off, and pick only that area.
 
 ### 3. RVC Run Mode (Google Home, Alexa, etc.)
 
-Each room is also added as a run mode named after the room, e.g. "Kitchen", "Living Room". Picking one starts a clean of that room only.
+Each room is also added as a run mode named after the room, e.g. "Kitchen", "Living Room". Picking one starts a clean of that room only. Since v2.2.0-alpha.1033, rooms with ids from 156 up, for example Dreame rooms on a second floor, also get a run mode. Existing mode numbers stay the same.
 
 Google Home lists run and clean modes by their number (0, 1, 101, ...), not by name, even for the fixed Idle and Cleaning modes ([#516](https://github.com/RiDDiX/home-assistant-matter-hub/issues/516)). HAMH sends the names, the Google Home app does not show them. Picking a number still runs that mode: 101 and up are the rooms in alphabetical order.
 
@@ -478,6 +478,8 @@ Since v2.0.27, HAMH has **native Valetudo support**. Valetudo-based vacuums (Dre
 2. Room segments are read from the vacuum entity's `segments` attribute
 3. Room cleaning commands are sent via `mqtt.publish` to avoid HA entity targeting issues
 4. No manual configuration needed, just add your Valetudo vacuum to a Server Mode bridge
+
+A renamed robot whose entity id no longer starts with `vacuum.valetudo_` needs its Valetudo identifier in the entity mapping. The field shows for every vacuum. Changed in v2.2.0-alpha.1033.
 
 ### Requirements
 
