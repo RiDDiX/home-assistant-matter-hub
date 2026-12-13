@@ -9,6 +9,7 @@ import type {
   HomeAssistantMatcher,
 } from "@home-assistant-matter-hub/common";
 import {
+  BRIDGE_EXPORT_VERSION,
   HomeAssistantMatcherType,
   updateBridgeRequestSchema,
 } from "@home-assistant-matter-hub/common";
@@ -114,7 +115,7 @@ function migrateExportData(data: LegacyExportData): {
 
   return {
     exportData: {
-      version: 1,
+      version: BRIDGE_EXPORT_VERSION,
       exportedAt: data.exportedAt || new Date().toISOString(),
       bridges: migratedBridges,
     },
@@ -132,7 +133,7 @@ export function bridgeExportApi(
   router.get("/export", (_, res) => {
     const bridges = bridgeStorage.bridges;
     const exportData: BridgeExportData = {
-      version: 1,
+      version: BRIDGE_EXPORT_VERSION,
       exportedAt: new Date().toISOString(),
       bridges: bridges as BridgeData[],
     };
@@ -152,7 +153,7 @@ export function bridgeExportApi(
       return;
     }
     const exportData: BridgeExportData = {
-      version: 1,
+      version: BRIDGE_EXPORT_VERSION,
       exportedAt: new Date().toISOString(),
       bridges: [bridge as BridgeData],
     };

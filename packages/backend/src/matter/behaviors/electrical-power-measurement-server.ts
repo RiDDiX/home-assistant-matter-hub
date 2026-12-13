@@ -3,7 +3,7 @@ import { ElectricalPowerMeasurementServer as Base } from "@matter/main/behaviors
 import { ElectricalPowerMeasurement } from "@matter/main/clusters";
 import { EntityStateProvider } from "../../services/bridges/entity-state-provider.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
-import { mappedMilli } from "../../utils/converters/electrical-unit.js";
+import { mappedReading } from "../../utils/converters/electrical-unit.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 
 const logger = Logger.get("ElectricalPowerMeasurementServer");
@@ -44,25 +44,25 @@ class ElectricalPowerMeasurementServerBase extends FeaturedBase {
     if (!powerEntity && !voltageEntity && !currentEntity) return;
 
     const stateProvider = this.agent.env.get(EntityStateProvider);
-    // Skip null values to avoid validation errors; only patch what is present.
+    // Skip entities not loaded yet; an unavailable one writes null.
     const patch: {
-      activePower?: number;
-      voltage?: number;
-      activeCurrent?: number;
+      activePower?: number | null;
+      voltage?: number | null;
+      activeCurrent?: number | null;
     } = {};
 
     // Matter uses milliwatts (int64), millivolts and milliamps
     if (powerEntity) {
-      const mw = mappedMilli(stateProvider, powerEntity, "power");
-      if (mw != null) patch.activePower = mw;
+      const mw = mappedReading(stateProvider, powerEntity, "power");
+      if (mw !== undefined) patch.activePower = mw;
     }
     if (voltageEntity) {
-      const mv = mappedMilli(stateProvider, voltageEntity, "voltage");
-      if (mv != null) patch.voltage = mv;
+      const mv = mappedReading(stateProvider, voltageEntity, "voltage");
+      if (mv !== undefined) patch.voltage = mv;
     }
     if (currentEntity) {
-      const ma = mappedMilli(stateProvider, currentEntity, "current");
-      if (ma != null) patch.activeCurrent = ma;
+      const ma = mappedReading(stateProvider, currentEntity, "current");
+      if (ma !== undefined) patch.activeCurrent = ma;
     }
 
     if (Object.keys(patch).length > 0) applyPatchState(this.state, patch);

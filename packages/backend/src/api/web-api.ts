@@ -156,6 +156,19 @@ export class WebApi extends Service {
       )
       .use(
         "/backup",
+        this.requireLoginUnlessTrusted((req) => {
+          // routers match case-insensitively and ignore a trailing slash
+          const path = req.path.toLowerCase().replace(/\/+$/, "");
+          return (
+            ((req.method === "GET" || req.method === "HEAD") &&
+              ((path === "/download" && req.query.includeIdentity === "true") ||
+                /^\/snapshots\/[^/]+\/download$/.test(path))) ||
+            (req.method === "POST" &&
+              (path === "/restart" ||
+                path === "/restore" ||
+                /^\/snapshots\/[^/]+\/restore$/.test(path)))
+          );
+        }),
         backupApi(
           this.bridgeStorage,
           this.mappingStorage,
@@ -193,6 +206,13 @@ export class WebApi extends Service {
       )
       .use(
         "/plugins",
+        this.requireLoginUnlessTrusted(
+          (req) =>
+            req.method === "POST" &&
+            ["/install", "/uninstall", "/upload", "/install-local"].includes(
+              req.path.toLowerCase().replace(/\/+$/, ""),
+            ),
+        ),
         pluginApi(this.bridgeService, this.props.storageLocation),
       )
       .use(
@@ -331,10 +351,29 @@ export class WebApi extends Service {
     };
   }
 
-  private allowsAnonymousAdmin(req: http.IncomingMessage): boolean {
+  // Without a login, a same-host reverse proxy looks like a local client.
+  private requireLoginUnlessTrusted(
+    guarded: (req: express.Request) => boolean,
+  ): express.RequestHandler {
+    return (req, res, next) =>
+      this.props.auth ||
+      this.settingsStorage.auth ||
+      this.allowsAnonymousAdminRemotely(req) ||
+      !guarded(req)
+        ? next()
+        : res
+            .status(403)
+            .json({ error: "Set a login to use this from this connection" });
+  }
+
+  private allowsAnonymousAdminRemotely(req: http.IncomingMessage): boolean {
     if (isSupervisorIngress(req.headers, req.socket.remoteAddress)) return true;
     // An IP whitelist is the access control its owner chose.
-    if (this.isAllowed?.(req.socket.remoteAddress)) return true;
+    return this.isAllowed?.(req.socket.remoteAddress) === true;
+  }
+
+  private allowsAnonymousAdmin(req: http.IncomingMessage): boolean {
+    if (this.allowsAnonymousAdminRemotely(req)) return true;
     // A reverse proxy can connect from loopback on behalf of a remote user.
     const host = (req.headers.host ?? "").toLowerCase().replace(/:\d+$/, "");
     return (

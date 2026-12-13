@@ -28,6 +28,7 @@ import {
   BRIDGE_SCHEMA_VERSION,
   type BridgeStorage,
   bridgeMigrations,
+  RESERVED_BRIDGE_IDS,
 } from "../services/storage/bridge-storage.js";
 import type { EntityIdentityStorage } from "../services/storage/entity-identity-storage.js";
 import type { EntityMappingStorage } from "../services/storage/entity-mapping-storage.js";
@@ -45,15 +46,6 @@ const archiveTotals = new WeakMap<unzipper.File, { bytes: number }>();
 // Bridge ids become directory names below the storage location on restore.
 // Imported legacy bridges keep dashed UUIDs or their old id.
 const BRIDGE_ID = /^[\w-]+$/;
-const RESERVED_BRIDGE_IDS = new Set([
-  "app",
-  "backups",
-  "bridge-icons",
-  "device-images",
-  "ids",
-  "plugin-packages",
-  "version",
-]);
 const log = Logger.get("BackupApi");
 // mkdtemp names of withStagedFiles. Kept recovery files get another name.
 const STALE_RESTORE_DIR = /^\.restore-[A-Za-z0-9]{6}$/;

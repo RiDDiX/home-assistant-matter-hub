@@ -979,7 +979,15 @@ export class BridgeRegistry {
     private readonly dataProvider: BridgeDataProvider,
     private readonly client?: HomeAssistantClient,
   ) {
-    this.refresh();
+    try {
+      this.refresh();
+    } catch (e) {
+      // the bridge must still be built, its start reports the error
+      BridgeRegistry.filterLogger.warn(
+        `Bridge "${this.dataProvider.name}": first refresh failed:`,
+        e,
+      );
+    }
   }
 
   mergeExternalStates(

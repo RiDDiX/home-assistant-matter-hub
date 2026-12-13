@@ -14,6 +14,7 @@ import { BridgeDataProvider } from "../../../services/bridges/bridge-data-provid
 import { EntityStateProvider } from "../../../services/bridges/entity-state-provider.js";
 import { HomeAssistantActions } from "../../../services/home-assistant/home-assistant-actions.js";
 import { HomeAssistantConfig } from "../../../services/home-assistant/home-assistant-config.js";
+import { HomeAssistantEntityBehavior } from "../../behaviors/home-assistant-entity-behavior.js";
 import { AggregatorEndpoint } from "../aggregator-endpoint.js";
 import { createLegacyEndpointType } from "./create-legacy-endpoint-type.js";
 
@@ -107,7 +108,7 @@ interface Snapshot {
 async function bringUp(
   entityId: string,
   mapping: EntityMappingConfig,
-): Promise<Snapshot> {
+): Promise<Snapshot & { endpoint: Endpoint }> {
   const type = createLegacyEndpointType(entity(entityId), mapping);
   if (!type) throw new Error("no endpoint type");
   server = await ServerNode.create({
@@ -145,7 +146,7 @@ async function bringUp(
     };
   });
   if (!snapshot) throw new Error("no snapshot");
-  return snapshot;
+  return { ...snapshot, endpoint };
 }
 
 describe("auto-mapped power/energy bring-up (#484)", () => {
@@ -233,5 +234,38 @@ describe("auto-mapped power/energy bring-up (#484)", () => {
     expect(snapshot.serverList).toContain(ELECTRICAL_ENERGY_MEASUREMENT);
     expect(snapshot.serverList).not.toContain(ELECTRICAL_POWER_MEASUREMENT);
     expect(snapshot.cumulativeEnergy).toBe(7_500_000);
+  });
+
+  it("clears activePower when the mapped power sensor goes unavailable", async () => {
+    const states: Record<string, string> = { "sensor.plug_power": "1500" };
+    env.set(EntityStateProvider, {
+      getState: (id: string) =>
+        id in states
+          ? { entity_id: id, state: states[id], attributes: {} }
+          : undefined,
+      getNumericState: (id: string) => {
+        const n = Number.parseFloat(states[id]);
+        return Number.isFinite(n) ? n : null;
+      },
+      getBatteryPercent: () => null,
+      // biome-ignore lint/suspicious/noExplicitAny: test stub
+    } as any);
+
+    const { endpoint, activePower } = await bringUp("switch.plug_offline", {
+      entityId: "switch.plug_offline",
+      powerEntity: "sensor.plug_power",
+    });
+    expect(activePower).toBe(1_500_000);
+
+    states["sensor.plug_power"] = "unavailable";
+    const next = entity("switch.plug_offline");
+    next.state = { ...next.state, last_updated: "2026-01-01T00:01:00" };
+    await endpoint.setStateOf(HomeAssistantEntityBehavior, { entity: next });
+    let power: unknown;
+    await endpoint.act((agent) => {
+      // biome-ignore lint/suspicious/noExplicitAny: read cluster state
+      power = (agent as any).electricalPowerMeasurement.state.activePower;
+    });
+    expect(power).toBeNull();
   });
 });

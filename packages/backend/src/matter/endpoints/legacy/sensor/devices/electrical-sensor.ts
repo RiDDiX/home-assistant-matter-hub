@@ -13,6 +13,7 @@ import { EntityStateProvider } from "../../../../../services/bridges/entity-stat
 import { applyPatchState } from "../../../../../utils/apply-patch-state.js";
 import {
   mappedMilli,
+  mappedReading,
   toMatterMilli,
 } from "../../../../../utils/converters/electrical-unit.js";
 import { numericState } from "../../../../../utils/numeric-state.js";
@@ -26,18 +27,6 @@ import {
 import { HaPowerTopologyServer } from "../../../../behaviors/power-topology-server.js";
 
 const PowerFeaturedBase = PowerBase.with("AlternatingCurrent");
-
-// undefined while the mapped entity is not loaded yet, null when it is
-// unavailable or unknown.
-function mappedReading(
-  stateProvider: EntityStateProvider,
-  entityId: string,
-  quantity: "power" | "voltage" | "current",
-): number | null | undefined {
-  const value = mappedMilli(stateProvider, entityId, quantity);
-  if (value != null) return value;
-  return stateProvider.getState(entityId) == null ? undefined : null;
-}
 
 // Power server for standalone electrical sensors. The primary entity drives the
 // attribute matching its own device_class; mapped power/voltage/current sensors

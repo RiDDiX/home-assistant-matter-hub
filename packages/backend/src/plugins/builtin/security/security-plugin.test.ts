@@ -1203,6 +1203,24 @@ describe("SecurityPlugin", () => {
     await plugin.onShutdown();
   });
 
+  it("dials a custom haUrl without its trailing slash", async () => {
+    const connect = vi
+      .fn()
+      .mockResolvedValue(fakeConnection() as unknown as Connection);
+    const { ctx } = createMockContext({ homeAssistant: ha });
+    const plugin = new SecurityPlugin(
+      {
+        haUrl: " http://other:8123/ ",
+        haToken: "t2",
+        homeTriggers: "binary_sensor.motion",
+      },
+      { connect },
+    );
+    await plugin.onStart(ctx);
+    expect(connect).toHaveBeenCalledWith("http://other:8123", "t2");
+    await plugin.onShutdown();
+  });
+
   it("round-trips the arm state through storage", async () => {
     const storage = makeStorage();
     const { ctx, devices } = createMockContext({

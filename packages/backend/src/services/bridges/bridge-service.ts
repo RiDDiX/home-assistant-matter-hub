@@ -12,7 +12,10 @@ import {
   MIN_RECOVERY_INTERVAL_MS,
   type RecoverySettings,
 } from "../storage/app-settings-storage.js";
-import type { BridgeStorage } from "../storage/bridge-storage.js";
+import {
+  type BridgeStorage,
+  RESERVED_BRIDGE_IDS,
+} from "../storage/bridge-storage.js";
 import type { Bridge } from "./bridge.js";
 import { HA_READY_WAIT_COMMISSIONED_MS } from "./bridge-base.js";
 import type { BridgeFactory } from "./bridge-factory.js";
@@ -244,11 +247,19 @@ export class BridgeService extends Service {
 
   async restartBridge(bridgeId: string): Promise<boolean> {
     const bridge = this.get(bridgeId);
-    if (!bridge) return false;
-    await bridge.stop();
+    if (!bridge || this.deleting.has(bridgeId)) return false;
+    await this.enqueue(bridgeId, () => bridge.stop());
+    if (this.deleting.has(bridgeId) || !this.bridges.includes(bridge)) {
+      return false;
+    }
     await bridge.start();
     return true;
   }
+
+  isDeleting(bridgeId: string): boolean {
+    return this.deleting.has(bridgeId);
+  }
+
   override async dispose(): Promise<void> {
     this.stopAutoRecovery();
     await Promise.all(this.bridges.map((bridge) => bridge.dispose()));
@@ -451,6 +462,7 @@ export class BridgeService extends Service {
   // Apply an imported bridge live: overwrite the bridge with the same id or
   // add and start a new one. A taken port moves like it would on startup.
   async importBridge(data: BridgeData): Promise<Bridge> {
+    if (RESERVED_BRIDGE_IDS.has(data.id)) throw new Error("Invalid bridge id");
     // overwrite or add and the port are decided when the job runs, not when requested
     return this.enqueue(data.id, async () => {
       // a stored bridge that failed to load keeps its port until the import replaces it
@@ -526,6 +538,18 @@ export class BridgeService extends Service {
       if (!this.bridges.includes(bridge)) return;
       await this.bridgeStorage.add(bridge.data);
       this.onBridgeChanged?.(bridge.id);
+      // a fixed config should not wait for the next recovery pass
+      if (
+        bridge.data.status === "failed" &&
+        !this.deleting.has(bridge.id) &&
+        this.bridges.includes(bridge)
+      ) {
+        bridge
+          .start()
+          .catch((e) =>
+            this.log.error(`Failed to start bridge ${bridge.id}:`, e),
+          );
+      }
       return bridge;
     } finally {
       this.pendingPorts.delete(previousPort);

@@ -87,3 +87,15 @@ export function mappedMilli(
     | undefined;
   return toMatterMilli(value, quantity, attrs?.unit_of_measurement);
 }
+
+// undefined while the mapped entity is not loaded yet, null when it is
+// unavailable or unknown.
+export function mappedReading(
+  source: StateSource,
+  entityId: string,
+  quantity: ElectricalQuantity,
+): number | null | undefined {
+  const value = mappedMilli(source, entityId, quantity);
+  if (value != null) return value;
+  return source.getState(entityId) == null ? undefined : null;
+}

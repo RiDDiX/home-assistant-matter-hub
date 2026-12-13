@@ -90,7 +90,7 @@ export class HomeAssistantClient extends Service {
   }
 
   get baseUrl(): string {
-    return this.options.url;
+    return this.options.url.trim().replace(/\/+$/, "");
   }
 
   get accessToken(): string {
@@ -285,10 +285,7 @@ export class HomeAssistantClient extends Service {
     for (let attempt = 1; attempt <= maxConnectAttempts; attempt++) {
       try {
         const connection = await createConnection({
-          auth: createLongLivedTokenAuth(
-            props.url.trim().replace(/\/+$/, ""),
-            props.accessToken,
-          ),
+          auth: createLongLivedTokenAuth(this.baseUrl, props.accessToken),
         });
         try {
           await this.waitForHomeAssistantToBeUpAndRunning(connection);

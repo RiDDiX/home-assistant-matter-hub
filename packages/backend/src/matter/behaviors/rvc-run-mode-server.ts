@@ -394,7 +394,12 @@ class RvcRunModeServerBase extends Base {
               s.completedAreas.add(last);
               serviceArea.state.currentArea = null;
             }
-            this.updateProgressFromTracking(serviceArea);
+            // A fault ends the job, the rooms it never reached are Skipped
+            if (entity.state.state === "error") {
+              this.finalizeProgressOnStop();
+            } else {
+              this.updateProgressFromTracking(serviceArea);
+            }
           } catch {
             // ServiceArea not available
           }

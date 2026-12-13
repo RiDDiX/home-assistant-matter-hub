@@ -384,4 +384,29 @@ describe("BridgeService initialize", () => {
       softwareVersionString: "2.2.0-alpha.1023",
     });
   });
+
+  it("a restart racing a delete never starts the deleted bridge", async () => {
+    const factory = {
+      create: vi.fn(async (data: BridgeData) => fakeBridge(data)),
+    } as unknown as BridgeFactory;
+    const svc = await makeService([storedBridge("a", 5540)], factory);
+    const bridge = svc.get("a") as unknown as ReturnType<typeof fakeBridge>;
+    let release!: () => void;
+    bridge.stop.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+
+    const restart = svc.restartBridge("a");
+    await vi.waitFor(() => expect(release).toBeDefined());
+    const deletion = svc.delete("a");
+    release();
+
+    await expect(restart).resolves.toBe(false);
+    await deletion;
+    expect(bridge.start).not.toHaveBeenCalled();
+    expect(svc.bridges).toHaveLength(0);
+  });
 });

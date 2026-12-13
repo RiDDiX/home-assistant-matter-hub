@@ -63,7 +63,6 @@ jobs:
       - name: Build
         run: pnpm run build
         env:
-          BASE_URL: /home-assistant-matter-hub
           APP_VERSION: ${{ github.event.inputs.version || '' }}
 
       - name: Release

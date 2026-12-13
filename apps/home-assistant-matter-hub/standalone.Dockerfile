@@ -1,7 +1,6 @@
 ARG NODE_VERSION="24"
 
 FROM node:${NODE_VERSION}-alpine
-RUN apk add --no-cache netcat-openbsd tini
 
 ARG PACKAGE_VERSION="unknown"
 ENV HAMH_STORAGE_LOCATION="/data"
@@ -71,5 +70,5 @@ CMD total_mem_mb=$(awk '/MemTotal/ {printf "%d", $2/1024}' /proc/meminfo 2>/dev/
       [ "$heap_size" -gt 2048 ] && heap_size=2048; \
     fi; \
     echo "Memory: total=${total_mem_mb:-?}MB, available=${avail_mem_mb:-?}MB, cgroup=${cgroup_limit_mb:-none}MB -> heap: ${heap_size}MB"; \
-    export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=${heap_size}}"; \
+    export NODE_OPTIONS="--max-old-space-size=${heap_size}${NODE_OPTIONS:+ ${NODE_OPTIONS}}"; \
     exec home-assistant-matter-hub start

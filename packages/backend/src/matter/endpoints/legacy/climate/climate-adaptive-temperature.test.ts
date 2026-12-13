@@ -956,6 +956,51 @@ describe(
       });
     });
 
+    it("clears an expired timed hold without resuming a thermostat that is off", async () => {
+      const nodeId = "adaptive-expired-hold-off-node";
+      const sleepHandle = createPresetHandle(Thermostat.PresetScenario.Sleep);
+
+      const first = await mountStandalone(true, nodeId);
+      await first.endpoint.act(async (agent) => {
+        const therm = agent.get(AppleThermostatServerBase) as unknown as {
+          state: ThermostatClusterState;
+        };
+        therm.state.appleAttr0009 = sleepHandle;
+        therm.state.appleAttr000C = 2;
+        therm.state.appleAttr000E = false;
+        therm.state.activePresetHandle = null;
+        therm.state.temperatureSetpointHold =
+          Thermostat.TemperatureSetpointHold.SetpointHoldOn;
+        therm.state.temperatureSetpointHoldDuration = 180;
+        therm.state.setpointHoldExpiryTimestamp =
+          Math.floor(Date.now() / 1000) - 60;
+      });
+
+      await first.serverNode.close();
+      server = undefined;
+
+      initEnv();
+      calls = [];
+      const second = await mountStandalone(
+        true,
+        nodeId,
+        makeHaState({ state: "off" }),
+      );
+      const t2 = getThermostatState(second.endpoint);
+      expect(t2.systemMode).toBe(Thermostat.SystemMode.Off);
+      await vi.waitFor(() => {
+        expect(t2.temperatureSetpointHold).toBe(
+          Thermostat.TemperatureSetpointHold.SetpointHoldOff,
+        );
+        expect(t2.setpointHoldExpiryTimestamp).toBeNull();
+      });
+      expect(t2.activePresetHandle).toBeNull();
+      expect(calls.map((c) => c.action)).not.toContain("climate.set_hvac_mode");
+      expect(calls.map((c) => c.action)).not.toContain(
+        "climate.set_temperature",
+      );
+    });
+
     it("waits for an overlapping thermostat lock when End Hold restores the scheduled preset", async () => {
       const { endpoint, client } = await mountStandaloneAndCommission(true);
       const t = getThermostatState(endpoint);

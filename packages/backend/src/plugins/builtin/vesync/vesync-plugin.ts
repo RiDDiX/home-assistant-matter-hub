@@ -82,6 +82,7 @@ export class VeSyncPlugin implements MatterHubPlugin {
   private devices: VeSyncDeviceInfo[] = [];
   private mounted = new Map<string, Mounted>();
   private failures = new Map<string, string>();
+  private readMisses = new Map<string, number>();
   private status = "not configured";
   // Bumped on start, config save and shutdown; work from an older
   // generation is dropped after every await.
@@ -92,6 +93,7 @@ export class VeSyncPlugin implements MatterHubPlugin {
   private again = false;
   private stopped = false;
   private backoffMs = RETRY_BASE_MS;
+  private misses = 0;
   private listAt?: number;
   private queue: Promise<void> = Promise.resolve();
 
@@ -116,6 +118,8 @@ export class VeSyncPlugin implements MatterHubPlugin {
       (await context.storage.get<VeSyncDeviceInfo[]>(DEVICES_KEY)) ?? [];
     this.stopped = false;
     this.backoffMs = RETRY_BASE_MS;
+    this.misses = 0;
+    this.readMisses.clear();
     this.listAt = undefined;
     if (!this.configured()) {
       this.status = "not configured";
@@ -138,6 +142,8 @@ export class VeSyncPlugin implements MatterHubPlugin {
     this.leaveAccountLoad();
     this.stopped = false;
     this.backoffMs = RETRY_BASE_MS;
+    this.misses = 0;
+    this.readMisses.clear();
     this.listAt = undefined;
     if (await this.forgetOtherAccount(context)) this.client = undefined;
     if (this.configured()) {
@@ -468,6 +474,7 @@ export class VeSyncPlugin implements MatterHubPlugin {
     }
     if (!reached) throw lost;
     this.backoffMs = RETRY_BASE_MS;
+    this.misses = 0;
     const account = String(this.config.email).trim().toLowerCase();
     const load = accountLoad.get(account) ?? new Map<VeSyncPlugin, string[]>();
     load.set(this, keys);
@@ -486,9 +493,7 @@ export class VeSyncPlugin implements MatterHubPlugin {
     if (kind === "credentials" || kind === "mfa") {
       this.stopped = true;
       // nothing reads them again, their state would be made up
-      for (const m of this.mounted.values()) {
-        this.push(m, REACHABLE, { reachable: false });
-      }
+      this.markUnreachable();
       this.status =
         kind === "mfa"
           ? "this account uses two-factor sign-in, which is not supported"
@@ -497,12 +502,20 @@ export class VeSyncPlugin implements MatterHubPlugin {
     }
     if (kind === "quota") {
       this.status = "daily request quota used up, retrying later";
+      this.markUnreachable();
       return QUOTA_RETRY_MS;
     }
     this.status = "cloud unreachable, retrying";
+    if (++this.misses >= 3) this.markUnreachable();
     const delay = this.backoffMs;
     this.backoffMs = Math.min(delay * 2, RETRY_MAX_MS);
     return delay;
+  }
+
+  private markUnreachable(): void {
+    for (const m of this.mounted.values()) {
+      this.push(m, REACHABLE, { reachable: false });
+    }
   }
 
   // network comes back so the cycle can fail when every device is unreachable
@@ -529,10 +542,16 @@ export class VeSyncPlugin implements MatterHubPlugin {
         this.warn(`${device.name}: status read failed: ${message}`);
       }
       this.failures.set(key, message);
+      const misses = (this.readMisses.get(key) ?? 0) + 1;
+      this.readMisses.set(key, misses);
+      if (misses >= 3) {
+        for (const m of units) this.push(m, REACHABLE, { reachable: false });
+      }
       return kind === "network" ? e : undefined;
     }
     if (generation !== this.generation) return;
     this.failures.delete(key);
+    this.readMisses.delete(key);
     for (const [i, m] of units.entries()) {
       if (this.mounted.get(m.id) !== m) continue;
       const fresh = m.writes === writes[i];

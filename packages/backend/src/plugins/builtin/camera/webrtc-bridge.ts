@@ -162,6 +162,9 @@ export class WebRtcBridge {
       );
       session.haSessionId = sessionId;
       session.haUnsubscribe = unsubscribe;
+      if (this.#sessions.get(matterSessionId) !== session) {
+        throw new Error(`session ${matterSessionId} ended before HA answered`);
+      }
       await haPeer.setRemoteDescription({ type: "answer", sdp: answer });
 
       // Answer the controller's offer.
@@ -180,7 +183,12 @@ export class WebRtcBridge {
       logger.info(
         `acceptControllerOffer failed for ${entityId}: ${errText(err)}`,
       );
-      await this.endSession(matterSessionId);
+      // a re-offer may own the id by now, end only this session
+      if (this.#sessions.get(matterSessionId) === session) {
+        await this.endSession(matterSessionId);
+      } else {
+        await this.closeSession(session);
+      }
       throw err;
     }
   }
@@ -232,6 +240,10 @@ export class WebRtcBridge {
     if (!session) return;
     logger.info(`ending session ${matterSessionId} (${session.entityId})`);
     this.#sessions.delete(matterSessionId);
+    await this.closeSession(session);
+  }
+
+  private async closeSession(session: BridgeSession): Promise<void> {
     if (session.haUnsubscribe) {
       await Promise.resolve(session.haUnsubscribe()).catch((err) =>
         logger.debug(`HA unsubscribe failed: ${errText(err)}`),

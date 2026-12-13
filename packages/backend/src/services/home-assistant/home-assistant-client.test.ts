@@ -97,6 +97,22 @@ describe("HomeAssistantClient connect/retry", () => {
     expect(createConnection).toHaveBeenCalledTimes(1);
   });
 
+  it("drops surrounding spaces and trailing slashes from the url", async () => {
+    vi.mocked(createConnection).mockRejectedValue(ERR_INVALID_AUTH);
+    const client = new HomeAssistantClient(fakeLogger(), {
+      ...options,
+      url: " http://ha:8123// ",
+    });
+    const expectation = expect(client.construction).rejects.toThrow();
+    await vi.runAllTimersAsync();
+    await expectation;
+    expect(client.baseUrl).toBe("http://ha:8123");
+    expect(createLongLivedTokenAuth).toHaveBeenLastCalledWith(
+      "http://ha:8123",
+      "t",
+    );
+  });
+
   it("retries a transient failure and then connects", async () => {
     const connection = {
       close: vi.fn(),

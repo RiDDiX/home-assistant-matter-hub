@@ -121,7 +121,9 @@ export class CameraPlugin implements MatterHubPlugin {
     await this.teardown();
 
     // Fall back to the bridge's HA connection when none is set in config.
-    const haUrl = this.config.haUrl ?? context.homeAssistant?.url;
+    const haUrl = (this.config.haUrl ?? context.homeAssistant?.url)
+      ?.trim()
+      .replace(/\/+$/, "");
     const haToken = this.config.haToken ?? context.homeAssistant?.accessToken;
     const cameras = this.config.cameras;
     if (!haUrl || !haToken) {

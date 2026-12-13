@@ -90,4 +90,34 @@ describe("EntityMappingDialog", { timeout: 20_000 }, () => {
     expect(option).toBeInTheDocument();
     expect(option).toHaveValue("T");
   });
+
+  it("blocks adding a mapping for an entity that already has one", () => {
+    const stored: EntityMappingConfig = {
+      entityId: "light.kitchen",
+      customName: "Kitchen",
+    };
+    const onEditExisting = vi.fn();
+    renderWithProviders(
+      <EntityMappingDialog
+        open
+        entityId=""
+        domain=""
+        onSave={vi.fn()}
+        onClose={vi.fn()}
+        existingMappings={[stored]}
+        onEditExisting={onEditExisting}
+      />,
+    );
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Entity ID" }), {
+      target: { value: "light.kitchen" },
+    });
+
+    expect(
+      screen.getByText(/This entity already has a mapping/),
+    ).toBeInTheDocument();
+    expect(save()).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Edit existing" }));
+    expect(onEditExisting).toHaveBeenCalledWith(stored);
+  });
 });

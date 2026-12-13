@@ -14,10 +14,7 @@ import { SpeakerLevelControlServer } from "../../../../behaviors/speaker-level-c
 export const MediaPlayerLevelControlServer = SpeakerLevelControlServer({
   getValuePercent: (state) => {
     const attributes = state.attributes as MediaPlayerDeviceAttributes;
-    if (attributes.volume_level != null) {
-      return attributes.volume_level;
-    }
-    return 0;
+    return attributes.volume_level ?? null;
   },
   moveToLevelPercent: (value) => {
     return {

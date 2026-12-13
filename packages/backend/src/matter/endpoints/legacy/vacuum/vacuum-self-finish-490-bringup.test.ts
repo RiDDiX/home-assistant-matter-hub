@@ -232,6 +232,50 @@ describe("#490 vacuum clean that finishes on its own", () => {
       ServiceArea.OperationalStatus.Operating,
     ]);
   });
+
+  it("skips the rooms a job never reached when it ends in an error", async () => {
+    const endpoint = await mount();
+
+    await controllerClean(endpoint, [1, 2, 3]);
+    room = "Kitchen";
+    await haState(endpoint, "cleaning");
+    room = "Living Room";
+    await haState(endpoint, "cleaning");
+    await haState(endpoint, "error");
+
+    expect(serviceArea(endpoint).progress.map((p) => p.status)).toEqual([
+      ServiceArea.OperationalStatus.Completed,
+      ServiceArea.OperationalStatus.Completed,
+      ServiceArea.OperationalStatus.Skipped,
+    ]);
+  });
+
+  it("cleans a skipped room when the vacuum recovers from the error", async () => {
+    const endpoint = await mount();
+    const statuses = () => serviceArea(endpoint).progress.map((p) => p.status);
+
+    await controllerClean(endpoint, [1, 2, 3]);
+    room = "Kitchen";
+    await haState(endpoint, "cleaning");
+    room = "Living Room";
+    await haState(endpoint, "cleaning");
+    await haState(endpoint, "error");
+
+    room = "Hallway";
+    await haState(endpoint, "cleaning");
+    expect(statuses()).toEqual([
+      ServiceArea.OperationalStatus.Completed,
+      ServiceArea.OperationalStatus.Completed,
+      ServiceArea.OperationalStatus.Operating,
+    ]);
+
+    await haState(endpoint, "docked");
+    expect(statuses()).toEqual([
+      ServiceArea.OperationalStatus.Completed,
+      ServiceArea.OperationalStatus.Completed,
+      ServiceArea.OperationalStatus.Completed,
+    ]);
+  });
 });
 
 describe("sequential room queue", () => {

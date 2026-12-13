@@ -190,7 +190,12 @@ export abstract class BridgeBase<
 
   async initialize(): Promise<void> {
     await this.server.construction.ready.then();
-    await this.refreshDevices();
+    try {
+      await this.refreshDevices();
+    } catch (e) {
+      // start refreshes again and marks the bridge failed with the reason
+      this.log.warn("Initial device refresh failed:", e);
+    }
   }
 
   async dispose(): Promise<void> {

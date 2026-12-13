@@ -12,17 +12,6 @@ export enum WaterHeaterOperationMode {
   performance = "performance",
 }
 
-/**
- * Water Heater supported features bitmask
- * https://github.com/home-assistant/core/blob/dev/homeassistant/components/water_heater/const.py
- */
-export enum WaterHeaterDeviceFeature {
-  TARGET_TEMPERATURE = 1,
-  OPERATION_MODE = 2,
-  AWAY_MODE = 4,
-  ON_OFF = 8,
-}
-
 export interface WaterHeaterDeviceAttributes {
   min_temp?: number | string | null | undefined;
   max_temp?: number | string | null | undefined;

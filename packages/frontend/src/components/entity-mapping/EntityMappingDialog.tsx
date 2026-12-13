@@ -124,6 +124,8 @@ interface EntityMappingDialogProps {
   currentMapping?: EntityMappingConfig;
   onSave: (config: Partial<EntityMappingConfig>) => void | Promise<void>;
   onClose: () => void;
+  existingMappings?: EntityMappingConfig[];
+  onEditExisting?: (config: EntityMappingConfig) => void;
 }
 
 export function EntityMappingDialog({
@@ -133,6 +135,8 @@ export function EntityMappingDialog({
   currentMapping,
   onSave,
   onClose,
+  existingMappings,
+  onEditExisting,
 }: EntityMappingDialogProps) {
   const { t } = useTranslation();
   const [editEntityId, setEditEntityId] = useState(entityId);
@@ -220,6 +224,9 @@ export function EntityMappingDialog({
   const [saving, setSaving] = useState(false);
 
   const isNewMapping = !entityId;
+  const existingMapping = isNewMapping
+    ? existingMappings?.find((m) => m.entityId === editEntityId.trim())
+    : undefined;
   const [customFanSpeedTagsList, setCustomFanSpeedTagsList] = useState<
     { option: string; tag: number }[]
   >([]);
@@ -631,8 +638,7 @@ export function EntityMappingDialog({
   const showCleaningModeField = currentDomain === "vacuum";
 
   // Show Valetudo identifier field for Valetudo vacuums
-  const showValetudoIdentifierField =
-    currentDomain === "vacuum" && editEntityId.startsWith("vacuum.valetudo_");
+  const showValetudoIdentifierField = currentDomain === "vacuum";
 
   // Show room entities field for vacuums (Roborock room selection)
   const showRoomEntitiesField = currentDomain === "vacuum";
@@ -734,6 +740,24 @@ export function EntityMappingDialog({
             placeholder="light.living_room"
             helperText={t("mapping.dialog.entityIdHelp")}
           />
+        )}
+        {existingMapping && (
+          <Alert
+            severity="warning"
+            action={
+              onEditExisting && (
+                <Button
+                  color="inherit"
+                  size="small"
+                  onClick={() => onEditExisting(existingMapping)}
+                >
+                  {t("mapping.dialog.editExisting")}
+                </Button>
+              )
+            }
+          >
+            {t("mapping.dialog.alreadyMapped")}
+          </Alert>
         )}
         <FormControl fullWidth margin="normal">
           <InputLabel id="matter-device-type-label">
@@ -1982,7 +2006,12 @@ export function EntityMappingDialog({
         <Button
           onClick={handleSave}
           variant="contained"
-          disabled={!editEntityId.trim() || saving || hasInvalidInput}
+          disabled={
+            !editEntityId.trim() ||
+            saving ||
+            hasInvalidInput ||
+            !!existingMapping
+          }
           startIcon={saving ? <CircularProgress size={16} /> : undefined}
         >
           {t("common.save")}

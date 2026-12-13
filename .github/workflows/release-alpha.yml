@@ -76,7 +76,6 @@ jobs:
       - name: Build with Version
         run: pnpm run build
         env:
-          BASE_URL: /home-assistant-matter-hub
           APP_VERSION: ${{ steps.version.outputs.release-version }}
 
       - name: Package

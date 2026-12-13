@@ -35,6 +35,7 @@ import { HomeAssistantConfig } from "../../services/home-assistant/home-assistan
 import { AggregatorEndpoint } from "../endpoints/aggregator-endpoint.js";
 import { createLegacyEndpointType } from "../endpoints/legacy/create-legacy-endpoint-type.js";
 import { LightDevice } from "../endpoints/legacy/light/index.js";
+import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 
 // #41: Google sends MoveToLevel and Step without transitionTime. These go
 // through the real server decode and validation with a hand-built TLV, the
@@ -126,11 +127,11 @@ const light = () =>
     }),
   } as never);
 
-function mediaPlayer(): EndpointType {
+function mediaPlayer(volume = 0.2): EndpointType {
   const info = entity(`media_player.m${counter}`, "playing", {
     // VOLUME_SET | VOLUME_MUTE | TURN_ON | TURN_OFF
     supported_features: 4 | 8 | 128 | 256,
-    volume_level: 0.2,
+    volume_level: volume,
     is_volume_muted: false,
   });
   return createLegacyEndpointType(info, { entityId: info.entity_id })!;
@@ -319,5 +320,57 @@ describe("omitted transitionTime (#41)", { timeout: 30_000 }, () => {
     const { endpointNo, client } = await mount();
     expect(await invoke(client, endpointNo, command, fields)).toBe(status);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("media player volume step", { timeout: 30_000 }, () => {
+  it("steps the volume up through HA", async () => {
+    const { endpointNo, client } = await mount(mediaPlayer());
+    const fields = { stepMode: 0, stepSize: 20, ...options };
+    expect(await invoke(client, endpointNo, "step", fields)).toBe(0);
+    await vi.waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    expect(calls).toHaveLength(1);
+    expect(calls[0].action).toBe("media_player.volume_set");
+    const volume = (calls[0].data as { volume_level: number }).volume_level;
+    expect(volume).toBeCloseTo((0.2 * 254 + 20) / 254, 2);
+  });
+
+  it("clamps a step down at the minimum", async () => {
+    const { endpointNo, client } = await mount(mediaPlayer());
+    const fields = { stepMode: 1, stepSize: 200, ...options };
+    expect(await invoke(client, endpointNo, "step", fields)).toBe(0);
+    await vi.waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    expect(calls).toEqual([
+      { action: "media_player.volume_set", data: { volume_level: 0 } },
+    ]);
+  });
+
+  it("sends a reversed step before HA confirms the first", async () => {
+    const { endpointNo, client } = await mount(mediaPlayer(0.5));
+    const up = { stepMode: 0, stepSize: 20, ...options };
+    const down = { stepMode: 1, stepSize: 20, ...options };
+    expect(await invoke(client, endpointNo, "step", up)).toBe(0);
+    expect(await invoke(client, endpointNo, "step", down)).toBe(0);
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[0].data).toEqual({ volume_level: 147 / 254 });
+    expect(calls[1]).toEqual({
+      action: "media_player.volume_set",
+      data: { volume_level: 0.5 },
+    });
+  });
+
+  it("keeps the level when volume_level is dropped", async () => {
+    const { endpoint } = await mount(mediaPlayer());
+    // biome-ignore lint/suspicious/noExplicitAny: runtime state
+    const state = endpoint.state as any;
+    const before = state.levelControl.currentLevel;
+    expect(before).toBe(Math.round(0.2 * 254));
+    const entityId = state.homeAssistantEntity.entity.entity_id;
+    await endpoint.setStateOf(HomeAssistantEntityBehavior, {
+      entity: entity(entityId, "off", {
+        supported_features: 4 | 8 | 128 | 256,
+      }),
+    });
+    expect(state.levelControl.currentLevel).toBe(before);
   });
 });

@@ -302,6 +302,7 @@ function resumeScheduledPresetOrClearHold(
     isAdaptiveTemperatureEnabled(state) &&
     Bytes.isBytes(scheduledHandle) &&
     (homeAssistant?.isAvailable ?? true) &&
+    state.systemMode !== Thermostat.SystemMode.Off &&
     persistedPresets?.some(
       (p) =>
         p.presetHandle !== null &&

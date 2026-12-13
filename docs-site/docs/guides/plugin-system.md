@@ -35,6 +35,8 @@ curl -X POST http://localhost:8482/api/plugins/install-local \
 
 This creates a symlink, so changes to your plugin source apply on bridge restart. Note that locally linked plugins are not added to the internal `package.json` dependencies, they rely on the symlink persisting. This method is intended for development only.
 
+Installing, uploading or removing plugins needs a login unless the request comes through Home Assistant ingress or from an address in `--http-ip-whitelist`. Without a login these calls answer 403, so add `-u user:password` once a login is set.
+
 ## Writing a Plugin
 
 A plugin is an npm package that exports a class implementing the `MatterHubPlugin` interface.

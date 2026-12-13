@@ -429,3 +429,105 @@ describe("growRecvBuffers", () => {
     }
   }, 15_000);
 });
+
+// HA answers only when the test releases the subscription.
+function makeDeferredHa() {
+  const subs: {
+    callback: (msg: unknown) => void;
+    offer: string;
+    unsubscribed: boolean;
+  }[] = [];
+  const stopped: unknown[] = [];
+  const conn = {
+    async subscribeMessage(
+      callback: (msg: unknown) => void,
+      message: { offer: string },
+    ) {
+      const sub = { callback, offer: message.offer, unsubscribed: false };
+      subs.push(sub);
+      return async () => {
+        sub.unsubscribed = true;
+      };
+    },
+    async sendMessagePromise(msg: { session_id?: string }) {
+      stopped.push(msg.session_id);
+    },
+    close() {},
+  } as unknown as Connection;
+  const release = async (i: number) => {
+    const peer = new RTCPeerConnection({
+      codecs: { video: [useH264()], audio: [useOPUS()] },
+    });
+    cleanups.push(() => peer.close());
+    peer.addTransceiver(new MediaStreamTrack({ kind: "video" }), {
+      direction: "sendonly",
+    });
+    peer.addTransceiver(new MediaStreamTrack({ kind: "audio" }), {
+      direction: "sendonly",
+    });
+    await peer.setRemoteDescription({ type: "offer", sdp: subs[i].offer });
+    await peer.setLocalDescription(await peer.createAnswer());
+    subs[i].callback({ type: "session", session_id: `s${i}` });
+    subs[i].callback({ type: "answer", answer: sdpOf(peer) });
+  };
+  return { connect: async () => conn, subs, stopped, release };
+}
+
+describe("WebRtcBridge late HA answer", () => {
+  async function controllerOffer() {
+    const peer = h264Peer();
+    cleanups.push(() => peer.close());
+    return makeControllerOffer(peer);
+  }
+
+  it("drops the HA subscription of a session ended before HA answered", async () => {
+    const ha = makeDeferredHa();
+    const bridge = new WebRtcBridge(
+      { haUrl: "http://ha", haToken: "t" },
+      { connect: ha.connect },
+    );
+    cleanups.push(() => bridge.close());
+    const pending = bridge.acceptControllerOffer(
+      1,
+      "camera.x",
+      await controllerOffer(),
+    );
+    const settled = pending.catch((e: Error) => e);
+    await waitFor(() => ha.subs.length === 1, 5000);
+    await bridge.endSession(1);
+
+    await ha.release(0);
+    expect(await settled).toBeInstanceOf(Error);
+    expect(ha.subs[0].unsubscribed).toBe(true);
+    expect(ha.stopped).toContain("s0");
+  });
+
+  it("keeps the newer offer when the replaced one gets its answer late", async () => {
+    const ha = makeDeferredHa();
+    const bridge = new WebRtcBridge(
+      { haUrl: "http://ha", haToken: "t" },
+      { connect: ha.connect },
+    );
+    cleanups.push(() => bridge.close());
+    const first = bridge
+      .acceptControllerOffer(1, "camera.x", await controllerOffer())
+      .catch((e: Error) => e);
+    await waitFor(() => ha.subs.length === 1, 5000);
+    const second = bridge.acceptControllerOffer(
+      1,
+      "camera.x",
+      await controllerOffer(),
+    );
+    await waitFor(() => ha.subs.length === 2, 5000);
+
+    await ha.release(0);
+    expect(await first).toBeInstanceOf(Error);
+    expect(ha.subs[0].unsubscribed).toBe(true);
+    expect(ha.subs[1].unsubscribed).toBe(false);
+
+    await ha.release(1);
+    expect(await second).toContain("m=video");
+    expect(ha.subs[1].unsubscribed).toBe(false);
+    expect(ha.stopped).not.toContain("s1");
+  });
+});

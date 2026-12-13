@@ -540,3 +540,74 @@ describe("BridgeService refreshAll", () => {
     expect(c.start).toHaveBeenCalledOnce();
   });
 });
+
+describe("BridgeService first refresh", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("lists a bridge whose first refresh throws as failed and starts it after a fixing update", async () => {
+    vi.spyOn(Logger.prototype, "error").mockImplementation(() => {});
+    const log = { info() {}, warn: vi.fn(), error: vi.fn(), debug() {} };
+    const refreshDevices = vi.fn(async (): Promise<boolean> => {
+      throw new Error("Filter pattern takes too long to evaluate");
+    });
+    const data = { id: "a", name: "a", port: 5540, basicInformation: {} };
+    // the real Bridge start path against a bridge whose refresh throws
+    const bridge = Object.create(Bridge.prototype);
+    Object.assign(bridge, {
+      log,
+      dataProvider: {
+        ...data,
+        update() {},
+        withMetadata: (status: { code: string; reason?: string }) => ({
+          ...data,
+          status: status.code,
+          statusReason: status.reason,
+        }),
+      },
+      server: {
+        construction: { ready: Promise.resolve() },
+        env: { maybeGet: () => undefined },
+        cancel: async () => {},
+      },
+      status: { code: "stopped" },
+      lastSyncedStates: new Map(),
+      autoForceSyncTimer: null,
+      commissioningCheckTimer: null,
+      sessions: { stop() {}, closeActiveSessions: async () => {} },
+      endpointManager: {
+        root: { parts: [] },
+        failedEntities: [],
+        refreshDevices,
+        stopObserving() {},
+        stopPlugins: async () => {},
+      },
+    });
+    const svc = new BridgeService(
+      {
+        bridges: [data],
+        add: vi.fn(async () => {}),
+        remove: vi.fn(),
+      } as unknown as BridgeStorage,
+      {
+        create: async () => {
+          await (bridge as Bridge).initialize();
+          return bridge;
+        },
+      } as unknown as BridgeFactory,
+      { basicInformation: {}, autoRecovery: false } as BridgeServiceProps,
+    );
+    await svc.construction;
+    await svc.startAll();
+
+    expect(svc.bridges).toEqual([bridge]);
+    expect(svc.get("a")?.data.status).toBe("failed");
+    expect(svc.get("a")?.data.statusReason).toContain("Filter pattern");
+
+    refreshDevices.mockResolvedValue(true);
+    const start = vi.spyOn(bridge as Bridge, "start").mockResolvedValue();
+    await svc.update({ ...data, filter: { include: [], exclude: [] } });
+    expect(start).toHaveBeenCalledOnce();
+  });
+});

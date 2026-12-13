@@ -336,6 +336,32 @@ describe("buildSupportedModes room ids", () => {
     ]);
   });
 
+  it("keeps every mode that fits and gives high and string ids a free one", () => {
+    const modes = buildSupportedModes({
+      rooms: { "0": "Den", "16": "Kitchen", "155": "Attic", "156": "Loft" },
+    } as VacuumDeviceAttributes);
+    expect(modes.map((m) => [m.mode, m.label])).toEqual([
+      [0, "Idle"],
+      [1, "Cleaning"],
+      [255, "Attic"],
+      [100, "Den"],
+      [116, "Kitchen"],
+      [254, "Loft"],
+    ]);
+    const named = buildSupportedModes({
+      rooms: [
+        { id: 16, name: "Kitchen" },
+        { id: "studio", name: "Studio" },
+      ],
+    } as VacuumDeviceAttributes);
+    expect(named.map((m) => [m.mode, m.label])).toEqual([
+      [0, "Idle"],
+      [1, "Cleaning"],
+      [116, "Kitchen"],
+      [238, "Studio"],
+    ]);
+  });
+
   it("warns once per skip list when vacuums are built alternately", () => {
     const warn = vi
       .spyOn(Logger.prototype, "warn")
@@ -480,6 +506,30 @@ describe("dispatchRoomClean", () => {
     );
     expect(JSON.parse(data.payload).segment_ids).toEqual(["3"]);
     expect(pending).toEqual([]);
+  });
+
+  it("valetudo: a renamed entity uses the mapped identifier", () => {
+    const { action } = run(
+      { rooms: { "16": "Kitchen" } },
+      { entityId: "vacuum.roboter", valetudoIdentifier: "RobotX" },
+      "vacuum.roboter",
+      [16],
+    );
+    expect(action?.action).toBe("mqtt.publish");
+    const data = action?.data as { topic: string; payload: string };
+    expect(data.topic).toBe(
+      "valetudo/RobotX/MapSegmentationCapability/clean/set",
+    );
+    expect(JSON.parse(data.payload).segment_ids).toEqual(["16"]);
+  });
+
+  it("valetudo: drops a segment id the vacuum does not have", () => {
+    const rooms = { rooms: { "3": "A", "4": "B" } };
+    const { action } = run(rooms, undefined, "vacuum.valetudo_robot", [3, 9]);
+    const data = action?.data as { payload: string };
+    expect(JSON.parse(data.payload).segment_ids).toEqual(["3"]);
+    const stale = run(rooms, undefined, "vacuum.valetudo_robot", [9]);
+    expect(stale.action).toBeUndefined();
   });
 
   it("dreame: clean_segment plus multi-floor pre-select through the seam", () => {
@@ -763,6 +813,65 @@ describe("run mode config cleanRoom", () => {
     expect(calls).toEqual([]);
   });
 
+  it("valetudo: a renamed entity uses the mapped identifier", () => {
+    const { action } = clean(
+      "vacuum.roboter",
+      { rooms: { "16": "Kitchen" } },
+      ROOM_MODE_BASE + 16,
+      { valetudoIdentifier: "RobotX" },
+    );
+    expect(action).toMatchObject({
+      action: "mqtt.publish",
+      data: { topic: "valetudo/RobotX/MapSegmentationCapability/clean/set" },
+    });
+  });
+
+  it("valetudo: sends nothing for a mode of an unknown room", () => {
+    const { action } = clean(
+      "vacuum.valetudo_robot",
+      { rooms: { "3": "A" } },
+      ROOM_MODE_BASE + 7,
+    );
+    expect(action).toBeUndefined();
+  });
+
+  it("dreame: a floor-2 room mode cleans the original segment id", () => {
+    const attributes = {
+      rooms: {
+        Ground: [
+          { id: 1, name: "Kitchen" },
+          { id: 2, name: "Hall" },
+        ],
+        Upper: [
+          { id: 1, name: "Bedroom" },
+          { id: 2, name: "Bath" },
+        ],
+      },
+    };
+    const modes = buildSupportedModes(attributes as VacuumDeviceAttributes);
+    expect(modes.map((m) => [m.mode, m.label])).toEqual([
+      [0, "Idle"],
+      [1, "Cleaning"],
+      [173, "Bath"],
+      [174, "Bedroom"],
+      [102, "Hall"],
+      [101, "Kitchen"],
+    ]);
+    const { action } = clean(
+      "vacuum.dreame_x",
+      attributes,
+      173,
+      {},
+      {
+        "select.dreame_x_selected_map": { state: "Upper", attributes: {} },
+      },
+    );
+    expect(action).toEqual({
+      action: "dreame_vacuum.vacuum_clean_segment",
+      data: { segments: 2 },
+    });
+  });
+
   it("sends nothing for an integration without a room clean", () => {
     const { action } = clean(
       "vacuum.mystery",
@@ -811,7 +920,7 @@ describe("run mode config cleanRoom", () => {
     const { action, calls } = clean(
       "vacuum.dreame_x",
       twoMaps,
-      ROOM_MODE_BASE + toAreaId(10001),
+      174,
       { selectedMapEntity: "select.robot_selected_map" },
       { "select.robot_selected_map": { state: "Ground", attributes: {} } },
     );

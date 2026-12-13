@@ -24,6 +24,17 @@ export const bridgeMigrations: Record<
 };
 export const BRIDGE_SCHEMA_VERSION = 6;
 
+// Keys of this context and directory names below the storage location
+export const RESERVED_BRIDGE_IDS: ReadonlySet<string> = new Set([
+  "app",
+  "backups",
+  "bridge-icons",
+  "device-images",
+  "ids",
+  "plugin-packages",
+  "version",
+]);
+
 // Bridge.data adds runtime state (status, pairing codes, fabrics) to the
 // config. Only the config belongs in the store and in backups.
 const bridgeDataKeys: Record<keyof BridgeData, true> = {
@@ -76,12 +87,7 @@ export class BridgeStorage extends Service {
 
   private async save(data: BridgeData): Promise<void> {
     const bridge = pick(data, Object.keys(bridgeDataKeys)) as BridgeData;
-    // "ids" and "version" are this context's own keys
-    if (
-      typeof bridge.id !== "string" ||
-      bridge.id === "ids" ||
-      bridge.id === "version"
-    ) {
+    if (typeof bridge.id !== "string" || RESERVED_BRIDGE_IDS.has(bridge.id)) {
       throw new Error(`Invalid bridge id: ${bridge.id}`);
     }
     const idx = this._bridges.findIndex((b) => b.id === bridge.id);

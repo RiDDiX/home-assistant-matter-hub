@@ -486,6 +486,8 @@ export function EntityMappingSection({ bridgeId }: EntityMappingSectionProps) {
           currentMapping={editingEntity.config}
           onSave={handleSave}
           onClose={handleClose}
+          existingMappings={mappingsList}
+          onEditExisting={(c) => handleEditMapping(c.entityId, c)}
         />
       )}
 

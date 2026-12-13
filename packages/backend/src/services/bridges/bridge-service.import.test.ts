@@ -58,6 +58,17 @@ async function makeService(stored: BridgeData[]) {
 }
 
 describe("BridgeService.importBridge", () => {
+  it("rejects a reserved id before building a bridge", async () => {
+    const { svc, add, factory } = await makeService([]);
+
+    await expect(svc.importBridge(bridgeData("backups", 5545))).rejects.toThrow(
+      "Invalid bridge id",
+    );
+    expect(factory.create).not.toHaveBeenCalled();
+    expect(add).not.toHaveBeenCalled();
+    expect(svc.bridges).toHaveLength(0);
+  });
+
   it("adds, stores and starts a new bridge without a restart", async () => {
     const { svc, add, changed } = await makeService([bridgeData("a", 5540)]);
 
