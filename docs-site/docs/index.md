@@ -713,7 +713,10 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
-**Alpha is currently level with Stable (v2.1.1).** All alpha work up to the latest pre-release has been promoted into v2.1.1. New alpha work continues from the next pre-release tag (v2.2.0-alpha.1036) onward and will appear here as development progresses.
+**v2.2.0-alpha.1036:**
+- **Several PINs per lock**: controllers that support it can set up to ten users with one PIN each on a lock whose PIN is kept by HAMH. The Lock Credentials page lists these PINs and can disable or delete each one. Any paired controller can remove a user or PIN, and a PIN that is already in use on the lock is rejected. Locks that program a keypad slot keep one PIN. See [Several PINs](./devices/lock.md#several-pins) ([#583](https://github.com/RiDDiX/home-assistant-matter-hub/pull/583), thanks @Wheemer).
+- **Wrong code lockout**: wrong PINs that arrive at the same moment are now counted one by one, so the lockout after three wrong codes holds.
+- **Disabled lock users**: a user that a controller disables keeps its PIN, but the PIN no longer unlocks.
 
 </details>
 

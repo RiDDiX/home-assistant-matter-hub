@@ -19,15 +19,15 @@ Home Assistant `lock` entities are mapped to Matter **DoorLock** devices with PI
 
 ## PIN Credentials
 
-You can configure PIN codes through the **Entity Mapping** UI to require a code when unlocking from a Matter controller.
+You can set one PIN code per lock on the **Lock Credentials** page to require a code when unlocking from a Matter controller.
 
 ### Setup
 
-1. Go to your Bridge in the Dashboard
-2. Find your lock entity
-3. Click **Edit Mapping**
-4. In the **PIN Credentials** section, add one or more PIN codes
-5. Save the mapping
+1. Open the **Lock Credentials** page
+2. Click **Add Lock Credential**
+3. Pick your lock entity
+4. Enter the PIN code and, if you like, a name
+5. Save
 
 When PIN credentials are configured, controllers will prompt for a code before unlocking. The PIN is validated by the bridge, only matching codes will trigger the `lock.unlock` action in HA.
 
@@ -45,6 +45,18 @@ After commissioning a lock with PIN support, Apple Home may show a one-time "Set
 
 For a lock without a keypad, turn on **Lock has no keypad** in the entity mapping (`lockWithoutPin`). HAMH then exposes the lock without the User and PIN features, so controllers offer no access code setup. Lock, unlock and unlatch keep working. Controllers can keep the old features cached; if the prompt stays, remove the lock in the controller app and pair again. Locks without this setting are unchanged. Available since v2.0.59 (v2.1.0-alpha.925).
 
+### Several PINs
+
+New in v2.2.0-alpha.1036. Earlier versions, including Stable up to v2.1.1, keep one PIN per lock.
+
+Controllers that support it can set up to ten users on a lock whose PINs are kept by HAMH, each user with one PIN. A PIN that already exists stays user 1. Any of the enabled PINs unlocks the lock.
+
+The **Lock Credentials** page lists the PINs set by controllers and can disable or delete each one. Adding or changing a PIN on that page applies to user 1.
+
+Any paired controller can remove any user or PIN. Matter does not tie removal to the controller that created it. A user that a controller disables keeps its PIN, but that PIN no longer unlocks. When no enabled PIN is left, remote unlock needs no PIN, as before.
+
+A lock that programs a physical keypad slot (`lockUsercodeService`) still has one PIN. Older HAMH versions know one PIN per lock. After a downgrade an older version keeps the PIN of user 1. If there is no user 1, it keeps one of the other PINs.
+
 ### Programming the physical lock (opt-in)
 
 By default the PIN lives only in HAMH. It gates remote unlock at the bridge and is never written to the lock hardware.
@@ -58,7 +70,7 @@ If you want a code that a controller sets or clears to also land on the physical
 
 The clear call is derived from the set service (`zwave_js.clear_lock_usercode`, `zha.clear_lock_user_code`). The slot number is passed verbatim; it defaults to `1` when only the service is set. The service targets the lock entity, so no separate target is needed.
 
-The physical program runs before the stored credential changes: a code the lock rejects fails the controller's command instead of being stored, and a clear the lock refuses keeps the credential instead of reporting it gone. This is independent of `disableLockPin`. Removing a user clears the physical slot also when the PIN was disabled in the web UI, and "clear all PIN credentials" (credential index 0xFFFE) clears the PIN.
+The physical program runs before the stored credential changes: a code the lock rejects fails the controller's command instead of being stored, and a clear the lock refuses keeps the credential instead of reporting it gone. This is independent of `disableLockPin`. Removing a user clears the physical slot also when the PIN was disabled in the web UI, and "clear all PIN credentials" (credential index 0xFFFE) clears all PINs.
 
 ## Unlatch (Unbolting)
 

@@ -387,23 +387,41 @@ Base path: `/api/lock-credentials`
 
 ### GET /api/lock-credentials
 
-Get all lock credentials.
+Get all lock credentials: every user slot of every lock. Each entry carries `slot` (`1` is the PIN set in the web UI, `2` to `10` were set by a Matter controller) and an optional `userName`. Slots above `1`, `userName` and the `slot` query parameter exist since v2.2.0-alpha.1036.
 
 ### GET /api/lock-credentials/:entityId
 
-Get credential for a specific lock entity.
+Get credential for a specific lock entity. Returns `404` when the slot holds no credential.
+
+**Query Parameters:**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `slot` | number | 1 | User slot (1-10), anything else returns `400` |
 
 ### PUT /api/lock-credentials/:entityId
 
-Create or update a lock credential (PIN code).
+Create or update a lock credential (PIN code). Always sets slot 1. Returns `400` with `PIN is already used by another user of this lock` when another slot of the lock has the same PIN.
 
 ### PATCH /api/lock-credentials/:entityId/enabled
 
 Enable or disable a lock credential.
 
+**Query Parameters:**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `slot` | number | 1 | User slot (1-10), anything else returns `400` |
+
 ### DELETE /api/lock-credentials/:entityId
 
 Delete a lock credential.
+
+**Query Parameters:**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `slot` | number | 1 | User slot (1-10), anything else returns `400` |
 
 ---
 
