@@ -134,10 +134,10 @@
     "authDisabled": "Authentication disabled.",
     "authRemoveFailed": "Failed to remove auth settings",
     "authTitle": "Authentication",
-    "authEnabled": "Authentication enabled. The browser will prompt you to log in on the next request.",
+    "authEnabled": "Authentication enabled. Outside the Home Assistant sidebar, the browser will prompt you to log in on the next request.",
     "authEnabledFor": "Authentication is currently enabled for user \"{{username}}\". Enter a new password to change it, or remove authentication entirely.",
     "authFromEnv": "Authentication is configured via environment variables (<code>HAMH_HTTP_AUTH_USERNAME</code> / <code>HAMH_HTTP_AUTH_PASSWORD</code>). Remove the environment variables to manage authentication from here.",
-    "authLockedOut": "If you get locked out, delete the settings from the storage directory or set <code>HAMH_HTTP_AUTH_USERNAME</code> / <code>HAMH_HTTP_AUTH_PASSWORD</code> environment variables in your Docker Compose file to regain access."
+    "authLockedOut": "Locked out? With the Home Assistant add-on, open HAMH from the Home Assistant sidebar, which uses your Home Assistant login. Otherwise stop HAMH, delete <code>app/settings.data</code> in the storage directory (<code>/data</code> in Docker) and start it again, or set <code>HAMH_HTTP_AUTH_USERNAME</code> / <code>HAMH_HTTP_AUTH_PASSWORD</code>."
   },
   "dashboard": {
     "title": "Dashboard",

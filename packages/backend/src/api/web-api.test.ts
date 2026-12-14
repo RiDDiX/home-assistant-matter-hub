@@ -266,12 +266,16 @@ describe("WebApi auth", () => {
   it.each([
     "x-forwarded-prefix",
     "x-ingress-path",
-  ])("keeps the env credentials for a spoofed %s", async (header) => {
+  ])("keeps the login for a spoofed %s", async (header) => {
     vi.stubEnv("SUPERVISOR_TOKEN", "token");
-    const host = await serve(["127.0.0.1", "::1"]);
     const headers = { [header]: "/api/hassio_ingress/abc" };
-    expect(await get(host, "/api/settings/auth", undefined, headers)).toBe(401);
-    expect(await upgrade(host, undefined, headers)).toBe(401);
+    for (const stored of [false, true]) {
+      const host = await serve(["127.0.0.1", "::1"], { stored });
+      expect(await get(host, "/api/settings/auth", undefined, headers)).toBe(
+        401,
+      );
+      expect(await upgrade(host, undefined, headers)).toBe(401);
+    }
   });
 
   it("redirects the root to the base path under the proxy prefix", async () => {
@@ -284,8 +288,7 @@ describe("WebApi auth", () => {
     expect(await location({ "x-forwarded-prefix": "/i" })).toBe("/i/b");
   });
 
-  it("still challenges ingress with stored settings auth", async () => {
-    ingress.forced = true;
+  it("lets supervisor ingress skip the stored settings login (#585)", async () => {
     const host = await serve(undefined, { stored: true });
     expect(await get(host, "/api/settings/auth")).toBe(401);
     expect(await get(host, "/api/settings/auth", basic("user", "pass"))).toBe(
@@ -293,6 +296,9 @@ describe("WebApi auth", () => {
     );
     expect(await upgrade(host)).toBe(401);
     expect(await upgrade(host, basic("user", "pass"))).toBe(true);
+    ingress.forced = true;
+    expect(await get(host, "/api/settings/auth")).toBe(200);
+    expect(await upgrade(host)).toBe(true);
   });
 
   it("refuses to change env credentials from the ui", async () => {
