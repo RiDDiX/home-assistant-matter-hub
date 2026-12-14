@@ -45,6 +45,22 @@ export async function updateLockCredential(
   return parseJsonResponse(response);
 }
 
+export async function renameLockCredential(
+  credential: SanitizedCredential,
+  name: string,
+): Promise<SanitizedCredential> {
+  const response = await fetch(
+    `api/lock-credentials/${encodeURIComponent(credential.entityId)}/name?slot=${credential.slot}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, updatedAt: credential.updatedAt }),
+    },
+  );
+  await assertOk(response, "Failed to rename lock credential");
+  return parseJsonResponse(response);
+}
+
 export async function toggleLockCredentialEnabled(
   entityId: string,
   enabled: boolean,

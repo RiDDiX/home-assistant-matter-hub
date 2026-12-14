@@ -275,3 +275,37 @@ describe("LockCredentialStorage slot bounds", () => {
     expect(last()).toEqual([]);
   });
 });
+
+it("renames only the selected slot when two slots share a Matter user ID", async () => {
+  const record = { ...hashed, userUniqueId: 42 };
+  const { storage, written } = await load({
+    version: 3,
+    credentials: [
+      { ...record, slot: 1 },
+      { ...record, slot: 2, credentialIndex: 5 },
+    ],
+  });
+  const before = storage.getCredential(hashed.entityId, 2)!;
+  const renamed = await storage.renameCredential(
+    hashed.entityId,
+    2,
+    " Guest ",
+    before.updatedAt,
+  );
+  expect(renamed).toEqual({
+    ...before,
+    name: "Guest",
+    updatedAt: expect.any(Number),
+  });
+  expect(
+    await storage.renameCredential(
+      hashed.entityId,
+      2,
+      "Stale",
+      before.updatedAt,
+    ),
+  ).toBe("stale");
+  const { storage: reloaded } = await load(written.at(-1));
+  expect(reloaded.getCredential(hashed.entityId, 2)).toEqual(renamed);
+  expect(reloaded.getCredential(hashed.entityId, 1)?.name).toBeUndefined();
+});

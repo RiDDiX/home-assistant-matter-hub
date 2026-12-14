@@ -704,6 +704,8 @@
   "lockCredentials": {
     "title": "Lock Credentials",
     "addCredential": "Add Lock Credential",
+    "renameCredential": "Set display name",
+    "renameHelp": "Set a local display name. Leave blank to use the controller's name.",
     "editCredential": "Edit Lock Credential",
     "lockEntityId": "Lock Entity ID",
     "lockEntityHelperText": "The Home Assistant entity ID of the lock",

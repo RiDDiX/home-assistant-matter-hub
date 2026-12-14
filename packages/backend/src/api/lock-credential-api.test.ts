@@ -195,3 +195,46 @@ describe("slots", () => {
     expect(setCredential).not.toHaveBeenCalled();
   });
 });
+
+describe("PATCH /:entityId/name", () => {
+  it("names the requested slot without a PIN and sanitizes the response", async () => {
+    const renameCredential = vi
+      .fn()
+      .mockResolvedValue({ ...stored, slot: 7, name: "Guest" });
+    const response = await request(
+      { renameCredential },
+      "PATCH",
+      "lock.front/name?slot=7",
+      {
+        name: "Guest",
+        updatedAt: 1,
+      },
+    );
+    expect(response.status).toBe(200);
+    expect(renameCredential).toHaveBeenCalledWith("lock.front", 7, "Guest", 1);
+    const body = await response.json();
+    expect(body).toMatchObject({ slot: 7, name: "Guest", hasPinCode: true });
+    expect(body).not.toHaveProperty("pinCodeHash");
+    expect(body).not.toHaveProperty("pinCodeSalt");
+  });
+
+  it("requires an explicit slot and returns a conflict for a stale edit", async () => {
+    const renameCredential = vi.fn().mockResolvedValue("stale");
+    const body = { name: "Guest", updatedAt: 1 };
+    const missingSlot = await request(
+      { renameCredential },
+      "PATCH",
+      "lock.front/name",
+      body,
+    );
+    expect(missingSlot.status).toBe(400);
+    expect(renameCredential).not.toHaveBeenCalled();
+    const stale = await request(
+      { renameCredential },
+      "PATCH",
+      "lock.front/name?slot=7",
+      body,
+    );
+    expect(stale.status).toBe(409);
+  });
+});

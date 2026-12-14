@@ -207,6 +207,50 @@ export function lockCredentialApi(
     },
   );
 
+  // Rename any slot without requiring or reprogramming its PIN.
+  router.patch(
+    "/:entityId/name",
+    async (
+      req: Request<
+        { entityId: string },
+        unknown,
+        { name: string; updatedAt: number }
+      >,
+      res: Response<ReturnType<typeof sanitizeCredential> | { error: string }>,
+    ) => {
+      const slot = slotOf(req.query);
+      const { name, updatedAt } = req.body ?? {};
+      if (
+        req.query.slot === undefined ||
+        slot === undefined ||
+        typeof name !== "string" ||
+        name.trim().length > 128 ||
+        !Number.isSafeInteger(updatedAt) ||
+        updatedAt < 0
+      ) {
+        res.status(400).json({ error: "Invalid slot, name, or revision" });
+        return;
+      }
+      const credential = await lockCredentialStorage.renameCredential(
+        req.params.entityId,
+        slot,
+        name,
+        updatedAt,
+      );
+      if (credential === "stale") {
+        res.status(409).json({
+          error: "The credential changed. Refresh before renaming it.",
+        });
+        return;
+      }
+      if (!credential) {
+        res.status(404).json({ error: "Credential not found" });
+        return;
+      }
+      res.json(sanitizeCredential(credential));
+    },
+  );
+
   // Delete a lock credential
   router.delete(
     "/:entityId",
