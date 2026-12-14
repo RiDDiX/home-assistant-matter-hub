@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.1 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1036 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1037 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -710,6 +710,11 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1037:**
+- **PIN display names**: each PIN on the Lock Credentials page can get a display name, also a PIN set by a controller. The name is set or cleared without entering the PIN. It stays in HAMH; a controller reads it, cut to the Matter limit of 10 bytes, only for a PIN that has no name set by a controller. See [Several PINs](https://riddix.github.io/home-assistant-matter-hub/devices/lock#several-pins) ([#584](https://github.com/RiDDiX/home-assistant-matter-hub/pull/584), thanks @Wheemer).
+- **Login inside Home Assistant**: the web UI opened from the Home Assistant sidebar no longer asks for a login set in Settings, since Home Assistant already checks your login there. If that login locks you out, open HAMH from the sidebar and change or remove it in Settings. See [Installation](https://riddix.github.io/home-assistant-matter-hub/getting-started/installation) ([#585](https://github.com/RiDDiX/home-assistant-matter-hub/issues/585)).
+- **PIN removal**: a PIN whose removal could not be saved now stays in the list.
 
 **v2.2.0-alpha.1036:**
 - **Several PINs per lock**: controllers that support it can set up to ten users with one PIN each on a lock whose PIN is kept by HAMH. The Lock Credentials page lists these PINs and can disable or delete each one. Any paired controller can remove a user or PIN, and a PIN that is already in use on the lock is rejected. Locks that program a keypad slot keep one PIN. See [Several PINs](https://riddix.github.io/home-assistant-matter-hub/devices/lock#several-pins) ([#583](https://github.com/RiDDiX/home-assistant-matter-hub/pull/583), thanks @Wheemer).

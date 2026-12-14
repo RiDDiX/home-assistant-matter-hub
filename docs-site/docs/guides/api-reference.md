@@ -413,6 +413,16 @@ Enable or disable a lock credential.
 |-----------|------|---------|-------------|
 | `slot` | number | 1 | User slot (1-10), anything else returns `400` |
 
+### PATCH /api/lock-credentials/:entityId/name
+
+Set or clear the display name of a slot without its PIN. Exists since v2.2.0-alpha.1037. The body carries `name` (at most 128 characters, empty clears it) and the `updatedAt` of the credential as last read. Returns `409` when the credential changed since then and `404` when the slot holds no credential.
+
+**Query Parameters:**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `slot` | number | - | User slot (1-10), required, anything else returns `400` |
+
 ### DELETE /api/lock-credentials/:entityId
 
 Delete a lock credential.

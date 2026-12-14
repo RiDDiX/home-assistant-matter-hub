@@ -51,7 +51,7 @@ New in v2.2.0-alpha.1036. Earlier versions, including Stable up to v2.1.1, keep 
 
 Controllers that support it can set up to ten users on a lock whose PINs are kept by HAMH, each user with one PIN. A PIN that already exists stays user 1. Any of the enabled PINs unlocks the lock.
 
-The **Lock Credentials** page lists the PINs set by controllers and can disable or delete each one. Each PIN can get a display name there. The name stays in HAMH; a controller only sees it, cut to the Matter limit of 10 bytes, for a PIN that has no name set by a controller. Adding or changing a PIN on that page applies to user 1.
+The **Lock Credentials** page lists the PINs set by controllers and can disable or delete each one. Each PIN can get a display name there (since v2.2.0-alpha.1037). The name stays in HAMH; a controller only sees it, cut to the Matter limit of 10 bytes, for a PIN that has no name set by a controller. Adding or changing a PIN on that page applies to user 1.
 
 Any paired controller can remove any user or PIN. Matter does not tie removal to the controller that created it. A user that a controller disables keeps its PIN, but that PIN no longer unlocks. When no enabled PIN is left, remote unlock needs no PIN, as before.
 
