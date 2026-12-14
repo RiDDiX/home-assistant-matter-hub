@@ -140,9 +140,11 @@ Options:
 
 `--http-auth-username` and `--http-auth-password` go together. Since v2.1.0 the app stops at start with an error if only one of them is set. Older versions start without a login in that case.
 
-Since v2.1.0-alpha.1002, remote web access to standalone and Docker installs requires a login. Set `HAMH_HTTP_AUTH_USERNAME` and `HAMH_HTTP_AUTH_PASSWORD` before starting the app, or set a login in Settings by opening `http://localhost:8482` on the machine running HAMH. Usernames cannot contain a colon. Home Assistant ingress uses your Home Assistant login.
+Since v2.1.0-alpha.1002, remote web access to standalone and Docker installs requires a login. Set `HAMH_HTTP_AUTH_USERNAME` and `HAMH_HTTP_AUTH_PASSWORD` before starting the app, or set a login in Settings by opening `http://localhost:8482` on the machine running HAMH. Usernames cannot contain a colon. Home Assistant ingress uses your Home Assistant login and skips the HAMH login, since v2.2.0-alpha.1037 also one set in Settings.
 
 Without a login, other devices get a `403` and the log shows a warning at start. Addresses listed in `--http-ip-whitelist` get in without a login, see [Login handled by the proxy](../guides/reverse-proxy.md#login-handled-by-the-proxy). A login can only be removed in Settings from a device that still gets in afterwards.
+
+If a login set in Settings locks you out: with the Home Assistant add-on on v2.2.0-alpha.1037 or later, open HAMH from the Home Assistant sidebar and change or remove the login in Settings. Otherwise set `HAMH_HTTP_AUTH_USERNAME` and `HAMH_HTTP_AUTH_PASSWORD`, which replace the stored login, or stop HAMH, delete `app/settings.data` in the storage directory (`/data` in Docker) and start it again. That file also holds the backup, auto recovery and ignored controller settings, which go back to their defaults.
 
 Each of those configuration options can be configured via environment variables, too. Simply prefix them with `HAMH_`
 and write them in capslock with underscores (e.g. `HAMH_MDNS_NETWORK_INTERFACE`).
