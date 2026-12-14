@@ -346,7 +346,7 @@ export class WebApi extends Service {
         return next();
       }
       if (envMiddleware) {
-        return this.skipsEnvAuth(req) ? next() : envMiddleware(req, res, next);
+        return this.skipsLogin(req) ? next() : envMiddleware(req, res, next);
       }
       if (!this.settingsStorage.auth) {
         if (this.allowsAnonymousAdmin(req)) return next();
@@ -354,7 +354,7 @@ export class WebApi extends Service {
           .status(403)
           .send("Configure HTTP authentication to access HAMH remotely.");
       }
-      return storageMiddleware(req, res, next);
+      return this.skipsLogin(req) ? next() : storageMiddleware(req, res, next);
     };
   }
 
@@ -396,13 +396,9 @@ export class WebApi extends Service {
     );
   }
 
-  // HA already authenticates ingress, the add-on sets env credentials only to
-  // guard local clients.
-  private skipsEnvAuth(req: http.IncomingMessage): boolean {
-    return (
-      this.props.auth !== undefined &&
-      isSupervisorIngress(req.headers, req.socket.remoteAddress)
-    );
+  // HA already authenticates ingress, a HAMH login only guards other clients.
+  private skipsLogin(req: http.IncomingMessage): boolean {
+    return isSupervisorIngress(req.headers, req.socket.remoteAddress);
   }
 
   // Same credentials as the http middleware, for upgrades that skip Express.
@@ -461,7 +457,7 @@ export class WebApi extends Service {
       this.props.allowedHosts,
       (header, req) =>
         this.props.auth || this.settingsStorage.auth
-          ? this.skipsEnvAuth(req) || this.verifyAuthorization(header)
+          ? this.skipsLogin(req) || this.verifyAuthorization(header)
           : this.allowsAnonymousAdmin(req),
     );
   }
