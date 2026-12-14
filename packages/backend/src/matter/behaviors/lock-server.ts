@@ -21,6 +21,7 @@ import {
   MAX_PIN_SLOTS,
 } from "../../services/storage/lock-credential-storage.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
+import { trimToLength } from "../../utils/trim-to-length.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
 
@@ -316,7 +317,11 @@ export function buildGetUserResponse(
   const hasPin = !!credential.pinCodeHash;
   return {
     userIndex: slot,
-    userName: credential.userName ?? credential.name ?? "PIN User",
+    // Matter caps userName at 10 bytes, the local name can be longer
+    userName:
+      credential.userName ??
+      trimToLength(credential.name, 10, "") ??
+      "PIN User",
     userUniqueId: credential.userUniqueId ?? slot,
     userStatus:
       hasPin && !credential.enabled

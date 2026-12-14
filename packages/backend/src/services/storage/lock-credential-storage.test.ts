@@ -272,6 +272,72 @@ describe("LockCredentialStorage slot bounds", () => {
     await expect(storage.deleteCredential("lock.side")).rejects.toThrow();
     fail = false;
     await storage.deleteCredential("lock.front");
-    expect(last()).toEqual([]);
+    expect(last()).toEqual(["lock.side"]);
   });
+});
+
+describe("LockCredentialStorage.deleteCredential", () => {
+  it("skips a missing slot and keeps the entry when the write fails", async () => {
+    const written: unknown[] = [];
+    let fail = false;
+    const storage = new LockCredentialStorage({
+      createContext: () => ({
+        get: async () => ({ version: 3, credentials: [hashed] }),
+        set: async (_key: string, value: unknown) => {
+          if (fail) throw new Error("disk full");
+          written.push(value);
+        },
+      }),
+    } as unknown as AppStorage);
+    await storage.construction;
+    const seen: string[] = [];
+    storage.changed.on((entityId) => {
+      seen.push(entityId);
+    });
+
+    await storage.deleteCredential("lock.front", 2);
+    expect(written).toEqual([]);
+    expect(seen).toEqual([]);
+
+    fail = true;
+    await expect(storage.deleteCredential("lock.front")).rejects.toThrow(
+      "disk full",
+    );
+    expect(storage.getCredential("lock.front")).toEqual(hashed);
+    expect(seen).toEqual([]);
+  });
+});
+
+it("renames only the selected slot when two slots share a Matter user ID", async () => {
+  const record = { ...hashed, userUniqueId: 42 };
+  const { storage, written } = await load({
+    version: 3,
+    credentials: [
+      { ...record, slot: 1 },
+      { ...record, slot: 2, credentialIndex: 5 },
+    ],
+  });
+  const before = storage.getCredential(hashed.entityId, 2)!;
+  const renamed = await storage.renameCredential(
+    hashed.entityId,
+    2,
+    " Guest ",
+    before.updatedAt,
+  );
+  expect(renamed).toEqual({
+    ...before,
+    name: "Guest",
+    updatedAt: expect.any(Number),
+  });
+  expect(
+    await storage.renameCredential(
+      hashed.entityId,
+      2,
+      "Stale",
+      before.updatedAt,
+    ),
+  ).toBe("stale");
+  const { storage: reloaded } = await load(written.at(-1));
+  expect(reloaded.getCredential(hashed.entityId, 2)).toEqual(renamed);
+  expect(reloaded.getCredential(hashed.entityId, 1)?.name).toBeUndefined();
 });

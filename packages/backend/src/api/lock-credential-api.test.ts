@@ -77,6 +77,18 @@ describe("PUT /:entityId", () => {
     expect(res.status).toBe(400);
     expect(setCredential).not.toHaveBeenCalled();
   });
+
+  it("rejects a long name, a control character, or a non-string name", async () => {
+    const setCredential = vi.fn().mockResolvedValue(stored);
+    for (const name of ["a".repeat(129), "Gue\nst", 5]) {
+      const res = await request({ setCredential }, "PUT", "lock.front", {
+        pinCode: "1234",
+        name,
+      });
+      expect(res.status).toBe(400);
+    }
+    expect(setCredential).not.toHaveBeenCalled();
+  });
 });
 
 describe("PATCH /:entityId/enabled", () => {
@@ -193,5 +205,77 @@ describe("slots", () => {
       "PIN is already used by another user of this lock",
     );
     expect(setCredential).not.toHaveBeenCalled();
+  });
+});
+
+describe("PATCH /:entityId/name", () => {
+  it("names the requested slot without a PIN and sanitizes the response", async () => {
+    const renameCredential = vi
+      .fn()
+      .mockResolvedValue({ ...stored, slot: 7, name: "Guest" });
+    const response = await request(
+      { renameCredential },
+      "PATCH",
+      "lock.front/name?slot=7",
+      {
+        name: "Guest",
+        updatedAt: 1,
+      },
+    );
+    expect(response.status).toBe(200);
+    expect(renameCredential).toHaveBeenCalledWith("lock.front", 7, "Guest", 1);
+    const body = await response.json();
+    expect(body).toMatchObject({ slot: 7, name: "Guest", hasPinCode: true });
+    expect(body).not.toHaveProperty("pinCodeHash");
+    expect(body).not.toHaveProperty("pinCodeSalt");
+  });
+
+  it("requires an explicit slot and returns a conflict for a stale edit", async () => {
+    const renameCredential = vi.fn().mockResolvedValue("stale");
+    const body = { name: "Guest", updatedAt: 1 };
+    const missingSlot = await request(
+      { renameCredential },
+      "PATCH",
+      "lock.front/name",
+      body,
+    );
+    expect(missingSlot.status).toBe(400);
+    expect(renameCredential).not.toHaveBeenCalled();
+    const stale = await request(
+      { renameCredential },
+      "PATCH",
+      "lock.front/name?slot=7",
+      body,
+    );
+    expect(stale.status).toBe(409);
+  });
+
+  it("rejects a bad name or revision and answers 404 for a missing slot", async () => {
+    const renameCredential = vi.fn().mockResolvedValue(undefined);
+    for (const body of [
+      { name: 5, updatedAt: 1 },
+      { name: "a".repeat(129), updatedAt: 1 },
+      { name: "Gue\u0007st", updatedAt: 1 },
+      { name: "Guest" },
+      { name: "Guest", updatedAt: -1 },
+      { name: "Guest", updatedAt: 1.5 },
+    ]) {
+      const res = await request(
+        { renameCredential },
+        "PATCH",
+        "lock.front/name?slot=7",
+        body,
+      );
+      expect(res.status).toBe(400);
+    }
+    expect(renameCredential).not.toHaveBeenCalled();
+
+    const missing = await request(
+      { renameCredential },
+      "PATCH",
+      "lock.front/name?slot=7",
+      { name: "Guest", updatedAt: 1 },
+    );
+    expect(missing.status).toBe(404);
   });
 });

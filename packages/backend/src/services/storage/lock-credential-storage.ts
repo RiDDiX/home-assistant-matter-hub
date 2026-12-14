@@ -404,9 +404,47 @@ export class LockCredentialStorage extends Service {
   }
 
   async deleteCredential(entityId: string, slot = 1): Promise<void> {
-    this.credentials.delete(this.key(entityId, slot));
-    await this.persist();
+    const key = this.key(entityId, slot);
+    const credential = this.credentials.get(key);
+    if (!credential) return;
+    this.credentials.delete(key);
+    try {
+      await this.persist();
+    } catch (error) {
+      this.credentials.set(key, credential);
+      throw error;
+    }
     this.changed.emit(entityId);
+  }
+
+  /** Change the local display name without touching the Matter user or PIN. */
+  async renameCredential(
+    entityId: string,
+    slot: number,
+    name: string,
+    expectedUpdatedAt: number,
+  ): Promise<LockCredential | "stale" | undefined> {
+    return this.exclusive(entityId, async () => {
+      const credential = this.getCredential(entityId, slot);
+      if (!credential) return undefined;
+      if (credential.updatedAt !== expectedUpdatedAt) return "stale";
+
+      const key = this.key(entityId, slot);
+      const updated: LockCredential = {
+        ...credential,
+        name: name.trim() || undefined,
+        updatedAt: Math.max(Date.now(), credential.updatedAt + 1),
+      };
+      this.credentials.set(key, updated);
+      try {
+        await this.persist();
+      } catch (error) {
+        this.credentials.set(key, credential);
+        throw error;
+      }
+      this.changed.emit(entityId);
+      return updated;
+    });
   }
 
   /**

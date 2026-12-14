@@ -378,6 +378,31 @@ describe("buildGetUserResponse", () => {
     expect(response.creatorFabricIndex).toBe(2);
     expect(response.lastModifiedFabricIndex).toBe(2);
   });
+
+  it("cuts a local name to the 10 byte Matter userName limit", async () => {
+    const storage = new FakeStorage();
+    const userNameFor = async (name: string, userName?: string) => {
+      await storage.setCredential({
+        entityId: ENTITY,
+        pinCode: "1234",
+        name,
+        userName,
+      });
+      const response = buildGetUserResponse(makeEnv(storage), ENTITY, 1);
+      storage.credentials.clear();
+      return response.userName;
+    };
+
+    expect(await userNameFor("Grandma visiting")).toBe("Grandma vi");
+    const german = await userNameFor("Großmutter");
+    expect(Buffer.byteLength(german ?? "")).toBeLessThanOrEqual(10);
+    expect(german).toBe("Großmutte");
+    expect(await userNameFor("玄関の鍵を開ける家族")).toBe("玄関の");
+    expect(await userNameFor("Anna")).toBe("Anna");
+    expect(await userNameFor("Grandma visiting", "Apple Home")).toBe(
+      "Apple Home",
+    );
+  });
 });
 
 describe("buildGetCredentialStatusResponse", () => {

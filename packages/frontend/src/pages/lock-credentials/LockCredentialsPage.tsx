@@ -1,5 +1,6 @@
 import AddIcon from "@mui/icons-material/Add";
 import DeleteIcon from "@mui/icons-material/Delete";
+import EditIcon from "@mui/icons-material/Edit";
 import LockIcon from "@mui/icons-material/Lock";
 import SaveIcon from "@mui/icons-material/Save";
 import Alert from "@mui/material/Alert";
@@ -28,6 +29,7 @@ import { useTranslation } from "react-i18next";
 import {
   deleteLockCredential,
   fetchLockCredentials,
+  renameLockCredential,
   type SanitizedCredential,
   toggleLockCredentialEnabled,
   updateLockCredential,
@@ -42,6 +44,7 @@ interface CredentialDialogProps {
   initialEntityId?: string;
   initialName?: string;
   isEdit?: boolean;
+  renameOnly?: boolean;
 }
 
 const CredentialDialog = ({
@@ -51,6 +54,7 @@ const CredentialDialog = ({
   initialEntityId = "",
   initialName = "",
   isEdit = false,
+  renameOnly = false,
 }: CredentialDialogProps) => {
   const { t } = useTranslation();
   const [entityId, setEntityId] = useState(initialEntityId);
@@ -73,12 +77,12 @@ const CredentialDialog = ({
       setError(t("lockCredentials.entityRequired"));
       return;
     }
-    if (!pinCode) {
+    if (!renameOnly && !pinCode) {
       setError(t("lockCredentials.pinRequired"));
       return;
     }
     // The length bounds follow the lock's mapping, the API checks them.
-    if (!/^\d+$/.test(pinCode)) {
+    if (!renameOnly && !/^\d+$/.test(pinCode)) {
       setError(t("lockCredentials.pinDigitsOnly"));
       return;
     }
@@ -99,9 +103,11 @@ const CredentialDialog = ({
   return (
     <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
       <DialogTitle>
-        {isEdit
-          ? t("lockCredentials.editCredential")
-          : t("lockCredentials.addCredential")}
+        {renameOnly
+          ? t("lockCredentials.renameCredential")
+          : isEdit
+            ? t("lockCredentials.editCredential")
+            : t("lockCredentials.addCredential")}
       </DialogTitle>
       <DialogContent>
         <Box sx={{ display: "flex", flexDirection: "column", gap: 2, mt: 1 }}>
@@ -125,25 +131,32 @@ const CredentialDialog = ({
               margin="none"
             />
           )}
-          <TextField
-            label={t("lockCredentials.pinCode")}
-            type="password"
-            placeholder="1234"
-            value={pinCode}
-            onChange={(e) =>
-              setPinCode(e.target.value.replace(/\D/g, "").slice(0, 20))
-            }
-            fullWidth
-            helperText={t("lockCredentials.pinHelperText")}
-            inputProps={{ inputMode: "numeric", pattern: "[0-9]*" }}
-          />
+          {!renameOnly && (
+            <TextField
+              label={t("lockCredentials.pinCode")}
+              type="password"
+              placeholder="1234"
+              value={pinCode}
+              onChange={(e) =>
+                setPinCode(e.target.value.replace(/\D/g, "").slice(0, 20))
+              }
+              fullWidth
+              helperText={t("lockCredentials.pinHelperText")}
+              inputProps={{ inputMode: "numeric", pattern: "[0-9]*" }}
+            />
+          )}
           <TextField
             label={t("lockCredentials.nameOptional")}
             placeholder={t("lockCredentials.namePlaceholder")}
             value={name}
             onChange={(e) => setName(e.target.value)}
             fullWidth
-            helperText={t("lockCredentials.nameHelperText")}
+            helperText={t(
+              renameOnly
+                ? "lockCredentials.renameHelp"
+                : "lockCredentials.nameHelperText",
+            )}
+            slotProps={{ htmlInput: { maxLength: 128 } }}
           />
         </Box>
       </DialogContent>
@@ -172,6 +185,7 @@ export const LockCredentialsPage = () => {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editCredential, setEditCredential] =
     useState<SanitizedCredential | null>(null);
+  const [renameOnly, setRenameOnly] = useState(false);
 
   const loadCredentials = useCallback(async () => {
     setLoading(true);
@@ -197,6 +211,23 @@ export const LockCredentialsPage = () => {
     pinCode: string,
     name: string,
   ) => {
+    if (renameOnly && editCredential) {
+      const current =
+        credentials.find(
+          (c) =>
+            c.entityId === editCredential.entityId &&
+            c.slot === editCredential.slot,
+        ) ?? editCredential;
+      try {
+        await renameLockCredential(current, name);
+      } catch (err) {
+        // a retry then sends the current revision instead of the stale one
+        await loadCredentials();
+        throw err;
+      }
+      await loadCredentials();
+      return;
+    }
     const existing = credentials.find(
       (c) => c.entityId === entityId && c.slot === 1,
     );
@@ -243,12 +274,14 @@ export const LockCredentialsPage = () => {
     }
   };
 
-  const handleEdit = (credential: SanitizedCredential) => {
+  const handleEdit = (credential: SanitizedCredential, rename = false) => {
+    setRenameOnly(rename);
     setEditCredential(credential);
     setDialogOpen(true);
   };
 
   const handleAdd = () => {
+    setRenameOnly(false);
     setEditCredential(null);
     setDialogOpen(true);
   };
@@ -325,6 +358,7 @@ export const LockCredentialsPage = () => {
                   </ListItemIcon>
                   <ListItemText
                     primary={name || credential.entityId}
+                    slotProps={{ primary: { sx: { wordBreak: "break-word" } } }}
                     secondary={
                       <>
                         {name && (
@@ -367,8 +401,8 @@ export const LockCredentialsPage = () => {
                   divider={index < credentials.length - 1}
                   disablePadding={!matterSlot}
                   sx={{
-                    pr: matterSlot ? 15 : undefined,
-                    "& > .MuiListItemButton-root": { pr: 15 },
+                    pr: matterSlot ? 21 : undefined,
+                    "& > .MuiListItemButton-root": { pr: 21 },
                   }}
                   secondaryAction={
                     <Stack direction="row" alignItems="center" spacing={1}>
@@ -388,6 +422,14 @@ export const LockCredentialsPage = () => {
                             },
                           }}
                         />
+                      </Tooltip>
+                      <Tooltip title={t("lockCredentials.renameCredential")}>
+                        <IconButton
+                          onClick={() => handleEdit(credential, true)}
+                          aria-label={`${t("lockCredentials.renameCredential")}: ${label}`}
+                        >
+                          <EditIcon />
+                        </IconButton>
                       </Tooltip>
                       <Tooltip title={t("common.delete")}>
                         <IconButton
@@ -427,6 +469,7 @@ export const LockCredentialsPage = () => {
         initialEntityId={editCredential?.entityId}
         initialName={editCredential?.name}
         isEdit={!!editCredential}
+        renameOnly={renameOnly}
       />
       <ConfirmDialog
         open={pendingDelete !== null}

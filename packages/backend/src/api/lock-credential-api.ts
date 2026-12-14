@@ -37,6 +37,17 @@ function slotOf(query: Request["query"]): number | undefined {
     : undefined;
 }
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: names must not carry control chars
+const CONTROL_CHARS = /[\x00-\x1f\x7f]/;
+
+function isValidName(name: unknown): name is string {
+  return (
+    typeof name === "string" &&
+    name.trim().length <= 128 &&
+    !CONTROL_CHARS.test(name)
+  );
+}
+
 /**
  * Sanitize credential for API response - never expose PIN hash/salt
  */
@@ -143,6 +154,13 @@ export function lockCredentialApi(
         return;
       }
 
+      if (name !== undefined && !isValidName(name)) {
+        res.status(400).json({
+          error: "name must be text of at most 128 characters",
+        });
+        return;
+      }
+
       const credential = await lockCredentialStorage.exclusive(
         decodedEntityId,
         async () => {
@@ -203,6 +221,49 @@ export function lockCredentialApi(
         return;
       }
 
+      res.json(sanitizeCredential(credential));
+    },
+  );
+
+  // Rename any slot without requiring or reprogramming its PIN.
+  router.patch(
+    "/:entityId/name",
+    async (
+      req: Request<
+        { entityId: string },
+        unknown,
+        { name: string; updatedAt: number }
+      >,
+      res: Response<ReturnType<typeof sanitizeCredential> | { error: string }>,
+    ) => {
+      const slot = slotOf(req.query);
+      const { name, updatedAt } = req.body ?? {};
+      if (
+        req.query.slot === undefined ||
+        slot === undefined ||
+        !isValidName(name) ||
+        !Number.isSafeInteger(updatedAt) ||
+        updatedAt < 0
+      ) {
+        res.status(400).json({ error: "Invalid slot, name, or revision" });
+        return;
+      }
+      const credential = await lockCredentialStorage.renameCredential(
+        req.params.entityId,
+        slot,
+        name,
+        updatedAt,
+      );
+      if (credential === "stale") {
+        res.status(409).json({
+          error: "The credential changed. Refresh before renaming it.",
+        });
+        return;
+      }
+      if (!credential) {
+        res.status(404).json({ error: "Credential not found" });
+        return;
+      }
       res.json(sanitizeCredential(credential));
     },
   );
