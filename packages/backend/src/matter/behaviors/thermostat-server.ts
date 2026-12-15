@@ -17,6 +17,10 @@ import { applyPatchState } from "../../utils/apply-patch-state.js";
 import { Temperature } from "../../utils/converters/temperature.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
+import {
+  interactionOf,
+  trackRepeatedRemoteWrite,
+} from "./utils/repeated-remote-write.js";
 
 import SystemMode = Thermostat.SystemMode;
 import RunningMode = Thermostat.ThermostatRunningMode;
@@ -908,6 +912,14 @@ export interface ThermostatServerConfig {
   getControlSequence: ValueGetter<Thermostat.ControlSequenceOfOperation>;
 
   setSystemMode: ValueSetter<SystemMode>;
+  // A repeated controller write resends the HA mode the entity is in, if it
+  // maps to systemMode. Without it only a repeated Off is passed on (#572).
+  // clamp is the feature clamp the thermostat applies to getSystemMode.
+  resendSystemMode?: (
+    systemMode: SystemMode,
+    agent: Agent,
+    clamp: (systemMode: SystemMode) => SystemMode,
+  ) => HomeAssistantAction | undefined;
   // resumeMode: the mode an auto-resume from Off sent just before (#547).
   setTargetTemperature: (
     value: Temperature,
@@ -1140,6 +1152,46 @@ async function thermostatPostInitialize(self: any): Promise<void> {
 
   self.reactTo(self.events.systemMode$Changing, self.systemModeChanging);
   self.reactTo(self.events.systemMode$Changed, self.systemModeChanged);
+  const takeRepeatedSystemMode = trackRepeatedRemoteWrite(
+    self.endpoint,
+    Thermostat.Cluster.id,
+    Thermostat.Cluster.attributes.systemMode.id,
+  );
+  // Last mode $Changed passed on per interaction: a chunked write can change
+  // to a mode and repeat it in a later chunk.
+  const changedSystemMode = new WeakMap<object, SystemMode>();
+  self.reactTo(
+    self.events.systemMode$Changed,
+    (
+      systemMode: SystemMode,
+      _oldValue: SystemMode,
+      session?: ActionContext,
+    ) => {
+      if (session) {
+        changedSystemMode.set(interactionOf(session), systemMode);
+      }
+    },
+    { offline: true },
+  );
+  // Offline: the write's own transaction is already destroyed here.
+  self.reactTo(
+    self.events.interactionEnd,
+    // biome-ignore lint/suspicious/noExplicitAny: Internal helper working across feature variants
+    function (this: any, session?: ActionContext) {
+      const systemMode = takeRepeatedSystemMode(session);
+      // A later change in the same interaction went out through $Changed,
+      // and so did an earlier change to the same mode.
+      if (
+        session &&
+        systemMode !== undefined &&
+        systemMode === this.state.systemMode &&
+        changedSystemMode.get(interactionOf(session)) !== systemMode
+      ) {
+        this.systemModeRepeated(systemMode, session);
+      }
+    },
+    { offline: true },
+  );
   // Use $Changing (pre-commit) for setpoint changes to avoid access control issues
   // The $Changed event fires in post-commit where we lose write permissions
   if (self.features.cooling) {
@@ -2562,19 +2614,50 @@ export class ThermostatServerBase extends AdaptiveFullFeaturedBase {
     _oldValue: Thermostat.SystemMode,
     context?: ActionContext,
   ) {
-    if (
-      transactionIsOffline(context) ||
-      (systemMode !== SystemMode.Off && systemMode !== SystemMode.Sleep)
-    ) {
+    if (transactionIsOffline(context) || !this.isBlockedOff(systemMode)) {
       return;
     }
-    const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
-    if (homeAssistant.state.mapping?.climateBlockOff === true) {
-      throw new StatusResponseError(
-        `${SystemMode[systemMode]} is blocked for this thermostat (climateBlockOff)`,
-        StatusCode.ConstraintError,
-      );
+    throw new StatusResponseError(
+      `${SystemMode[systemMode]} is blocked for this thermostat (climateBlockOff)`,
+      StatusCode.ConstraintError,
+    );
+  }
+
+  private isBlockedOff(systemMode: SystemMode): boolean {
+    return (
+      (systemMode === SystemMode.Off || systemMode === SystemMode.Sleep) &&
+      this.agent.get(HomeAssistantEntityBehavior).state.mapping
+        ?.climateBlockOff === true
+    );
+  }
+
+  // #572: a controller write that repeats the current mode fires neither
+  // $Changing nor $Changed. Off still goes to HA because its state can be
+  // stale (IR units). Other modes only with climateForceTurnOn: resending an
+  // unchanged mode switches some integrations (Homematic AUTO to MANUAL).
+  // biome-ignore lint/correctness/noUnusedPrivateClassMembers: Called via thermostatPostInitialize + prototype copy
+  private systemModeRepeated(systemMode: SystemMode, context?: ActionContext) {
+    if (transactionIsOffline(context)) {
+      return;
     }
+    this.agent.asLocalActor(() => {
+      if (this.isBlockedOff(systemMode)) {
+        return;
+      }
+      const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
+      const { config } = this.state;
+      let action: HomeAssistantAction | undefined;
+      if (systemMode === SystemMode.Off) {
+        action = config.setSystemMode(systemMode, this.agent);
+      } else if (homeAssistant.state.mapping?.climateForceTurnOn === true) {
+        action = config.resendSystemMode?.(systemMode, this.agent, (mode) =>
+          this.clampSystemMode(mode),
+        );
+      }
+      if (action) {
+        homeAssistant.callAction(action);
+      }
+    });
   }
 
   // biome-ignore lint/correctness/noUnusedPrivateClassMembers: Called via thermostatPostInitialize + prototype copy
