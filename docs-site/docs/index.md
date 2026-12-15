@@ -31,7 +31,7 @@ of port forwarding etc.
 
 ### Read this before updating to v2.1.1
 
-- **Login for plugin, backup and restart actions**: without a web login, installing, uploading or removing plugins, restoring a backup, restarting the app and downloading a backup that contains the Matter identity now answer `403`, also on the machine running the app. Home Assistant ingress and addresses listed in `--http-ip-whitelist` keep working without a login. To use these actions from `localhost`, set `HAMH_HTTP_AUTH_USERNAME` and `HAMH_HTTP_AUTH_PASSWORD`, or set a login under Settings. In the add-on, a program on the host that uses `allow_local_access` without `local_api_password` gets the same `403`.
+- **Login for plugin, backup and restart actions**: without a web login, installing, uploading or removing plugins, restoring a backup, restarting the app and downloading a backup that contains the Matter identity now answer `403`, also on the machine running the app. Home Assistant ingress and addresses listed in `--http-ip-whitelist` keep working without a login. To use these actions from `localhost`, set `HAMH_HTTP_AUTH_USERNAME` and `HAMH_HTTP_AUTH_PASSWORD`, or set a login under Settings. In the Home Assistant add-on, enabling `allow_local_access` without `local_api_password` whitelists loopback, so any process on the host can use those actions unless a login is configured in the UI.
 
 ### Read this before updating to v2.1.0
 
@@ -712,6 +712,15 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
+
+**v2.2.0-alpha.1040:**
+- **Restoring a backup replaces the mappings** on each restored bridge. An empty set clears them. To [keep your current mappings](./faq.md#how-do-i-keep-my-entity-mappings-during-a-restore), uncheck **Include entity mappings** when uploading the file. HAMH checks the bridge configuration and mappings before stopping the bridge.
+- **Full backups** capture pending plugin changes. [Restore app-wide data](./guides/plugin-system.md#backing-up-plugin-settings) can also recover settings for external plugins you already have installed.
+- **[Bridge imports](./getting-started/bridge-configuration.md#importing-and-copying-bridges)** preserve filters that require every include rule to match. You can select bridges from older exports without IDs. Imports reject duplicate IDs. Copies keep the session age limit and both identity suffixes.
+- **Failed saves** leave your PINs, login, backup and recovery settings, and mappings intact. Clearing mappings keeps saved device identities and refreshes the bridge. Importing a mapping profile writes the changes in one batch.
+- **Force Sync** sends all current states even when Auto Force Sync is off. A bridge stuck on startup no longer blocks recovery of other bridges. Entity isolation also works with older bridge IDs.
+- **Rapid commands** reach Home Assistant individually, including button presses, toggles, volume steps and track skips.
+- **Bridge setup** counts buttons, input buttons, lawn mowers, remotes and sirens in area totals. After enabling [Server Mode for a vacuum](./devices/robot-vacuum.md#how-to-enable-server-mode), you can choose when to restart HAMH.
 
 **v2.2.0-alpha.1039:**
 - **Repeated thermostat mode**: an Off from a controller now reaches Home Assistant even when HA already shows the AC off, so a wrong state of an IR AC can be corrected by voice or app. With `climateForceTurnOn` a repeated mode such as Cool is passed on too. Block Off still wins. See [Forced turn on for IR ACs](./devices/climate.md#forced-turn-on-for-ir-acs-opt-in) ([#572](https://github.com/RiDDiX/home-assistant-matter-hub/issues/572)).

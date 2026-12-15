@@ -57,7 +57,13 @@ include an `include` (array) and an `exclude` (array) property.
 }
 ```
 
-A include- or exclude-item is an object having a `type` and a `value` property.
+Each include or exclude rule has a `type` and a `value`. By default, an entity only needs to match one include rule (`"includeMode": "any"`). Set `"includeMode": "all"` inside `filter` to require every include rule. For example, combine the `light` domain and the `kitchen` area to expose only kitchen lights.
+
+## Importing and copying bridges
+
+Since v2.2.0-alpha.1040, importing an exported bridge preserves `includeMode`. The import preview also lets you select individual bridges from older files without IDs. If two entries have the same ID, remove the duplicate before importing. Leave **Overwrite existing bridges** off to skip bridges already in HAMH.
+
+Cloning creates a new bridge ID and assigns an available port. The copy keeps the original session age limit, serial number suffix and unique ID suffix. HAMH shortens long names to leave room for ` (Copy)` within the 32-character limit.
 
 ## Filter Types
 
@@ -301,13 +307,13 @@ Feature flags control advanced behavior of the bridge. Configure them in the **B
 | `autoBatteryMapping` | Automatically combines battery sensors with their parent device. With several battery sensors on one device, the first one that has a value is mapped and kept, even while it is unavailable, until it is removed or disabled; set the battery entity in the entity mapping to choose another | `false` |
 | `autoHumidityMapping` | Automatically includes a humidity sensor from the same Home Assistant device as a selected temperature sensor | `true` |
 | `autoPressureMapping` | Automatically includes a pressure sensor from the same Home Assistant device as a selected temperature sensor | `true` |
-| `autoForceSync` | Periodically push all device states to controllers every 90 seconds. Enable if devices get out of sync. | `false` |
+| `autoForceSync` | Check every 90 seconds and push changed states to controllers. Since v2.2.0-alpha.1040, **Force Sync** on a running bridge resends all current states even with this flag off. | `false` |
 | `coverSwapOpenClose` | Swap open and close commands for all covers on the bridge and report the HA percentage. To swap only the commands, set it per cover in Entity Mapping instead | `false` |
 | `coverDoNotInvertPercentage` | Same effect on the numbers as `coverUseHomeAssistantPercentage`, kept for older setups (not Matter-compliant) | `false` |
 | `coverUseHomeAssistantPercentage` | Controllers show the same percentage as HA. Exactly 0% and 100% act as open and close. Use this for Alexa (not Matter-compliant) | `false` |
 | `includeHiddenEntities` | Include entities marked as hidden in Home Assistant | `false` |
 | `stableIdentity` | Stable Device Identity: anchors each device to its Home Assistant entity registry id instead of the entity id, so renaming an entity does not re-add it in your controller. Enabling it later does not re-add existing devices. Since v2.1.1 an entity that was gone from Home Assistant for longer than the 5 minute removal grace comes back on its old endpoint number | `false` |
-| `serverMode` | Expose device as standalone Matter device (required for Robot Vacuums with Apple Home/Alexa). Only ONE device per bridge! | `false` |
+| `serverMode` | Expose a [standalone device](./standalone-devices.md). Use a dedicated bridge for a [robot vacuum](../devices/robot-vacuum.md#how-to-enable-server-mode). Restart the entire HAMH application after changing this flag on an existing bridge. | `false` |
 | `appleAdaptiveTemperature` | Enable Apple Home Adaptive Temperature (iOS 26+) on standalone thermostats. Runs the bridge in server mode without changing your `serverMode` setting, exposes a plain `Thermostat` (`0x0301`, no `FanControl` and `OnOff`) with Apple `0x1349` extensions. The bridge identifies itself to controllers as an Aqara Thermostat Hub W200 (vendor id `0x115F`, product id `0x4801`) and Apple Home may show it under that name. Meant for a bridge paired with Apple Home only, other controllers may treat it differently; unofficial, it can stop working with any iOS update. A change takes effect after an app restart, then remove the bridge from Apple Home and pair it again. Turning it off again changes the bridge type back after a restart, so remove and re-pair the bridge in that case too. A bridge saved while the option still wrote Server Mode itself keeps Server Mode until you turn it off by hand. See [Climate](../devices/climate.md#apple-adaptive-temperature-ios-26-opt-in) | `false` |
 | `productNameFromNodeLabel` | Report the node label (custom name / entity alias with `preferEntityAlias` / registry name, then `original_name` with `preferEntityRegistryName` / friendly name, or the registry name, then `original_name`, when there is none / entity id) as Matter `productName`. Useful for Aqara controllers that show productName as the device name. A per-entity `customProductName` still wins. | `false` |
 | `productNameFromModel` | Report the Home Assistant device model (e.g. `Smart Lock Pro`) as Matter `productName` instead of the `model_id` (e.g. `178`). Apple Home shows `productName` as Model. `customProductName` and `productNameFromNodeLabel` still win ([#507](https://github.com/RiDDiX/home-assistant-matter-hub/discussions/507)) | `false` |

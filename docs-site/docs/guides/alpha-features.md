@@ -33,6 +33,10 @@ docker run -d \
 
 Alpha is ahead of Stable (v2.1.1). Controllers that support it can set up to ten PIN users on a lock, and the Lock Credentials page lists, disables and deletes them and can give each one a display name, see [Several PINs](../devices/lock.md#several-pins). Standalone Devices graduated to Stable in v2.0.47, see [Standalone Devices](../getting-started/standalone-devices.md).
 
+Since v2.2.0-alpha.1040, **Force Sync** works with automatic syncing off, and repeated button presses and volume steps reach Home Assistant individually. [Importing a bridge](../getting-started/bridge-configuration.md#importing-and-copying-bridges) also keeps filters that require all include rules to match.
+
+**Before restoring a backup**, decide whether to [keep your current entity mappings](../faq.md#how-do-i-keep-my-entity-mappings-during-a-restore). Restoring an empty set now clears the mappings on that bridge. Full backups can also restore [settings for installed plugins](./plugin-system.md#backing-up-plugin-settings).
+
 For a complete list of all supported features and device types, see [Supported Device Types](../supported-device-types.md).
 
 ---

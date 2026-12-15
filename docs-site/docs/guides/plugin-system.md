@@ -37,6 +37,15 @@ This creates a symlink, so changes to your plugin source apply on bridge restart
 
 Since v2.1.1, installing, uploading or removing plugins needs a login unless the request comes through Home Assistant ingress or from an address in `--http-ip-whitelist`. Without a login these calls answer 403, so add `-u user:password` once a login is set.
 
+## Backing up plugin settings
+
+Use **Full Backup (with Identity)** or a stored backup in **Settings → Backup & Restore**. Keep the ZIP private because it can contain plaintext passwords and tokens. A **Config Backup** omits plugin settings.
+
+Since v2.2.0-alpha.1040, HAMH writes pending plugin changes before creating a full backup. When restoring, choose the options that match what you want to recover.
+
+- **Restore Matter identities** restores the selected bridges' plugin files, including built-in settings such as the camera configuration.
+- **Restore app-wide data** also restores external plugin settings for matching package names. Install the packages you need on the destination first. HAMH leaves the installed package list and each package's automatic startup setting unchanged. This option also restores the saved web login, app settings, lock credentials and device identities when present, and can restart all bridges.
+
 ## Writing a Plugin
 
 A plugin is an npm package that exports a class implementing the `MatterHubPlugin` interface.

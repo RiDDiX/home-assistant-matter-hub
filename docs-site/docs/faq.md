@@ -301,6 +301,14 @@ Keep the custom names and entity mappings too: they are keyed by `entity_id`, an
 
 See the [Alpha Features Guide](./guides/alpha-features.md) for details on alpha features.
 
+## How do I keep my entity mappings during a restore?
+
+Since v2.2.0-alpha.1040, uploading a backup with **Include entity mappings** checked replaces all mappings for each bridge you restore. If the backup has no mappings for that bridge, HAMH clears its current mappings. Earlier versions merged the two sets.
+
+To keep your mappings, upload the ZIP under **Settings → Backup & Restore** and uncheck **Include entity mappings** before choosing **Restore**. If the backup is in **Stored Backups**, download it first. Restoring directly from that list always includes mappings.
+
+If a restore is interrupted, check the startup log for a `.restore-failed-` directory in the HAMH data folder. Its `previous` subdirectory may contain your only copy of the original pairing keys. Keep these files private and retain them until you have verified your pairings.
+
 ## I switched from Alpha to Stable (or vice versa) and lost all my devices / custom names
 
 The Alpha and Stable add-ons use **different add-on slugs** (`hamh-alpha` vs `hamh`), which means they have separate data directories. A Home Assistant system backup only restores data to the same add-on slug it came from, it does **not** transfer data between Alpha and Stable.
@@ -314,7 +322,7 @@ To migrate your configuration (bridges, entity mappings, custom names, and Matte
 
 The built-in backup includes Matter identity data (keypairs, fabric credentials), so your controllers (Google Home, Apple Home, Alexa) will recognize the devices without re-commissioning. Without this step, all devices will appear as new and need to be set up again.
 
-A full backup also carries the lock PINs, the WebUI login, the entity identities and the plugin settings (VeSync login, camera config). The restore stops every running bridge before it writes them back, then asks for a restart.
+A full backup can contain lock credentials, the web login, saved device identities and [plugin settings](./guides/plugin-system.md#backing-up-plugin-settings). Choose **Restore app-wide data** to restore the login, settings, lock credentials and saved device identities. HAMH stops all running bridges before restoring app-wide data and restarts automatically afterward.
 
 ### Why clearing old data matters
 
