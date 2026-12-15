@@ -38,6 +38,8 @@ Server Mode exposes a single device as a **standalone Matter device** instead of
 Server Mode nodes carry up to **10 devices**; the first entity is the primary and drives the node name and type. Running more than one device per node is experimental, see [Standalone Devices](../getting-started/standalone-devices.md). For a vacuum it is still best to keep it alone on its node.
 :::
 
+If the vacuum is the only device on an existing bridge and the bridge page recommends Server Mode, choose **Enable Server Mode**. Since v2.2.0-alpha.1040, the page then offers **Restart Now**. This restarts the entire HAMH application and briefly interrupts every bridge. You can also restart HAMH later. The change takes effect when the application starts again.
+
 ### After Enabling Server Mode
 
 - Your vacuum will appear as a native Matter device (not bridged)

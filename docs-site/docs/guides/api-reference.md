@@ -131,7 +131,7 @@ Delete a bridge. Returns `204 No Content`.
 | `/api/matter/bridges/:bridgeId/actions/restart` | POST | Restart a bridge |
 | `/api/matter/bridges/:bridgeId/actions/refresh` | POST | Refresh devices without restart |
 | `/api/matter/bridges/:bridgeId/actions/factory-reset` | POST | Factory reset (removes fabrics). Answers 409 when the bridge is not running. Since v2.1.0 a failed reset answers 500, keeps the device identities and leaves the bridge Failed |
-| `/api/matter/bridges/:bridgeId/actions/force-sync` | POST | Push current state to controllers |
+| `/api/matter/bridges/:bridgeId/actions/force-sync` | POST | Push current states to controllers. Since v2.2.0-alpha.1040, this includes unchanged states even with `autoForceSync` off. |
 | `/api/matter/bridges/:bridgeId/actions/open-commissioning-window` | POST | Open pairing window for multi-fabric |
 | `/api/matter/bridges/actions/start-all` | POST | Start all bridges |
 | `/api/matter/bridges/actions/stop-all` | POST | Stop all bridges |
@@ -148,7 +148,7 @@ Update bridge startup priorities.
 
 ### POST /api/matter/bridges/:bridgeId/clone
 
-Clone a bridge configuration (new port assigned automatically).
+Clone a bridge configuration with a fresh ID and an available port. Since v2.2.0-alpha.1040, the copy keeps `sessionMaxAgeHours`, `serialNumberSuffix` and `uniqueIdSuffix`.
 
 ### GET /api/matter/bridges/:bridgeId/devices
 
@@ -249,7 +249,7 @@ Delete a specific entity mapping.
 
 ### DELETE /api/entity-mappings/:bridgeId
 
-Delete all mappings for a bridge.
+Delete all mappings for a bridge. Since v2.2.0-alpha.1040, this refreshes the bridge and keeps its saved device identities.
 
 ---
 
@@ -267,7 +267,7 @@ Export a single bridge.
 
 ### POST /api/bridges/import/preview
 
-Preview an import without applying changes.
+Preview an import without applying changes. Since v2.2.0-alpha.1040, the preview assigns stable IDs to entries in legacy exports without IDs. Pass the original export as `data` and the selected preview IDs as `options.bridgeIds` when importing. Both endpoints reject duplicate bridge IDs within one file with HTTP 400.
 
 ### POST /api/bridges/import
 
@@ -308,6 +308,8 @@ Preview a backup restore. Upload as `multipart/form-data` with `file` field.
 
 Restore from a backup. Upload as `multipart/form-data` with `file` and `options` fields.
 Since v2.1.0-alpha.1002, set `restoreAppData: true` in the JSON options to restore the app-wide web login, settings, lock credentials, and saved device identities. Older versions restore this data with every restore that brings back Matter identities. This can restart the app and affect bridges outside the chosen selection. The option defaults to `false` for both uploads and stored backup restores.
+
+Since v2.2.0-alpha.1040, `includeMappings` defaults to `true` and replaces the mappings of each restored bridge, including when its backup has no mappings. Set `includeMappings` to `false` to keep existing mappings. Full backups also include external plugin settings. With `restoreAppData` enabled, HAMH applies them only to packages already installed on the destination.
 
 ### POST /api/backup/restart
 
