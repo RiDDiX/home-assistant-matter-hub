@@ -713,6 +713,9 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1038:**
+- **Lock events**: a lock now sends the Matter lock operation event on every lock, unlock and unlatch, also when the change comes from Home Assistant, the keypad or the thumb turn. Before, controllers only got the new lock state. A command from a controller names that controller as the source. See [Lock events](./devices/lock.md#lock-events) ([#586](https://github.com/RiDDiX/home-assistant-matter-hub/discussions/586)).
+
 **v2.2.0-alpha.1037:**
 - **PIN display names**: each PIN on the Lock Credentials page can get a display name, also a PIN set by a controller. The name is set or cleared without entering the PIN. It stays in HAMH; a controller reads it, cut to the Matter limit of 10 bytes, only for a PIN that has no name set by a controller. See [Several PINs](./devices/lock.md#several-pins) ([#584](https://github.com/RiDDiX/home-assistant-matter-hub/pull/584), thanks @Wheemer).
 - **Login inside Home Assistant**: the web UI opened from the Home Assistant sidebar no longer asks for a login set in Settings, since Home Assistant already checks your login there. If that login locks you out, open HAMH from the sidebar and change or remove it in Settings. See [Installation](./getting-started/installation.md) ([#585](https://github.com/RiDDiX/home-assistant-matter-hub/issues/585)).
