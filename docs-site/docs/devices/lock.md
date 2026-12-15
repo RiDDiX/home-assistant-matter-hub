@@ -17,6 +17,10 @@ Home Assistant `lock` entities are mapped to Matter **DoorLock** devices with PI
 | `unlocked` / `unlocking` | Unlocked |
 | `open` / `opening` | Unlatched |
 
+### Lock events
+
+Since v2.2.0-alpha.1038 every change between locked, unlocked and unlatched also goes out as a Matter lock operation event. A command from a controller names that controller as the source, the relock after an unlock with timeout is reported as automatic, and any other change (Home Assistant, keypad, thumb turn) has no source, because Home Assistant does not say who moved the lock. No event is sent at startup or when the entity comes back from `unavailable`. Whether a controller shows a notification for it is up to the controller.
+
 ## PIN Credentials
 
 You can set one PIN code per lock on the **Lock Credentials** page to require a code when unlocking from a Matter controller.
