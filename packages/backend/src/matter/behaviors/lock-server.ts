@@ -8,6 +8,7 @@ import { DoorLock } from "@matter/main/clusters";
 import { FabricManager } from "@matter/main/protocol";
 import {
   FabricIndex,
+  type NodeId,
   Status,
   StatusCode,
   StatusResponseError,
@@ -736,12 +737,108 @@ export async function applyClearUser(
   });
 }
 
+// A lock call made by HAMH, waiting for the HA state change it causes.
+interface PendingLockOperation {
+  type: DoorLock.LockOperationType;
+  source: DoorLock.OperationSource;
+  fabricIndex: FabricIndex | null;
+  sourceNode: NodeId | null;
+  at: number;
+}
+
+// Kept in matter.js' internal state, the behavior instance is new per interaction.
+type LockInternal = {
+  autoRelockTimer?: Timer;
+  pendingOperation?: PendingLockOperation;
+};
+
+const PENDING_OPERATION_MS = 30_000;
+
+const lockOperationTypes: Partial<
+  Record<LockState, DoorLock.LockOperationType>
+> = {
+  [LockState.Locked]: DoorLock.LockOperationType.Lock,
+  [LockState.Unlocked]: DoorLock.LockOperationType.Unlock,
+  [LockState.Unlatched]: DoorLock.LockOperationType.Unlatch,
+};
+
+type LockOperationServer = {
+  readonly internal: LockInternal;
+  readonly context: Base["context"];
+  readonly events: { lockOperation: Base["events"]["lockOperation"] };
+  readonly features: { user?: boolean };
+};
+
+// Called where a command handler hands its call to HA, so the event of the
+// resulting transition names the controller like matter.js does.
+function expectLockOperation(
+  server: LockOperationServer,
+  type: DoorLock.LockOperationType,
+) {
+  const { context } = server;
+  server.internal.pendingOperation = {
+    type,
+    source: DoorLock.OperationSource.Remote,
+    fabricIndex: asFabricIndex(context.fabric),
+    sourceNode: context.subject?.kind === "node" ? context.subject.id : null,
+    at: Time.nowMs,
+  };
+}
+
+// #446: a call that failed never gets its HA echo.
+function dropPendingOperation(this: { readonly internal: LockInternal }) {
+  this.internal.pendingOperation = undefined;
+}
+
+// HA is the only source of lockState, so LockOperation is emitted here on a
+// real transition. NotFullyLocked (unavailable, jammed) and the first state
+// after startup (null) emit nothing.
+function reportLockOperation(
+  server: LockOperationServer,
+  previous: LockState | null,
+  next: LockState | null,
+) {
+  const type = next === null ? undefined : lockOperationTypes[next];
+  if (
+    type === undefined ||
+    previous === null ||
+    previous === next ||
+    lockOperationTypes[previous] === undefined ||
+    // the latch falling back after lock.open, nobody unlocked anything
+    (previous === LockState.Unlatched && next === LockState.Unlocked)
+  ) {
+    return;
+  }
+  const pending = server.internal.pendingOperation;
+  server.internal.pendingOperation = undefined;
+  // Unlock and Unlatch match each other, integrations answer lock.open with
+  // either state.
+  const { Lock } = DoorLock.LockOperationType;
+  const origin =
+    pending !== undefined &&
+    (pending.type === Lock) === (type === Lock) &&
+    Time.nowMs - pending.at <= PENDING_OPERATION_MS
+      ? pending
+      : undefined;
+  server.events.lockOperation.emit(
+    {
+      lockOperationType: type,
+      operationSource: origin?.source ?? DoorLock.OperationSource.Unspecified,
+      userIndex: null,
+      fabricIndex: origin?.fabricIndex ?? null,
+      sourceNode: origin?.sourceNode ?? null,
+      ...(server.features.user ? { credentials: null } : {}),
+    },
+    server.context,
+  );
+}
+
 // UnlockWithTimeout relocks through HA once the timeout is up. The timer lives
 // in matter.js' autoRelockTimer, which its DoorLockServer stops on close, and
 // every later lock command clears or replaces it.
 function scheduleRelock(
   server: {
-    readonly internal: { autoRelockTimer?: Timer };
+    readonly internal: LockInternal;
     readonly env: Base["env"];
     readonly agent: Base["agent"];
     readonly state: { config: LockServerConfig };
@@ -757,9 +854,16 @@ function scheduleRelock(
   const actions = server.env.get(HomeAssistantActions);
   const { entityId } = server.agent.get(HomeAssistantEntityBehavior);
   const lock = server.state.config.lock(void 0, server.agent);
-  internal.autoRelockTimer = Time.getTimer("relock", Seconds(seconds), () =>
-    actions.call(lock, entityId),
-  ).start();
+  internal.autoRelockTimer = Time.getTimer("relock", Seconds(seconds), () => {
+    internal.pendingOperation = {
+      type: DoorLock.LockOperationType.Lock,
+      source: DoorLock.OperationSource.Auto,
+      fabricIndex: null,
+      sourceNode: null,
+      at: Time.nowMs,
+    };
+    actions.call(lock, entityId);
+  }).start();
 }
 
 /**
@@ -778,22 +882,26 @@ class LockServerBase extends PlainBase {
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
     this.reactTo(homeAssistant.onChange, this.update, { lock: true });
+    this.reactTo(homeAssistant.events.actionFailed, dropPendingOperation);
   }
 
   private update(entity: HomeAssistantEntityInformation) {
     if (!entity.state || !entity.state.attributes) {
       return;
     }
+    const previous = this.state.lockState;
     applyPatchState(
       this.state,
       plainLockState(this.state.config, entity, this.agent),
     );
+    reportLockOperation(this, previous, this.state.lockState);
   }
 
   override lockDoor() {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const action = this.state.config.lock(void 0, this.agent);
     homeAssistant.callAction(action);
+    expectLockOperation(this, DoorLock.LockOperationType.Lock);
     scheduleRelock(this);
   }
 
@@ -801,6 +909,7 @@ class LockServerBase extends PlainBase {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const action = this.state.config.unlock(void 0, this.agent);
     homeAssistant.callAction(action);
+    expectLockOperation(this, DoorLock.LockOperationType.Unlock);
     scheduleRelock(this);
   }
 
@@ -854,21 +963,25 @@ class LockServerWithUnboltBase extends UnboltBase {
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
     this.reactTo(homeAssistant.onChange, this.update, { lock: true });
+    this.reactTo(homeAssistant.events.actionFailed, dropPendingOperation);
   }
 
   private update(entity: HomeAssistantEntityInformation) {
     if (!entity.state || !entity.state.attributes) {
       return;
     }
+    const previous = this.state.lockState;
     applyPatchState(
       this.state,
       plainLockState(this.state.config, entity, this.agent),
     );
+    reportLockOperation(this, previous, this.state.lockState);
   }
 
   override lockDoor() {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     homeAssistant.callAction(this.state.config.lock(void 0, this.agent));
+    expectLockOperation(this, DoorLock.LockOperationType.Lock);
     scheduleRelock(this);
   }
 
@@ -880,6 +993,7 @@ class LockServerWithUnboltBase extends UnboltBase {
         ? unlatch(void 0, this.agent)
         : this.state.config.unlock(void 0, this.agent),
     );
+    expectLockOperation(this, DoorLock.LockOperationType.Unlock);
     scheduleRelock(this);
   }
 
@@ -891,6 +1005,7 @@ class LockServerWithUnboltBase extends UnboltBase {
   override unboltDoor() {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     homeAssistant.callAction(this.state.config.unlock(void 0, this.agent));
+    expectLockOperation(this, DoorLock.LockOperationType.Unlock);
     scheduleRelock(this);
   }
 }
@@ -1043,6 +1158,7 @@ class LockServerWithPinBase extends PinCredentialBase {
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
     this.reactTo(homeAssistant.onChange, this.update, { lock: true });
+    this.reactTo(homeAssistant.events.actionFailed, dropPendingOperation);
     this.reactToCredentialChanges();
   }
 
@@ -1070,7 +1186,9 @@ class LockServerWithPinBase extends PinCredentialBase {
     if (!entity.state || !entity.state.attributes) {
       return;
     }
+    const previous = this.state.lockState;
     applyPatchState(this.state, pinLockState(this, entity));
+    reportLockOperation(this, previous, this.state.lockState);
   }
 
   override lockDoor(request: DoorLock.LockDoorRequest) {
@@ -1093,6 +1211,7 @@ class LockServerWithPinBase extends PinCredentialBase {
     }
 
     homeAssistant.callAction(action);
+    expectLockOperation(this, DoorLock.LockOperationType.Lock);
     scheduleRelock(this);
   }
 
@@ -1111,6 +1230,7 @@ class LockServerWithPinBase extends PinCredentialBase {
     }
 
     homeAssistant.callAction(action);
+    expectLockOperation(this, DoorLock.LockOperationType.Unlock);
     scheduleRelock(this);
   }
 
@@ -1246,6 +1366,7 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
     this.reactTo(homeAssistant.onChange, this.update, { lock: true });
+    this.reactTo(homeAssistant.events.actionFailed, dropPendingOperation);
     this.reactToCredentialChanges();
   }
 
@@ -1273,7 +1394,9 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
     if (!entity.state || !entity.state.attributes) {
       return;
     }
+    const previous = this.state.lockState;
     applyPatchState(this.state, pinLockState(this, entity));
+    reportLockOperation(this, previous, this.state.lockState);
   }
 
   override lockDoor(request: DoorLock.LockDoorRequest) {
@@ -1288,6 +1411,7 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       action.data = { ...action.data, code: providedPin };
     }
     homeAssistant.callAction(action);
+    expectLockOperation(this, DoorLock.LockOperationType.Lock);
     scheduleRelock(this);
   }
 
@@ -1308,6 +1432,7 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       action.data = { ...action.data, code: pin };
     }
     homeAssistant.callAction(action);
+    expectLockOperation(this, DoorLock.LockOperationType.Unlock);
     scheduleRelock(this);
   }
 
@@ -1329,6 +1454,7 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       action.data = { ...action.data, code: pin };
     }
     homeAssistant.callAction(action);
+    expectLockOperation(this, DoorLock.LockOperationType.Unlock);
     scheduleRelock(this);
   }
 
