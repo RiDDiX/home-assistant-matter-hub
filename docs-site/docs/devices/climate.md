@@ -53,7 +53,7 @@ An IR blaster only sends, it never hears back, so Home Assistant reports the las
 
 Set `climateForceTurnOn` per entity in **Entity Mapping** to always send `climate.turn_on` on a Matter On command ([#462](https://github.com/RiDDiX/home-assistant-matter-hub/issues/462)).
 
-An Off from a Matter controller is passed to Home Assistant even when HA already shows the AC off, so a wrong IR state can still be corrected by voice or app ([#572](https://github.com/RiDDiX/home-assistant-matter-hub/issues/572)). Block Off below still wins. With `climateForceTurnOn` a repeated mode is passed on too, for example Cool while HA already shows `cool`.
+Since v2.2.0-alpha.1039 an Off from a Matter controller is passed to Home Assistant even when HA already shows the AC off, so a wrong IR state can still be corrected by voice or app ([#572](https://github.com/RiDDiX/home-assistant-matter-hub/issues/572)). Block Off below still wins. With `climateForceTurnOn` a repeated mode is passed on too, for example Cool while HA already shows `cool`.
 
 ## Block Off (opt-in)
 

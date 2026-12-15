@@ -713,6 +713,9 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1039:**
+- **Repeated thermostat mode**: an Off from a controller now reaches Home Assistant even when HA already shows the AC off, so a wrong state of an IR AC can be corrected by voice or app. With `climateForceTurnOn` a repeated mode such as Cool is passed on too. Block Off still wins. See [Forced turn on for IR ACs](./devices/climate.md#forced-turn-on-for-ir-acs-opt-in) ([#572](https://github.com/RiDDiX/home-assistant-matter-hub/issues/572)).
+
 **v2.2.0-alpha.1038:**
 - **Lock events**: a lock now sends the Matter lock operation event on every lock, unlock and unlatch, also when the change comes from Home Assistant, the keypad or the thumb turn. Before, controllers only got the new lock state. A command from a controller names that controller as the source. See [Lock events](./devices/lock.md#lock-events) ([#586](https://github.com/RiDDiX/home-assistant-matter-hub/discussions/586)).
 

@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.1 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1038 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1039 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -710,6 +710,9 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1039:**
+- **Repeated thermostat mode**: an Off from a controller now reaches Home Assistant even when HA already shows the AC off, so a wrong state of an IR AC can be corrected by voice or app. With `climateForceTurnOn` a repeated mode such as Cool is passed on too. Block Off still wins. See [Forced turn on for IR ACs](https://riddix.github.io/home-assistant-matter-hub/devices/climate#forced-turn-on-for-ir-acs-opt-in) ([#572](https://github.com/RiDDiX/home-assistant-matter-hub/issues/572)).
 
 **v2.2.0-alpha.1038:**
 - **Lock events**: a lock now sends the Matter lock operation event on every lock, unlock and unlatch, also when the change comes from Home Assistant, the keypad or the thumb turn. Before, controllers only got the new lock state. A command from a controller names that controller as the source. See [Lock events](https://riddix.github.io/home-assistant-matter-hub/devices/lock#lock-events) ([#586](https://github.com/RiDDiX/home-assistant-matter-hub/discussions/586)).
