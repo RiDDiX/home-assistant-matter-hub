@@ -163,7 +163,7 @@
     "refreshHint": "Neue Geräte und Label-Änderungen werden alle 30 Sekunden erkannt.",
     "refreshingStates": "Status wird in {{seconds}} Sekunden aktualisiert...",
     "serverModeSingleDeviceNote": "Hinweis: Der Server-Modus erfordert, dass der Saugroboter das einzige Gerät auf dieser Bridge ist. Entferne zuerst andere Entities, dann aktiviere den Server-Modus in den Bridge-Einstellungen.",
-    "serverModeEnabled": "Server-Modus aktiviert. Die Bridge wird mit deinem Saugroboter als eigenständiges Gerät neu gestartet.",
+    "serverModeEnabled": "Einstellung gespeichert. Starte die gesamte HAMH-Anwendung neu, um den Server-Modus zu aktivieren.",
     "serverModeEnableFailed": "Server-Modus konnte nicht aktiviert werden: {{error}}",
     "pairing": "Kopplung",
     "bridgeInfo": "Bridge-Info",

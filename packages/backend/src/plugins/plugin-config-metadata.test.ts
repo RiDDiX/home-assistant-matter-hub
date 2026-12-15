@@ -73,10 +73,9 @@ describe("plugin metadata config", () => {
     expect(ok).toBe(true);
     expect(pm.getMetadata()[0].config).toEqual({ cameras: "camera.y" });
 
-    // shutdown flushes the debounced plugin storage
-    await pm.shutdownAll();
     const file = pluginStorageFilePath(dir, "bridge-2", "camera");
     const data = JSON.parse(fs.readFileSync(file, "utf-8"));
     expect(data.config).toEqual({ cameras: "camera.y" });
+    await pm.shutdownAll();
   });
 });

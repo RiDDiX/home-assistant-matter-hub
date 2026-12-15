@@ -41,6 +41,7 @@ const logger = Logger.get("EntityMappingStorage");
 export class EntityMappingStorage extends Service {
   private storage!: StorageContext;
   private mappings: Map<string, Map<string, StoredMapping>> = new Map();
+  private writes: Promise<unknown> = Promise.resolve();
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   // Only a change writes, so a file this build could not read stays on disk
   // until the user edits a mapping.
@@ -104,7 +105,13 @@ export class EntityMappingStorage extends Service {
     }
   }
 
-  private async persist(): Promise<void> {
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.writes.then(operation);
+    this.writes = run.catch(() => {});
+    return run;
+  }
+
+  private async persist(mappings = this.mappings): Promise<void> {
     // An immediate write also cancels a pending debounced one, so mark/clear
     // never re-writes what a setMapping just flushed.
     if (this.persistTimer) {
@@ -113,10 +120,10 @@ export class EntityMappingStorage extends Service {
     }
     const data: StoredMappings = {
       version: CURRENT_VERSION,
-      mappings: {},
+      mappings: Object.create(null),
     };
 
-    for (const [bridgeId, bridgeMap] of this.mappings) {
+    for (const [bridgeId, bridgeMap] of mappings) {
       data.mappings[bridgeId] = Array.from(bridgeMap.values());
     }
 
@@ -135,7 +142,7 @@ export class EntityMappingStorage extends Service {
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
       // Still dirty on failure, the next change or dispose writes again.
-      this.persist().catch((e) =>
+      this.flush().catch((e) =>
         logger.warn("Failed to persist entity mappings:", e),
       );
     }, PERSIST_DEBOUNCE_MS);
@@ -143,7 +150,9 @@ export class EntityMappingStorage extends Service {
 
   // Flush any pending debounced write, used on dispose and by tests.
   async flush(): Promise<void> {
-    if (this.dirty) await this.persist();
+    await this.enqueue(async () => {
+      if (this.dirty) await this.persist();
+    });
   }
 
   getMappingsForBridge(bridgeId: string): EntityMappingConfig[] {
@@ -161,35 +170,68 @@ export class EntityMappingStorage extends Service {
   async setMapping(
     request: EntityMappingRequest,
   ): Promise<EntityMappingConfig> {
-    let bridgeMap = this.mappings.get(request.bridgeId);
-    if (!bridgeMap) {
-      bridgeMap = new Map();
-      this.mappings.set(request.bridgeId, bridgeMap);
-    }
-    const config = this.applyMapping(request, bridgeMap);
-    await this.persist();
-    return config;
+    return this.updateMappings(request.bridgeId, (map) =>
+      this.applyMapping(request, map),
+    );
+  }
+
+  async setMappings(bridgeId: string, requests: EntityMappingRequest[]) {
+    const errors: Array<{ entityId: string; error: string }> = [];
+    if (!requests.length) return errors;
+    await this.updateMappings(bridgeId, (map) => {
+      for (const request of requests) {
+        try {
+          this.applyMapping(request, map);
+        } catch (e) {
+          errors.push({
+            entityId: request.entityId,
+            error: e instanceof Error ? e.message : "Unknown error",
+          });
+        }
+      }
+    });
+    return errors;
   }
 
   async restoreMappings(
     bridgeId: string,
     requests: EntityMappingRequest[],
     saveBridge: () => Promise<void>,
+    beforeWrite?: () => Promise<void>,
   ): Promise<void> {
-    const previous = this.mappings.get(bridgeId);
-    const next = new Map(previous);
-    for (const request of requests) this.applyMapping(request, next);
+    const restored = new Map<string, StoredMapping>();
+    for (const request of requests) this.applyMapping(request, restored);
+    await beforeWrite?.();
+    await this.updateMappings(
+      bridgeId,
+      (map) => {
+        map.clear();
+        for (const [id, config] of restored) map.set(id, config);
+      },
+      saveBridge,
+    );
+  }
 
-    this.mappings.set(bridgeId, next);
-    let saved = false;
-    try {
-      await this.persist();
-      saved = true;
-      await saveBridge();
-    } catch (error) {
-      if (previous) this.mappings.set(bridgeId, previous);
-      else this.mappings.delete(bridgeId);
-      if (saved) {
+  private updateMappings<T>(
+    bridgeId: string,
+    edit: (map: Map<string, StoredMapping>) => T,
+    saveBridge?: () => Promise<void>,
+  ): Promise<T> {
+    return this.enqueue(async () => {
+      const next = new Map(this.mappings);
+      const previous = next.get(bridgeId);
+      const map = new Map(previous);
+      const result = edit(map);
+      if ((!map.size && !previous?.size) || result === false) {
+        await saveBridge?.();
+        return result;
+      }
+      if (map.size) next.set(bridgeId, map);
+      else next.delete(bridgeId);
+      await this.persist(next);
+      try {
+        await saveBridge?.();
+      } catch (error) {
         try {
           await this.persist();
         } catch (rollbackError) {
@@ -198,9 +240,11 @@ export class EntityMappingStorage extends Service {
             "Bridge restore failed and its previous mappings could not be written back",
           );
         }
+        throw error;
       }
-      throw error;
-    }
+      this.mappings = next;
+      return result;
+    });
   }
 
   private applyMapping(
@@ -370,17 +414,11 @@ export class EntityMappingStorage extends Service {
   }
 
   async deleteMapping(bridgeId: string, entityId: string): Promise<void> {
-    const bridgeMap = this.mappings.get(bridgeId);
-    if (bridgeMap) {
-      bridgeMap.delete(entityId);
-      await this.persist();
-    }
+    await this.updateMappings(bridgeId, (map) => map.delete(entityId));
   }
 
   async deleteBridgeMappings(bridgeId: string): Promise<void> {
-    if (this.mappings.delete(bridgeId)) {
-      await this.persist();
-    }
+    await this.updateMappings(bridgeId, (map) => map.clear());
   }
 
   // Stamp the tombstone the first time a mapping's entity is absent from HA.

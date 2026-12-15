@@ -169,7 +169,7 @@
     "refreshHint": "Nieuwe apparaten en labelwijzigingen worden elke 30 seconden gedetecteerd.",
     "refreshingStates": "Status wordt over {{seconds}} seconden vernieuwd...",
     "serverModeSingleDeviceNote": "Let op: de servermodus vereist dat de robotstofzuiger het enige apparaat op deze bridge is. Verwijder eerst de andere entiteiten en schakel daarna de servermodus in via de bridge-instellingen.",
-    "serverModeEnabled": "Servermodus ingeschakeld. De bridge wordt opnieuw gestart met je robotstofzuiger als zelfstandig apparaat.",
+    "serverModeEnabled": "Instelling opgeslagen. Start de volledige HAMH-app opnieuw om de servermodus in te schakelen.",
     "serverModeEnableFailed": "Servermodus kon niet worden ingeschakeld: {{error}}",
     "pairing": "Koppelen",
     "bridgeInfo": "Bridge-info",

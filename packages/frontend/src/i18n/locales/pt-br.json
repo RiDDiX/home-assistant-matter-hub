@@ -169,7 +169,7 @@
     "refreshHint": "Atualizando dados...",
     "refreshingStates": "Atualizando estados em {{seconds}} segundos...",
     "serverModeSingleDeviceNote": "O Modo Servidor expõe apenas um único dispositivo.",
-    "serverModeEnabled": "Modo Servidor ativado",
+    "serverModeEnabled": "Configuração salva. Reinicie o aplicativo HAMH inteiro para ativar o modo servidor.",
     "serverModeEnableFailed": "Falha ao ativar o Modo Servidor: {{error}}",
     "pairing": "Pareamento",
     "bridgeInfo": "Informações da Bridge",

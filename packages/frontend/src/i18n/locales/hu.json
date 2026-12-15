@@ -156,7 +156,7 @@
     "refreshHint": "Az új eszközöket és a címkék változásait 30 másodpercenként észleli a rendszer.",
     "refreshingStates": "Állapotok frissítése {{seconds}} másodperc múlva...",
     "serverModeSingleDeviceNote": "Megjegyzés: a Server Mode megköveteli, hogy a porszívó legyen az egyetlen eszköz ezen a Bridge-en. Először távolítsa el a többi entitást erről a Bridge-ről, majd engedélyezze a Server Mode-ot a Bridge beállításaiban.",
-    "serverModeEnabled": "Server Mode engedélyezve. A Bridge újraindul, a porszívóval mint önálló eszközzel.",
+    "serverModeEnabled": "Beállítás mentve. A szerver mód bekapcsolásához indítsd újra a teljes HAMH alkalmazást.",
     "serverModeEnableFailed": "Nem sikerült engedélyezni a Server Mode-ot: {{error}}",
     "pairing": "Párosítás",
     "bridgeInfo": "Bridge információ",

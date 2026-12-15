@@ -147,40 +147,27 @@ export function mappingProfileApi(
 
     // The selection holds the preview targets, and matching against it
     // resolves every entry to the same target the preview showed.
-    const targets = new Map(
-      matchProfileEntries(profile.entries, selectedEntityIds).matches.map(
-        (m) => [m.entry, m.matchedEntityId],
-      ),
+    const { matches, unmatchedEntries } = matchProfileEntries(
+      profile.entries,
+      selectedEntityIds,
     );
-
-    let applied = 0;
-    let skipped = 0;
-    const errors: Array<{ entityId: string; error: string }> = [];
-
-    for (const entry of profile.entries) {
-      const targetEntityId = targets.get(entry);
-
-      if (!targetEntityId) {
-        skipped++;
-        continue;
-      }
-
-      try {
-        const { domain, entityIdPattern, ...config } = entry;
-        // setMapping sanitizes field by field, no list here to drift
-        await mappingStorage.setMapping({
-          ...config,
-          bridgeId,
-          entityId: targetEntityId,
-        });
-        applied++;
-      } catch (e) {
-        errors.push({
-          entityId: targetEntityId,
+    const requests = matches.map(
+      ({ entry: { domain, entityIdPattern, ...config }, matchedEntityId }) => ({
+        ...config,
+        bridgeId,
+        entityId: matchedEntityId,
+      }),
+    );
+    const errors = await mappingStorage
+      .setMappings(bridgeId, requests)
+      .catch((e) =>
+        requests.map(({ entityId }) => ({
+          entityId,
           error: e instanceof Error ? e.message : "Unknown error",
-        });
-      }
-    }
+        })),
+      );
+    const applied = requests.length - errors.length;
+    const skipped = unmatchedEntries.length;
     if (applied > 0) {
       await refreshAfterMappingChange(bridgeService, bridgeId);
     }

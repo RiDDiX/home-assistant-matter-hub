@@ -52,13 +52,13 @@ describe("matchProfileEntries", () => {
 
 describe("POST /import/apply", () => {
   it("writes a selected domain match to the matched entity", async () => {
-    const setMapping = vi.fn().mockResolvedValue(undefined);
+    const setMappings = vi.fn().mockResolvedValue([]);
     const app = express();
     app.use(express.json());
     app.use(
       "/profiles",
       mappingProfileApi(
-        { setMapping } as unknown as EntityMappingStorage,
+        { setMappings } as unknown as EntityMappingStorage,
         { bridges: [] } as unknown as BridgeService,
       ),
     );
@@ -81,13 +81,13 @@ describe("POST /import/apply", () => {
       );
 
       expect(await res.json()).toEqual({ applied: 1, skipped: 1, errors: [] });
-      expect(setMapping).toHaveBeenCalledWith(
+      expect(setMappings).toHaveBeenCalledWith("b1", [
         expect.objectContaining({
           bridgeId: "b1",
           entityId: "light.kitchen",
           customName: "light.floor",
         }),
-      );
+      ]);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
@@ -96,14 +96,14 @@ describe("POST /import/apply", () => {
 
 describe("POST /import/apply refresh (#580)", () => {
   async function apply(selectedEntityIds: string[]) {
-    const setMapping = vi.fn().mockResolvedValue(undefined);
+    const setMappings = vi.fn().mockResolvedValue([]);
     const refreshDevices = vi.fn().mockRejectedValue(new Error("stopped"));
     const app = express();
     app.use(express.json());
     app.use(
       "/profiles",
       mappingProfileApi(
-        { setMapping } as unknown as EntityMappingStorage,
+        { setMappings } as unknown as EntityMappingStorage,
         {
           bridges: [{ id: "b1", refreshDevices }],
           isDeleting: () => false,
@@ -155,7 +155,7 @@ describe("POST /import/apply refresh (#580)", () => {
 
 describe("export then import", () => {
   it("round-trips every mapping field", async () => {
-    const setMapping = vi.fn().mockResolvedValue(undefined);
+    const setMappings = vi.fn().mockResolvedValue([]);
     const mapping = {
       entityId: "select.boiler",
       selectExposeAsSwitch: true,
@@ -169,7 +169,7 @@ describe("export then import", () => {
       mappingProfileApi(
         {
           getMappingsForBridge: () => [mapping],
-          setMapping,
+          setMappings,
         } as unknown as EntityMappingStorage,
         { bridges: [] } as unknown as BridgeService,
       ),
@@ -186,7 +186,9 @@ describe("export then import", () => {
         body: JSON.stringify({ profile, selectedEntityIds: ["select.boiler"] }),
       });
 
-      expect(setMapping).toHaveBeenCalledWith({ ...mapping, bridgeId: "b2" });
+      expect(setMappings).toHaveBeenCalledWith("b2", [
+        { ...mapping, bridgeId: "b2" },
+      ]);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

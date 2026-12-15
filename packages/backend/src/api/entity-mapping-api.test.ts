@@ -25,8 +25,11 @@ async function send(
   app.use(
     "/mappings",
     entityMappingApi(
-      { setMapping, deleteMapping } as unknown as EntityMappingStorage,
-      {} as never,
+      {
+        setMapping,
+        deleteMapping,
+        deleteBridgeMappings: deleteMapping,
+      } as unknown as EntityMappingStorage,
       {
         bridges: [b1, b2],
         isDeleting: () => false,
@@ -152,4 +155,16 @@ describe("refreshAfterMappingChange", () => {
 
     expect(b1.refreshDevices).not.toHaveBeenCalled();
   });
+});
+
+it("refreshes only the affected bridge after clearing all mappings", async () => {
+  const { res, b1, b2, deleteMapping } = await send(
+    "DELETE",
+    "b1",
+    async () => true,
+  );
+  expect(res.status).toBe(204);
+  expect(deleteMapping).toHaveBeenCalledWith("b1");
+  expect(b1.refreshDevices).toHaveBeenCalledTimes(1);
+  expect(b2.refreshDevices).not.toHaveBeenCalled();
 });

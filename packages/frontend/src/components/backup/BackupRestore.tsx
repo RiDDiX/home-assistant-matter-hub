@@ -42,6 +42,7 @@ import {
   downloadBackupSnapshot,
   fetchBackupSettings,
   fetchBackupSnapshots,
+  restartApp,
   restoreBackupSnapshot,
   updateBackupSettings,
 } from "../../api/backup.js";
@@ -392,8 +393,7 @@ export function BackupRestore() {
   const handleRestart = async () => {
     setLoading(true);
     try {
-      const res = await fetch("api/backup/restart", { method: "POST" });
-      await assertOk(res, t("backup.restartFailed"));
+      await restartApp(t("backup.restartFailed"));
       // The app will restart, so we just wait
       setSuccess(t("backup.restarting"));
     } catch (e) {

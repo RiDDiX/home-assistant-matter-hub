@@ -139,7 +139,7 @@
     "refreshHint": "Nya enheter och etikettändringar upptäcks var 30:e sekund.",
     "refreshingStates": "Uppdaterar tillstånd om {{seconds}} sekunder...",
     "serverModeSingleDeviceNote": "Obs: Serverläge kräver att dammsugaren är den enda enheten på denna brygga. Ta bort andra entiteter först, aktivera sedan Serverläge i brygg-inställningarna.",
-    "serverModeEnabled": "Serverläge aktiverat. Bryggan startar om med din dammsugare som fristående enhet.",
+    "serverModeEnabled": "Inställningen har sparats. Starta om hela HAMH-appen för att aktivera serverläget.",
     "serverModeEnableFailed": "Kunde inte aktivera Serverläge: {{error}}",
     "pairing": "Koppling",
     "bridgeInfo": "Brygg-info",

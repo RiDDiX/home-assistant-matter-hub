@@ -139,7 +139,7 @@
     "refreshHint": "Nowe urządzenia i zmiany etykiet są wykrywane co 30 sekund.",
     "refreshingStates": "Odświeżanie stanów za {{seconds}} s...",
     "serverModeSingleDeviceNote": "Uwaga: tryb serwera wymaga, aby odkurzacz był jedynym urządzeniem na tym mostku. Najpierw usuń inne encje z mostka, a następnie włącz tryb serwera w ustawieniach mostka.",
-    "serverModeEnabled": "Tryb serwera włączony. Mostek uruchomi się ponownie z odkurzaczem jako niezależnym urządzeniem.",
+    "serverModeEnabled": "Zapisano ustawienie. Uruchom ponownie całą aplikację HAMH, aby włączyć tryb serwera.",
     "serverModeEnableFailed": "Nie udało się włączyć trybu serwera: {{error}}",
     "pairing": "Parowanie",
     "bridgeInfo": "Informacje o mostku",

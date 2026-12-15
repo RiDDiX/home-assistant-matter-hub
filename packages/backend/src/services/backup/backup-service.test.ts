@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import unzipper from "unzipper";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FilePluginStorage } from "../../plugins/plugin-storage.js";
 import type { AppSettingsStorage } from "../storage/app-settings-storage.js";
 import {
   BRIDGE_SCHEMA_VERSION,
@@ -159,10 +160,8 @@ describe("BackupService", () => {
     ]) {
       fs.writeFileSync(path.join(storageLocation, "app", name), "{}");
     }
-    fs.writeFileSync(
-      path.join(storageLocation, `plugin-${id}-vesync.json`),
-      "{}",
-    );
+    const plugin = new FilePluginStorage(storageLocation, id, "vesync");
+    await plugin.set("session", "pending");
     fs.writeFileSync(
       path.join(storageLocation, "plugin-other-vesync.json"),
       "{}",
@@ -185,6 +184,12 @@ describe("BackupService", () => {
         `plugins/plugin-${id}-vesync.json`,
       ]),
     );
+    const saved = zip.files.find(
+      (f) => f.path === `plugins/plugin-${id}-vesync.json`,
+    );
+    expect(JSON.parse(String(await saved?.buffer()))).toEqual({
+      session: "pending",
+    });
     expect(names).not.toContain("app/bridges.ids");
     expect(names).not.toContain("plugins/plugin-other-vesync.json");
   });

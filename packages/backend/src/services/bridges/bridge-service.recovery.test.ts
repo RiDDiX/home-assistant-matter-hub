@@ -611,3 +611,23 @@ describe("BridgeService first refresh", () => {
     expect(start).toHaveBeenCalledOnce();
   });
 });
+
+it("continues recovery after a start hangs and permits another pass", async () => {
+  const svc = await makeService();
+  svc.autoRecoveryEnabled = true;
+  const slow = makeBridge("a", "failed");
+  const next = makeBridge("b", "failed");
+  slow.start.mockImplementationOnce(() => new Promise<void>(() => {}));
+  svc.bridges.push(slow as unknown as Bridge, next as unknown as Bridge);
+  vi.useFakeTimers();
+  try {
+    svc.recoverFailedBridgesNow();
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    expect(next.start).toHaveBeenCalledOnce();
+    svc.recoverFailedBridgesNow();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(svc.recoveryCount).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});

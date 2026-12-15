@@ -21,7 +21,7 @@ const bridge = (id: string, extra = {}) => ({
 
 async function importBridges(
   data: object,
-  bridgeIds: string[],
+  bridgeIds?: string[],
   stored: object[] = [],
 ) {
   const importBridge = vi.fn().mockResolvedValue(undefined);
@@ -39,6 +39,17 @@ async function importBridges(
   try {
     await new Promise<void>((resolve) => server.once("listening", resolve));
     const { port } = server.address() as AddressInfo;
+    if (!bridgeIds) {
+      const preview = await fetch(
+        `http://127.0.0.1:${port}/bridges/import/preview`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(data),
+        },
+      );
+      bridgeIds = [(await preview.json()).bridges[0].id];
+    }
     const res = await fetch(`http://127.0.0.1:${port}/bridges/import`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -64,6 +75,7 @@ describe("POST /bridges/import", () => {
     expect(importBridge).toHaveBeenCalledTimes(1);
     expect(importBridge).toHaveBeenCalledWith(
       expect.objectContaining({ id: "b1", uniqueIdSuffix: "u1" }),
+      true,
     );
     expect(add).not.toHaveBeenCalled();
   });
@@ -80,4 +92,37 @@ describe("POST /bridges/import", () => {
     ]);
     expect(importBridge).not.toHaveBeenCalled();
   });
+});
+
+it("imports a selected legacy bridge without an id", async () => {
+  const { result } = await importBridges({
+    bridges: [{ name: "Legacy", port: 5540 }],
+  });
+  expect(result.imported).toBe(1);
+});
+
+it("preserves all-match filters and rejects invalid modes", async () => {
+  const data = exported(
+    ["all", "invalid"].map((includeMode) =>
+      bridge(includeMode, {
+        filter: { include: [], exclude: [], includeMode },
+      }),
+    ),
+  );
+  const { result, importBridge } = await importBridges(data, [
+    "all",
+    "invalid",
+  ]);
+  expect(result.imported).toBe(1);
+  expect(result.errors[0].bridgeId).toBe("invalid");
+  expect(importBridge.mock.calls[0][0].filter.includeMode).toBe("all");
+});
+
+it("rejects duplicate ids before importing either bridge", async () => {
+  const { result, importBridge } = await importBridges(
+    exported([bridge("b1"), bridge("b1")]),
+    ["b1"],
+  );
+  expect(result.error).toMatch(/duplicate bridge id/i);
+  expect(importBridge).not.toHaveBeenCalled();
 });

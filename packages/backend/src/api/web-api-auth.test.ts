@@ -53,6 +53,7 @@ function settingsStorage(stored?: Credentials, failVerify = false) {
 async function webApi(
   storage: ReturnType<typeof settingsStorage>,
   envAuth?: Credentials,
+  whitelist?: string[],
 ) {
   const dir = mkdtempSync(join(tmpdir(), "hamh-web-api-auth-"));
   cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
@@ -70,7 +71,7 @@ async function webApi(
     stub,
     {
       port: 0,
-      whitelist: undefined,
+      whitelist,
       allowedHosts: [],
       version: "test",
       storageLocation: dir,
@@ -245,8 +246,8 @@ describe("WebApi auth change", () => {
 });
 
 describe("WebApi login gate for risky routes", () => {
-  async function serve(stored?: Credentials) {
-    const api = await webApi(settingsStorage(stored));
+  async function serve(stored?: Credentials, whitelist?: string[]) {
+    const api = await webApi(settingsStorage(stored), undefined, whitelist);
     await api.start();
     cleanup.push(() => api.dispose());
     const server = (api as unknown as { server: http.Server }).server;
@@ -296,6 +297,11 @@ describe("WebApi login gate for risky routes", () => {
       ).not.toBe(403);
     }
     expect((await fetch(`${base}/api/plugins`)).status).toBe(200);
+  });
+
+  it("lets the add-on's explicitly whitelisted loopback reach the handler", async () => {
+    const base = await serve(undefined, ["127.0.0.1", "::1"]);
+    expect((await install(base)).status).toBe(400);
   });
 
   it("lets ingress through without a login", async () => {

@@ -5,7 +5,6 @@ import {
   type BridgeService,
   settlesWithin,
 } from "../services/bridges/bridge-service.js";
-import type { EntityIdentityStorage } from "../services/storage/entity-identity-storage.js";
 import type { EntityMappingStorage } from "../services/storage/entity-mapping-storage.js";
 
 const logger = Logger.get("EntityMappingApi");
@@ -42,7 +41,6 @@ export async function refreshAfterMappingChange(
 
 export function entityMappingApi(
   mappingStorage: EntityMappingStorage,
-  identityStorage: EntityIdentityStorage,
   bridgeService: BridgeService,
 ): express.Router {
   const router = express.Router();
@@ -67,77 +65,15 @@ export function entityMappingApi(
     const { bridgeId, entityId } = req.params;
     const body = req.body as Partial<EntityMappingRequest>;
 
-    const request: EntityMappingRequest = {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      res.status(400).json({ error: "Expected a mapping object" });
+      return;
+    }
+    const config = await mappingStorage.setMapping({
+      ...body,
       bridgeId,
       entityId,
-      matterDeviceType: body.matterDeviceType,
-      customName: body.customName,
-      customProductName: body.customProductName,
-      customVendorName: body.customVendorName,
-      customSerialNumber: body.customSerialNumber,
-      customVendorId: body.customVendorId,
-      disabled: body.disabled,
-      filterLifeEntity: body.filterLifeEntity,
-      cleaningModeEntity: body.cleaningModeEntity,
-      temperatureEntity: body.temperatureEntity,
-      humidityEntity: body.humidityEntity,
-      pressureEntity: body.pressureEntity,
-      batteryEntity: body.batteryEntity,
-      faultEntity: body.faultEntity,
-      disableBatteryMapping: body.disableBatteryMapping,
-      chargingStateEntity: body.chargingStateEntity,
-      readinessEntity: body.readinessEntity,
-      roomEntities: body.roomEntities,
-      disableLockPin: body.disableLockPin,
-      lockWithoutPin: body.lockWithoutPin,
-      lockUsercodeService: body.lockUsercodeService,
-      lockUsercodeSlot: body.lockUsercodeSlot,
-      lockPinMinLength: body.lockPinMinLength,
-      lockPinMaxLength: body.lockPinMaxLength,
-      powerEntity: body.powerEntity,
-      energyEntity: body.energyEntity,
-      meterSerialNumber: body.meterSerialNumber,
-      pointOfDelivery: body.pointOfDelivery,
-      voltageEntity: body.voltageEntity,
-      currentEntity: body.currentEntity,
-      batteryPowerEntity: body.batteryPowerEntity,
-      batteryEnergyEntity: body.batteryEnergyEntity,
-      chargingSwitchEntity: body.chargingSwitchEntity,
-      currentLimitEntity: body.currentLimitEntity,
-      suctionLevelEntity: body.suctionLevelEntity,
-      mopIntensityEntity: body.mopIntensityEntity,
-      customServiceAreas: body.customServiceAreas,
-      customFanSpeedTags: body.customFanSpeedTags,
-      fanWindPresets: body.fanWindPresets,
-      fanRestoreSpeedOnPowerOn: body.fanRestoreSpeedOnPowerOn,
-      currentRoomEntity: body.currentRoomEntity,
-      cleanedAreaEntity: body.cleanedAreaEntity,
-      vacuumAscendingRoomOrder: body.vacuumAscendingRoomOrder,
-      vacuumRoomSwitches: body.vacuumRoomSwitches,
-      disableCustomAreaRoomModes: body.disableCustomAreaRoomModes,
-      vacuumDirectModeChange: body.vacuumDirectModeChange,
-      valetudoIdentifier: body.valetudoIdentifier,
-      coverSwapOpenClose: body.coverSwapOpenClose,
-      coverOpenCloseAsPosition: body.coverOpenCloseAsPosition,
-      coverExposeAsDimmableLight: body.coverExposeAsDimmableLight,
-      selectExposeAsSwitch: body.selectExposeAsSwitch,
-      selectSwitchOnOption: body.selectSwitchOnOption,
-      selectSwitchOffOption: body.selectSwitchOffOption,
-      coverSliderDebounceMs: body.coverSliderDebounceMs,
-      fanSliderDebounceMs: body.fanSliderDebounceMs,
-      updateThrottleMs: body.updateThrottleMs,
-      disableClimateOnOff: body.disableClimateOnOff,
-      disableClimateFanControl: body.disableClimateFanControl,
-      climateKeepModeOnIdle: body.climateKeepModeOnIdle,
-      climateForceTurnOn: body.climateForceTurnOn,
-      climateBlockOff: body.climateBlockOff,
-      climateExposeFan: body.climateExposeFan,
-      climateAutoMode: body.climateAutoMode,
-      composedEntities: body.composedEntities,
-      disableMomentaryFlip: body.disableMomentaryFlip,
-    };
-
-    const config = await mappingStorage.setMapping(request);
+    });
     await refreshAfterMappingChange(bridgeService, bridgeId);
     res.status(200).json(config);
   });
@@ -152,9 +88,7 @@ export function entityMappingApi(
   router.delete("/:bridgeId", async (req, res) => {
     const { bridgeId } = req.params;
     await mappingStorage.deleteBridgeMappings(bridgeId);
-    // Drop the bridge's frozen identities too, so a re-created bridge with the
-    // same id starts fresh instead of inheriting stale anchors (#404).
-    await identityStorage.deleteBridgeIdentities(bridgeId);
+    await refreshAfterMappingChange(bridgeService, bridgeId);
     res.status(204).send();
   });
 

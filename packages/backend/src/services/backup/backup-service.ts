@@ -4,7 +4,11 @@ import path from "node:path";
 import type { BridgeData } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import archiver from "archiver";
-import { pluginStateFilePath } from "../../plugins/plugin-storage.js";
+import { PluginRegistry } from "../../plugins/plugin-registry.js";
+import {
+  FilePluginStorage,
+  pluginStateFilePath,
+} from "../../plugins/plugin-storage.js";
 import type { AppSettingsStorage } from "../storage/app-settings-storage.js";
 import {
   BRIDGE_SCHEMA_VERSION,
@@ -33,6 +37,8 @@ export const APP_BACKUP_FILES = [
   "entity-identities.data",
 ];
 
+export const PLUGIN_CONFIGS_ENTRY = "app/plugin-configs.json";
+
 export const FULL_BACKUP_WARNING =
   "WARNING: This backup contains sensitive Matter pairing data and may include plugin passwords and tokens, lock credentials, and web login data. Store it securely and do not share it.";
 
@@ -43,6 +49,13 @@ export function archiveSecretFiles(
   storageLocation: string,
   bridgeIds: string[],
 ): void {
+  const plugins = new PluginRegistry(storageLocation).getAll();
+  if (plugins.length > 0) {
+    const configs = Object.fromEntries(
+      plugins.map(({ packageName, config }) => [packageName, config]),
+    );
+    archive.append(JSON.stringify(configs), { name: PLUGIN_CONFIGS_ENTRY });
+  }
   for (const name of APP_BACKUP_FILES) {
     const file = path.join(storageLocation, "app", name);
     if (fs.existsSync(file)) {
@@ -103,7 +116,11 @@ export class BackupService {
     const tmpPath = `${filepath}.part`;
 
     const bridges = this.bridgeStorage.bridges as BridgeData[];
-    const entityMappings: Record<string, unknown[]> = {};
+    FilePluginStorage.flushPending(
+      this.props.storageLocation,
+      bridges.map((b) => b.id),
+    );
+    const entityMappings: Record<string, unknown[]> = Object.create(null);
     for (const bridge of bridges) {
       const mappings = this.mappingStorage.getMappingsForBridge(bridge.id);
       if (mappings.length > 0) {

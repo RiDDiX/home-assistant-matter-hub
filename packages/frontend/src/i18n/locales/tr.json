@@ -139,7 +139,7 @@
     "refreshHint": "Durumu güncellemek için yenileyin.",
     "refreshingStates": "Refreshing states in {{seconds}} seconds...",
     "serverModeSingleDeviceNote": "Sunucu modu, tek cihaz yapılandırmalarında farklı davranabilir.",
-    "serverModeEnabled": "Sunucu modu etkin",
+    "serverModeEnabled": "Ayar kaydedildi. Sunucu modunu etkinleştirmek için HAMH uygulamasının tamamını yeniden başlatın.",
     "serverModeEnableFailed": "Failed to enable Server Mode: {{error}}",
     "pairing": "Eşleştirme",
     "bridgeInfo": "Köprü bilgisi",

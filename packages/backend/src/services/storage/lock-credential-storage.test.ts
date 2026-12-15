@@ -303,6 +303,15 @@ describe("LockCredentialStorage.deleteCredential", () => {
     await expect(storage.deleteCredential("lock.front")).rejects.toThrow(
       "disk full",
     );
+    await expect(
+      storage.setCredential({ entityId: "lock.front", pinCode: "9876" }),
+    ).rejects.toThrow("disk full");
+    await expect(
+      storage.setUser({ entityId: "lock.front", userName: "New" }),
+    ).rejects.toThrow("disk full");
+    await expect(
+      storage.toggleEnabled("lock.front", !hashed.enabled),
+    ).rejects.toThrow("disk full");
     expect(storage.getCredential("lock.front")).toEqual(hashed);
     expect(seen).toEqual([]);
   });

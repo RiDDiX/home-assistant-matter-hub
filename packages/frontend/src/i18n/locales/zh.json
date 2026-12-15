@@ -125,7 +125,7 @@
     "refreshHint": "新设备和标签更改每 30 秒检测一次。",
     "refreshingStates": "{{seconds}} 秒后刷新状态...",
     "serverModeSingleDeviceNote": "注意：服务器模式要求扫地机器人是此 Bridge 上的唯一设备。请先移除其他实体，然后在 Bridge 设置中启用服务器模式。",
-    "serverModeEnabled": "服务器模式已启用。Bridge 将以你的扫地机器人作为独立设备重启。",
+    "serverModeEnabled": "设置已保存。请重启整个 HAMH 应用以启用服务器模式。",
     "serverModeEnableFailed": "无法启用服务器模式：{{error}}",
     "pairing": "配对",
     "bridgeInfo": "Bridge 信息",

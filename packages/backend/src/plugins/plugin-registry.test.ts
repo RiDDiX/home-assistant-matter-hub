@@ -42,3 +42,11 @@ describe("PluginRegistry", () => {
     });
   });
 });
+
+it("reports registry write failures and keeps the previous config", () => {
+  const registry = new PluginRegistry(dir);
+  registry.add("hamh-plugin-fail", { a: 1 });
+  fs.mkdirSync(path.join(dir, "installed-plugins.json.tmp"));
+  expect(() => registry.updateConfig("hamh-plugin-fail", { a: 2 })).toThrow();
+  expect(registry.get("hamh-plugin-fail")?.config).toEqual({ a: 1 });
+});

@@ -26,24 +26,87 @@ const registry = {
   labels: [],
 } as unknown as HomeAssistantRegistry;
 
-async function preview(body: unknown, haRegistry = registry) {
+async function request(
+  path: string,
+  options: RequestInit,
+  haRegistry = registry,
+  service = {} as BridgeService,
+) {
   const app = express();
   app.use(express.json());
-  app.use("/matter", matterApi({} as BridgeService, haRegistry));
+  app.use("/matter", matterApi(service, haRegistry));
   const server = app.listen(0);
   try {
     await new Promise<void>((resolve) => server.once("listening", resolve));
     const { port } = server.address() as AddressInfo;
-    const res = await fetch(`http://127.0.0.1:${port}/matter/filter-preview`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    return { status: res.status, ...(await res.json()) };
+    const res = await fetch(`http://127.0.0.1:${port}/matter/${path}`, options);
+    return { status: res.status, body: await res.json() };
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 }
+
+async function preview(body: unknown, haRegistry = registry) {
+  const res = await request(
+    "filter-preview",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    haRegistry,
+  );
+  return { status: res.status, ...res.body };
+}
+
+it("counts areas containing only supported button, mower, remote and siren entities", async () => {
+  const ids = [
+    "button",
+    "input_button",
+    "lawn_mower",
+    "remote",
+    "siren",
+    "unsupported",
+  ].map((domain) => `${domain}.a`);
+  const result = await request("areas/summary", {}, {
+    areas: new Map([["garden", "Garden"]]),
+    entities: Object.fromEntries(
+      ids.map((id) => [id, entity(id, { area_id: "garden" })]),
+    ),
+    states: Object.fromEntries(ids.map((id) => [id, { state: "on" }])),
+  } as unknown as HomeAssistantRegistry);
+  expect(result.body[0].entityCount).toBe(5);
+});
+
+it("clones user settings with a valid name and fresh identity and port", async () => {
+  const settings = {
+    sessionMaxAgeHours: 5,
+    serialNumberSuffix: "s",
+    uniqueIdSuffix: "u",
+    filter: { include: [], exclude: [] },
+  };
+  const result = await request(
+    "bridges/b1/clone",
+    { method: "POST" },
+    registry,
+    {
+      get: () => ({
+        data: {
+          ...settings,
+          id: "b1",
+          name: "𠀀".repeat(32),
+          port: 5540,
+          status: "running",
+        },
+      }),
+      create: async (data: object) => ({ data }),
+    } as unknown as BridgeService,
+  );
+  expect(result.body).toEqual({
+    ...settings,
+    name: `${"𠀀".repeat(25)} (Copy)`,
+  });
+});
 
 const filter = {
   include: [

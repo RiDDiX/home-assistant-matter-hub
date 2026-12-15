@@ -32,6 +32,25 @@ export interface HomeAssistantActionsConfig {
 // Three failures in a row is a broken entity, not a blip.
 const TARGET_FAILURE_THRESHOLD = 3;
 
+const individualActions = new Set([
+  "volume_up",
+  "volume_down",
+  "media_next_track",
+  "media_previous_track",
+  "media_play_pause",
+  "toggle",
+  "press",
+  "send_command",
+  "select_next",
+  "select_previous",
+  "increase_speed",
+  "decrease_speed",
+  "trigger",
+  "publish",
+  "increment",
+  "decrement",
+]);
+
 // An On this soon after a level change is kept, some lights only switch on
 // through it (#453).
 const RECENT_CHANGE_MS = 2000;
@@ -257,7 +276,16 @@ export class HomeAssistantActions extends Service {
     }
     const seq = (this.callSeq.get(entityId) ?? 0) + 1;
     this.callSeq.set(entityId, seq);
-    this.debounceContext.get(key, 100)({ ...action, entityId, seq });
+    const call = { ...action, entityId, seq };
+    // Every relative action counts, even inside the debounce window.
+    if (
+      individualActions.has(action.action.split(".")[1]) ||
+      action.action === "script.turn_on"
+    ) {
+      this.processAction(key, [call]);
+      return;
+    }
+    this.debounceContext.get(key, 100)(call);
   }
 
   async callAction<T = void>(

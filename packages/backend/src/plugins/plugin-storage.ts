@@ -73,13 +73,31 @@ export function removePluginFiles(
 }
 
 export class FilePluginStorage implements PluginStorage {
+  private static readonly pending = new Set<FilePluginStorage>();
+
+  static flushPending(storageDir: string, bridgeIds: readonly string[]): void {
+    for (const store of FilePluginStorage.pending) {
+      if (
+        path.dirname(store.filePath) === path.resolve(storageDir) &&
+        bridgeIds.includes(store.bridgeId)
+      )
+        store.flush();
+    }
+  }
+
   private data: Record<string, unknown> = {};
   private dirty = false;
   private readonly filePath: string;
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(storageDir: string, bridgeId: string, pluginName: string) {
-    this.filePath = pluginStorageFilePath(storageDir, bridgeId, pluginName);
+  constructor(
+    storageDir: string,
+    private readonly bridgeId: string,
+    pluginName: string,
+  ) {
+    this.filePath = path.resolve(
+      pluginStorageFilePath(storageDir, bridgeId, pluginName),
+    );
     this.load();
   }
 
@@ -118,31 +136,39 @@ export class FilePluginStorage implements PluginStorage {
 
   private scheduleSave(): void {
     if (this.saveTimer) clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => this.save(), SAVE_DEBOUNCE_MS);
+    FilePluginStorage.pending.add(this);
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = undefined;
+      FilePluginStorage.pending.delete(this);
+      try {
+        this.flush();
+      } catch (e) {
+        logger.warn(`Failed to save plugin storage to ${this.filePath}:`, e);
+      }
+    }, SAVE_DEBOUNCE_MS);
   }
 
-  private save(): void {
-    if (!this.dirty) return;
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer);
-      this.saveTimer = undefined;
+  saveConfig(config: Record<string, unknown>): void {
+    this.write({ ...this.data, config });
+  }
+
+  private write(data: Record<string, unknown>): void {
+    const dir = path.dirname(this.filePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
     }
-    try {
-      const dir = path.dirname(this.filePath);
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
-      // A crash mid-write leaves the old file, a torn one would load as {}.
-      const tmpPath = `${this.filePath}.tmp`;
-      fs.writeFileSync(tmpPath, JSON.stringify(this.data, null, 2));
-      fs.renameSync(tmpPath, this.filePath);
-      this.dirty = false;
-    } catch (e) {
-      logger.warn(`Failed to save plugin storage to ${this.filePath}:`, e);
-    }
+    // A crash mid-write leaves the old file, a torn one would load as {}.
+    const tmpPath = `${this.filePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2));
+    fs.renameSync(tmpPath, this.filePath);
+    this.data = data;
+    this.dirty = false;
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = undefined;
+    FilePluginStorage.pending.delete(this);
   }
 
   flush(): void {
-    this.save();
+    if (this.dirty) this.write(this.data);
   }
 }

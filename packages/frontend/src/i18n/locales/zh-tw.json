@@ -169,7 +169,7 @@
     "refreshHint": "每 30 秒會偵測一次新裝置和標籤更改。",
     "refreshingStates": "{{seconds}} 秒後重新整理狀態...",
     "serverModeSingleDeviceNote": "注意：伺服器模式要求掃地機器人為此橋接器上的唯一裝置。請先移除其他實體，再於設定中啟用伺服器模式。",
-    "serverModeEnabled": "伺服器模式已啟用。橋接器將以掃地機器人作為獨立裝置重新啟動。",
+    "serverModeEnabled": "設定已儲存。請重新啟動整個 HAMH 應用程式以啟用伺服器模式。",
     "serverModeEnableFailed": "無法啟用伺服器模式：{{error}}",
     "pairing": "配對",
     "bridgeInfo": "橋接器資訊",

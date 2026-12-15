@@ -133,11 +133,7 @@ export class WebApi extends Service {
       )
       .use(
         "/entity-mappings",
-        entityMappingApi(
-          this.mappingStorage,
-          this.identityStorage,
-          this.bridgeService,
-        ),
+        entityMappingApi(this.mappingStorage, this.bridgeService),
       )
       .use(
         "/mapping-profiles",

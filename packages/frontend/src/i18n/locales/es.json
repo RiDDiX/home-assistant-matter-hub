@@ -139,7 +139,7 @@
     "refreshHint": "Los nuevos dispositivos y cambios de etiquetas se detectan cada 30 segundos.",
     "refreshingStates": "Actualizando estados en {{seconds}} segundos...",
     "serverModeSingleDeviceNote": "Nota: El Modo Servidor requiere que la aspiradora sea el único dispositivo en este bridge. Elimina primero las otras entidades y luego activa el Modo Servidor en la configuración del bridge.",
-    "serverModeEnabled": "Modo Servidor activado. El bridge se reiniciará con tu aspiradora como dispositivo independiente.",
+    "serverModeEnabled": "Ajuste guardado. Reinicia toda la aplicación HAMH para activar el modo servidor.",
     "serverModeEnableFailed": "No se pudo activar el Modo Servidor: {{error}}",
     "pairing": "Vinculación",
     "bridgeInfo": "Info del Bridge",

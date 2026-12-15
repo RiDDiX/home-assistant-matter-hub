@@ -256,3 +256,14 @@ describe("EntityIsolationService", () => {
     });
   });
 });
+
+it.each([
+  "living_room",
+  "ed5b4f8d-042e-4599-b833-f21da4ededba",
+])("isolates endpoints under legacy bridge %s", (bridgeId) => {
+  expect(
+    EntityIsolationService.parseEndpointPath(
+      `Error in reactor<${bridgeId}.aggregator.Lamp.onOff>`,
+    ),
+  ).toEqual({ bridgeId, entityName: "Lamp" });
+});

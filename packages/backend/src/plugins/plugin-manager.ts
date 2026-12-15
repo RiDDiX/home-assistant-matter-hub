@@ -73,8 +73,9 @@ function validatePluginDevice(device: unknown): string | undefined {
 }
 
 interface PluginInstance {
+  packageName: string;
   plugin: MatterHubPlugin;
-  context: PluginContext;
+  context: PluginContext & { storage: FilePluginStorage };
   metadata: PluginMetadata;
   devices: Map<string, PluginDevice>;
   started: boolean;
@@ -263,11 +264,6 @@ export class PluginManager {
       }
 
       const plugin = new PluginClass(config);
-      if (plugin.name !== manifest.name) {
-        logger.warn(
-          `Plugin class name "${plugin.name}" differs from package name "${manifest.name}", saved config will not survive a restart`,
-        );
-      }
       const metadata: PluginMetadata = {
         name: plugin.name,
         version: plugin.version,
@@ -276,7 +272,7 @@ export class PluginManager {
         config,
       };
 
-      await this.register(plugin, metadata);
+      await this.register(plugin, metadata, manifest.name);
     } catch (e) {
       logger.error(`Failed to load external plugin from ${packagePath}:`, e);
       throw e;
@@ -286,6 +282,7 @@ export class PluginManager {
   private async register(
     plugin: MatterHubPlugin,
     metadata: PluginMetadata,
+    packageName = plugin.name,
   ): Promise<void> {
     if (this.instances.has(plugin.name)) {
       throw new Error(`Plugin "${plugin.name}" is already registered`);
@@ -326,7 +323,11 @@ export class PluginManager {
     const registerDeviceAt =
       (epoch: number) => async (device: PluginDevice) => {
         const live = this.instances.get(plugin.name);
-        if (!live || !live.metadata.enabled || live.epoch !== epoch) {
+        if (
+          live?.plugin !== plugin ||
+          !live.metadata.enabled ||
+          live.epoch !== epoch
+        ) {
           pluginLogger.warn(
             `Dropped a device registration from a disabled or superseded start of "${plugin.name}"`,
           );
@@ -354,7 +355,7 @@ export class PluginManager {
         pluginLogger.debug(`Registered device: ${device.name} (${device.id})`);
       };
 
-    const context: PluginContext = {
+    const context: PluginInstance["context"] = {
       bridgeId: this.bridgeId,
       storage,
       log: pluginLogger,
@@ -421,6 +422,7 @@ export class PluginManager {
     };
 
     this.instances.set(plugin.name, {
+      packageName,
       plugin,
       context,
       metadata,
@@ -432,6 +434,15 @@ export class PluginManager {
       contextAt: (epoch) => ({
         ...context,
         registerDevice: registerDeviceAt(epoch),
+        registerDomainMapping: (mapping) => {
+          const live = this.instances.get(plugin.name);
+          if (
+            live?.context === context &&
+            live.metadata.enabled &&
+            live.epoch === epoch
+          )
+            context.registerDomainMapping(mapping);
+        },
       }),
       suspending: false,
     });
@@ -536,8 +547,10 @@ export class PluginManager {
           instance.suspending = false;
         }
         const storage = instance.context.storage;
-        if (storage instanceof FilePluginStorage) {
+        try {
           storage.flush();
+        } catch (e) {
+          logger.warn(`Failed to flush storage for "${name}":`, e);
         }
         instance.started = false;
         instance.startCalled = false;
@@ -545,6 +558,8 @@ export class PluginManager {
       });
     }
     this.instances.clear();
+    this.domainMappings.clear();
+    this.domainMappingOwners.clear();
   }
 
   getPlugin(name: string): MatterHubPlugin | undefined {
@@ -590,9 +605,9 @@ export class PluginManager {
     const instance = this.instances.get(pluginName);
     if (!instance) return undefined;
     return this.inTransition(instance, async () => {
+      this.persistEnabled(pluginName, false);
       instance.metadata.enabled = false;
       instance.epoch++;
-      this.persistEnabled(pluginName, false);
       instance.suspending = true;
       try {
         if (instance.startCalled && instance.plugin.onShutdown) {
@@ -638,9 +653,9 @@ export class PluginManager {
     const instance = this.instances.get(pluginName);
     if (!instance) return undefined;
     return this.inTransition(instance, async () => {
+      this.persistEnabled(pluginName, true);
       this.runner.resetCircuitBreaker(pluginName);
       instance.metadata.enabled = true;
-      this.persistEnabled(pluginName, true);
       if (instance.started) return instance.metadata;
       // A start that failed or timed out may still hold what it set up.
       if (instance.startCalled) {
@@ -723,6 +738,7 @@ export class PluginManager {
         `Failed to persist enabled=${enabled} for "${pluginName}":`,
         e,
       );
+      throw e;
     }
   }
 
@@ -762,36 +778,29 @@ export class PluginManager {
           }
         }
       }
-      instance.metadata.config = config;
-      const saved = this.registry?.updateConfig(pluginName, config);
-      if (saved === false && instance.metadata.source !== "builtin") {
-        logger.warn(
-          `No installed package named "${pluginName}", the saved config will not survive a restart`,
-        );
+      if (instance.metadata.source === "builtin") {
+        instance.context.storage.saveConfig(config);
+      } else if (!this.registry?.updateConfig(instance.packageName, config)) {
+        throw new Error(`No installed package named "${instance.packageName}"`);
       }
+      instance.metadata.config = config;
       if (instance.plugin.onConfigChanged) {
         if (!instance.metadata.enabled) {
-          instance.pendingConfig = config;
-          // Built-ins keep their config only in plugin storage, a restart
-          // before the enable would bring back the old one.
-          if (instance.metadata.source === "builtin") {
-            try {
-              await instance.context.storage.set(PLUGIN_CONFIG_KEY, config);
-              await instance.context.storage.flush?.();
-            } catch (e) {
-              logger.warn(
-                `Failed to persist the parked config for "${pluginName}":`,
-                e,
-              );
-            }
-          }
-          logger.info(
-            `Plugin "${pluginName}" is disabled, the config applies on enable`,
-          );
+          if (instance.metadata.source !== "builtin")
+            instance.pendingConfig = config;
         } else {
-          await this.runner.run(pluginName, "onConfigChanged", () =>
-            instance.plugin.onConfigChanged!(config),
+          const applied = await this.runner.run(
+            pluginName,
+            "onConfigChanged",
+            async () => {
+              await instance.plugin.onConfigChanged!(config);
+              return true;
+            },
           );
+          if (!applied)
+            throw new Error(
+              `Plugin "${pluginName}" saved the config but could not apply it`,
+            );
         }
       }
       return true;

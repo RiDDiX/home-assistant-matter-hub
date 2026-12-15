@@ -100,3 +100,8 @@ export async function updateBackupSettings(
   await assertOk(res, "Failed to update backup settings");
   return parseJsonResponse(res);
 }
+
+export async function restartApp(fallbackMessage: string): Promise<void> {
+  const res = await fetch("api/backup/restart", { method: "POST" });
+  await assertOk(res, fallbackMessage);
+}

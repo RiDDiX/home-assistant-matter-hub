@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { Logger } from "@matter/general";
 
 const logger = Logger.get("PluginRegistry");
+export const PLUGIN_REGISTRY_FILE = "installed-plugins.json";
 
 export interface InstalledPlugin {
   /** npm package name (e.g., "hamh-plugin-example") */
@@ -26,7 +27,7 @@ export class PluginRegistry {
   private readonly filePath: string;
 
   constructor(storageLocation: string) {
-    this.filePath = path.join(storageLocation, "installed-plugins.json");
+    this.filePath = path.join(storageLocation, PLUGIN_REGISTRY_FILE);
     this.load();
   }
 
@@ -35,7 +36,7 @@ export class PluginRegistry {
       if (fs.existsSync(this.filePath)) {
         const raw = fs.readFileSync(this.filePath, "utf-8");
         this.plugins = JSON.parse(raw);
-      }
+      } else this.plugins = [];
     } catch (e) {
       logger.warn("Failed to load plugin registry:", e);
       this.plugins = [];
@@ -54,6 +55,8 @@ export class PluginRegistry {
       fs.renameSync(tmpPath, this.filePath);
     } catch (e) {
       logger.error("Failed to save plugin registry:", e);
+      this.load();
+      throw e;
     }
   }
 

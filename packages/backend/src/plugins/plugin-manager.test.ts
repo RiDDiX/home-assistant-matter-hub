@@ -30,6 +30,39 @@ describe("PluginManager", () => {
   );
   afterAll(() => fs.rmSync(storageDir, { recursive: true, force: true }));
 
+  it("preserves enabled state and config on write failure", async () => {
+    const pm = new PluginManager("broken", storageDir);
+    const onConfigChanged = vi.fn();
+    await pm.registerBuiltIn(createMockPlugin({ onConfigChanged }));
+    await pm.startAll();
+    fs.mkdirSync(path.join(storageDir, "plugin-state-broken.json.tmp"));
+    fs.mkdirSync(path.join(storageDir, "plugin-broken-test-plugin.json.tmp"));
+    await expect(pm.disablePlugin("test-plugin")).rejects.toThrow();
+    await expect(pm.updateConfig("test-plugin", { a: 1 })).rejects.toThrow();
+    expect(pm.getMetadata()[0]).toMatchObject({ enabled: true, config: {} });
+    expect(onConfigChanged).not.toHaveBeenCalled();
+    await pm.shutdownAll();
+  });
+
+  it("drops domain mappings on shutdown and ignores late registrations", async () => {
+    const pm = new PluginManager("domains", storageDir);
+    const mapping = { domain: "timer", matterDeviceType: "switch" };
+    let context!: PluginContext;
+    await pm.registerBuiltIn(
+      createMockPlugin({
+        onStart: async (ctx) => {
+          context = ctx;
+          ctx.registerDomainMapping(mapping);
+        },
+      }),
+    );
+    await pm.startAll();
+    expect(pm.getDomainMappings().size).toBe(1);
+    await pm.shutdownAll();
+    context.registerDomainMapping(mapping);
+    expect(pm.getDomainMappings().size).toBe(0);
+  });
+
   describe("registerBuiltIn", () => {
     it("should register a built-in plugin", async () => {
       const pm = new PluginManager("bridge-1", storageDir);
@@ -600,7 +633,9 @@ describe("PluginManager", () => {
 
     async function openBreaker(pm: PluginManager) {
       for (let i = 0; i < 3; i++) {
-        await pm.updateConfig("test-plugin", { attempt: i });
+        await expect(
+          pm.updateConfig("test-plugin", { attempt: i }),
+        ).rejects.toThrow("could not apply");
       }
       expect(pm.getCircuitBreakerStates().get("test-plugin")?.disabled).toBe(
         true,

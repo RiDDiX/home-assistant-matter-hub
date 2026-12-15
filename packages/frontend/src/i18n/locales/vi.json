@@ -169,7 +169,7 @@
     "refreshHint": "Thiết bị mới và các thay đổi về nhãn được tự động phát hiện mỗi 30 giây.",
     "refreshingStates": "Làm mới sau {{seconds}} giây...",
     "serverModeSingleDeviceNote": "Lưu ý: Chế độ máy chủ yêu cầu robot hút bụi phải là thiết bị duy nhất trên bridge này. Trước tiên, hãy xóa các thực thể khác, sau đó bật Chế độ máy chủ trong cài đặt bridge.",
-    "serverModeEnabled": "Đã bật Chế độ máy chủ. Bridge sẽ khởi động lại với robot hút bụi của bạn như một thiết bị độc lập.",
+    "serverModeEnabled": "Đã lưu cài đặt. Hãy khởi động lại toàn bộ ứng dụng HAMH để bật chế độ máy chủ.",
     "serverModeEnableFailed": "Không thể bật Chế độ máy chủ: {{error}}",
     "pairing": "Ghép nối",
     "bridgeInfo": "Thông tin Bridge",

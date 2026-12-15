@@ -41,7 +41,9 @@ class EntityIsolationServiceImpl {
     // Match pattern: bridgeId.aggregator.entityName[.cluster.attribute]
     // The trailing segments are optional, a part that fails during construction
     // is named without them.
-    const match = errorMessage.match(/([a-f0-9]{32})\.aggregator\.([^.\s>]+)/i);
+    const match = errorMessage.match(
+      /(?:^|[^\w.-])([\w-]+)\.aggregator\.([^.\s>]+)/i,
+    );
     if (match) {
       return {
         bridgeId: match[1],

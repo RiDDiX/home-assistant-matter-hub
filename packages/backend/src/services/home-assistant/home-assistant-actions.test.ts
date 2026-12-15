@@ -669,3 +669,19 @@ describe("HomeAssistantActions hamh_action for non-admin users", () => {
     }
   });
 });
+
+it.each([
+  "media_player.volume_up",
+  "media_player.media_next_track",
+  "button.press",
+  "light.toggle",
+  "script.turn_on",
+])("delivers each repeated %s", async (action) => {
+  const calls: unknown[] = [];
+  const { actions } = makeActions(async (msg) => {
+    if (msg.type === "call_service") calls.push(msg);
+    return {};
+  });
+  for (let i = 0; i < 3; i++) actions.call({ action }, "example.target");
+  await vi.waitFor(() => expect(calls).toHaveLength(3));
+});

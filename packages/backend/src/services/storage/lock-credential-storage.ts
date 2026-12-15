@@ -183,18 +183,30 @@ export class LockCredentialStorage extends Service {
         credential,
       );
     }
-    await this.persist();
+    await this.write(this.credentials);
   }
 
   // Locks save in parallel, so writes queue and snapshot when they run.
-  private persist(): Promise<void> {
-    const run = this.writes.then(() => this.write());
+  private async save(
+    entityId: string,
+    slot: number,
+    credential?: LockCredential,
+  ): Promise<void> {
+    const run = this.writes.then(async () => {
+      const next = new Map(this.credentials);
+      const key = this.key(entityId, slot);
+      if (credential) next.set(key, credential);
+      else if (!next.delete(key)) return;
+      await this.write(next);
+      this.credentials = next;
+      this.changed.emit(entityId);
+    });
     this.writes = run.catch(() => {});
     return run;
   }
 
-  private async write(): Promise<void> {
-    const all = Array.from(this.credentials.values());
+  private async write(credentials: Map<string, LockCredential>): Promise<void> {
+    const all = Array.from(credentials.values());
     const isFirst = (credential: LockCredential) =>
       (credential.slot ?? 1) === 1;
     const data: StoredCredentials = {
@@ -353,9 +365,7 @@ export class LockCredentialStorage extends Service {
         existing?.lastModifiedFabricIndex,
     };
 
-    this.credentials.set(this.key(request.entityId, slot), credential);
-    await this.persist();
-    this.changed.emit(request.entityId);
+    await this.save(request.entityId, slot, credential);
     return credential;
   }
 
@@ -397,24 +407,12 @@ export class LockCredentialStorage extends Service {
       lastModifiedFabricIndex:
         params.fabricIndex ?? existing?.lastModifiedFabricIndex,
     };
-    this.credentials.set(this.key(params.entityId, slot), credential);
-    await this.persist();
-    this.changed.emit(params.entityId);
+    await this.save(params.entityId, slot, credential);
     return credential;
   }
 
   async deleteCredential(entityId: string, slot = 1): Promise<void> {
-    const key = this.key(entityId, slot);
-    const credential = this.credentials.get(key);
-    if (!credential) return;
-    this.credentials.delete(key);
-    try {
-      await this.persist();
-    } catch (error) {
-      this.credentials.set(key, credential);
-      throw error;
-    }
-    this.changed.emit(entityId);
+    await this.save(entityId, slot);
   }
 
   /** Change the local display name without touching the Matter user or PIN. */
@@ -429,20 +427,12 @@ export class LockCredentialStorage extends Service {
       if (!credential) return undefined;
       if (credential.updatedAt !== expectedUpdatedAt) return "stale";
 
-      const key = this.key(entityId, slot);
       const updated: LockCredential = {
         ...credential,
         name: name.trim() || undefined,
         updatedAt: Math.max(Date.now(), credential.updatedAt + 1),
       };
-      this.credentials.set(key, updated);
-      try {
-        await this.persist();
-      } catch (error) {
-        this.credentials.set(key, credential);
-        throw error;
-      }
-      this.changed.emit(entityId);
+      await this.save(entityId, slot, updated);
       return updated;
     });
   }
@@ -466,9 +456,7 @@ export class LockCredentialStorage extends Service {
       updatedAt: Date.now(),
     };
 
-    this.credentials.set(this.key(entityId, slot), updated);
-    await this.persist();
-    this.changed.emit(entityId);
+    await this.save(entityId, slot, updated);
     return updated;
   }
 }

@@ -319,7 +319,7 @@ export abstract class BridgeBase<
       // Force sync immediately on startup to push current HA state to controllers
       // before they reconnect and execute any queued commands
       if (this.dataProvider.featureFlags?.autoForceSync) {
-        this.forceSync().catch((e) => {
+        this.forceSync(true).catch((e) => {
           this.log.warn("Startup force sync failed:", e);
         });
       }
@@ -533,7 +533,7 @@ export abstract class BridgeBase<
     // Force sync pushes changed entity states to Matter controllers.
     // matter.js handles subscription keepalive internally via empty DataReports.
     this.autoForceSyncTimer = setInterval(() => {
-      this.forceSync().catch((e) => {
+      this.forceSync(true).catch((e) => {
         this.log.warn("Auto force sync failed:", e);
       });
     }, AUTO_FORCE_SYNC_INTERVAL_MS);
@@ -718,18 +718,9 @@ export abstract class BridgeBase<
     this.log.info("Opened basic commissioning window for multi-fabric pairing");
   }
 
-  /**
-   * Force sync all device states to connected controllers.
-   * Only pushes state for endpoints whose entity state has actually changed
-   * since the last sync. This avoids unnecessary MRP traffic that could
-   * trigger session loss during brief network interruptions.
-   */
-  async forceSync(): Promise<number> {
+  // Manual force sync resends all states. Automatic sync skips unchanged states to limit traffic.
+  async forceSync(changedOnly = false): Promise<number> {
     if (this.status.code !== BridgeStatus.Running) {
-      return 0;
-    }
-
-    if (!this.dataProvider.featureFlags?.autoForceSync) {
       return 0;
     }
 
@@ -758,9 +749,8 @@ export abstract class BridgeBase<
           });
           const lastJson = this.lastSyncedStates.get(entityId);
 
-          if (stateJson !== lastJson) {
-            // State has changed since last sync, push update
-            await updateEntityState(endpoint, { ...currentEntity.state });
+          if (!changedOnly || stateJson !== lastJson) {
+            await updateEntityState(endpoint);
             this.lastSyncedStates.set(entityId, stateJson);
             syncedCount++;
           } else {
@@ -774,7 +764,7 @@ export abstract class BridgeBase<
 
     if (syncedCount > 0) {
       this.log.info(
-        `Force sync: Pushed ${syncedCount} changed device(s), skipped ${skippedCount} unchanged`,
+        `Force sync: Pushed ${syncedCount} device(s), skipped ${skippedCount} unchanged`,
       );
     }
 

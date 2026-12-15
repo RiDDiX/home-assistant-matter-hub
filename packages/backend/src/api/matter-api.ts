@@ -2,6 +2,7 @@ import {
   bridgeConfigSchema,
   type CreateBridgeRequest,
   createBridgeRequestSchema,
+  HomeAssistantDomain,
   type HomeAssistantFilter,
   type UpdateBridgeRequest,
   updateBridgeRequestSchema,
@@ -432,11 +433,17 @@ export function matterApi(
       return;
     }
     const data = source.data;
-    const newPort = bridgeService.getNextAvailablePort();
+    const suffix = " (Copy)";
     try {
       const clone = await bridgeService.create({
-        name: `${data.name} (Copy)`,
-        port: newPort,
+        name:
+          Array.from(data.name)
+            .slice(0, 32 - suffix.length)
+            .join("")
+            .trimEnd() + suffix,
+        serialNumberSuffix: data.serialNumberSuffix,
+        uniqueIdSuffix: data.uniqueIdSuffix,
+        sessionMaxAgeHours: data.sessionMaxAgeHours,
         filter: data.filter,
         featureFlags: data.featureFlags,
         countryCode: data.countryCode,
@@ -484,30 +491,9 @@ export function matterApi(
       return;
     }
 
-    const supportedDomains = new Set([
-      "light",
-      "switch",
-      "sensor",
-      "weather",
-      "binary_sensor",
-      "climate",
-      "cover",
-      "fan",
-      "lock",
-      "media_player",
-      "vacuum",
-      "valve",
-      "humidifier",
-      "water_heater",
-      "select",
-      "input_select",
-      "input_boolean",
-      "alarm_control_panel",
-      "event",
-      "automation",
-      "script",
-      "scene",
-    ]);
+    const supportedDomains = new Set<string>(
+      Object.values(HomeAssistantDomain),
+    );
 
     const entities = Object.values(haRegistry.entities);
     const devices = haRegistry.devices;

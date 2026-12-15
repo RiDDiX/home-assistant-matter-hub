@@ -17,6 +17,7 @@ import archiver from "archiver";
 import express from "express";
 import unzipper from "unzipper";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { FilePluginStorage } from "../plugins/plugin-storage.js";
 import type { BackupService } from "../services/backup/backup-service.js";
 import type { BridgeService } from "../services/bridges/bridge-service.js";
 import type { AppSettingsStorage } from "../services/storage/app-settings-storage.js";
@@ -38,8 +39,15 @@ const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
 afterAll(() => kill.mockRestore());
 
 const ID = "0123456789abcdef0123456789abcdef";
+const testBridge = {
+  id: ID,
+  name: "Bridge One",
+  port: 5540,
+  filter: { include: [], exclude: [] },
+  basicInformation: {},
+};
 const bridgeStorage = {
-  bridges: [{ id: ID, name: "Bridge One", port: 5540, basicInformation: {} }],
+  bridges: [testBridge],
   add: async () => {},
 } as unknown as BridgeStorage;
 const noBridges = {
@@ -48,7 +56,12 @@ const noBridges = {
 } as unknown as BridgeService;
 const mappingStorage = {
   getMappingsForBridge: () => [],
-  setMapping: async () => {},
+  restoreMappings: async (
+    _id: string,
+    _requests: unknown[],
+    save: () => Promise<void>,
+    beforeWrite: () => Promise<void>,
+  ) => beforeWrite().then(save),
 } as unknown as EntityMappingStorage;
 
 const noIdentities = {
@@ -92,7 +105,22 @@ describe("plugin state in backup and restore (#439 review)", () => {
     const stateFile = join(dir, `plugin-state-${ID}.json`);
     writeFileSync(stateFile, JSON.stringify({ camera: false }));
     const configFile = join(dir, `plugin-${ID}-vesync.json`);
-    writeFileSync(configFile, JSON.stringify({ password: "p" }));
+    const plugin = new FilePluginStorage(dir, ID, "vesync");
+    await plugin.set("password", "p");
+    const registry = join(dir, "installed-plugins.json");
+    const installed = {
+      packageName: "external",
+      autoLoad: true,
+      installedAt: 1,
+      config: { token: "saved" },
+    };
+    writeFileSync(
+      registry,
+      JSON.stringify([installed, { ...installed, packageName: "removed" }]),
+    );
+    const icons = join(dir, "bridge-icons");
+    mkdirSync(icons, { recursive: true });
+    writeFileSync(join(icons, `${ID}.png`), "new");
     const lockFile = join(dir, "app", "lock-credentials.data");
     mkdirSync(join(dir, "app"), { recursive: true });
     writeFileSync(lockFile, "pins");
@@ -104,6 +132,12 @@ describe("plugin state in backup and restore (#439 review)", () => {
       // The clean restore: the disabled state is gone from disk.
       unlinkSync(stateFile);
       unlinkSync(configFile);
+      unlinkSync(join(icons, `${ID}.png`));
+      writeFileSync(join(icons, `${ID}.jpg`), "stale");
+      writeFileSync(
+        registry,
+        JSON.stringify([{ ...installed, autoLoad: false, config: {} }]),
+      );
       unlinkSync(lockFile);
 
       const form = new FormData();
@@ -124,6 +158,10 @@ describe("plugin state in backup and restore (#439 review)", () => {
       });
       expect(readFileSync(configFile, "utf-8")).toContain("password");
       expect(readFileSync(lockFile, "utf-8")).toBe("pins");
+      expect(readdirSync(icons)).toEqual([`${ID}.png`]);
+      expect(JSON.parse(readFileSync(registry, "utf8"))).toEqual([
+        { ...installed, autoLoad: false },
+      ]);
     });
   });
 });
@@ -196,7 +234,9 @@ describe("mapping restore keeps every field", () => {
         _id: string,
         requests: unknown[],
         save: () => Promise<void>,
+        beforeWrite: () => Promise<void>,
       ) => {
+        await beforeWrite();
         await save();
         restored.push(...requests);
       },
@@ -280,7 +320,13 @@ describe("restore input checks", () => {
         version: 2,
         bridges: [
           { id: "../../x", name: "Evil", port: 5540 },
-          { id: legacyId, name: "Legacy", port: 5541, basicInformation: {} },
+          {
+            id: legacyId,
+            name: "Legacy",
+            port: 5541,
+            filter: { include: [], exclude: [] },
+            basicInformation: {},
+          },
         ],
         entityMappings: {},
         includesIdentity: true,
@@ -324,6 +370,7 @@ describe("restore input checks", () => {
             id: ID,
             name: "Old",
             port: 5540,
+            filter: { include: [], exclude: [] },
             basicInformation: {},
             featureFlags: {
               omitEventsInPriming: true,
@@ -363,9 +410,17 @@ describe("restore input checks", () => {
           { id: "handmade", name: "Hand", port: 5540 },
           { id: "nulled", name: "N", port: 5541, basicInformation: null },
           null,
-          { id: ID, name: "Bridge One", port: 5542, basicInformation: {} },
+          { ...testBridge, id: "badport", port: 65536 },
+          { ...testBridge, id: "badmapping" },
+          {
+            id: ID,
+            name: "Bridge One",
+            port: 5542,
+            filter: { include: [], exclude: [] },
+            basicInformation: {},
+          },
         ],
-        entityMappings: {},
+        entityMappings: { badmapping: [null] },
       }),
     });
     await withRouter(
@@ -376,7 +431,7 @@ describe("restore input checks", () => {
         expect(body.bridgesRestored).toBe(1);
         expect(
           body.errors.map((e: { bridgeId?: string }) => e.bridgeId),
-        ).toEqual(["handmade", "nulled", undefined]);
+        ).toEqual(["handmade", "nulled", undefined, "badport", "badmapping"]);
       },
       undefined,
       undefined,
@@ -432,9 +487,7 @@ describe("restore input checks", () => {
   it("rejects entries that inflate together past the archive cap", async () => {
     const backupJson = JSON.stringify({
       version: 2,
-      bridges: [
-        { id: ID, name: "Bridge One", port: 5540, basicInformation: {} },
-      ],
+      bridges: [testBridge],
       entityMappings: {},
       includesIdentity: true,
     });
@@ -482,9 +535,7 @@ describe("restore input checks", () => {
     } as unknown as BridgeStorage;
     const backupJson = JSON.stringify({
       version: 2,
-      bridges: [
-        { id: ID, name: "Bridge One", port: 5540, basicInformation: {} },
-      ],
+      bridges: [testBridge],
       entityMappings: {},
       includesIdentity: true,
     });
@@ -530,7 +581,7 @@ describe("restore input checks", () => {
     } as unknown as BridgeStorage;
     // raw JSON, an object literal would set the prototype instead of a key
     const zip = await zipOf({
-      "backup.json": `{"version":2,"bridges":[{"id":"__proto__","name":"P","port":5540},{"id":"constructor","name":"C","port":5541,"basicInformation":{}}],"entityMappings":{"__proto__":{"entityId":"light.x"}}}`,
+      "backup.json": `{"version":2,"bridges":[{"id":"__proto__","name":"P","port":5540},{"id":"constructor","name":"C","port":5541,"filter":{"include":[],"exclude":[]},"basicInformation":{}}],"entityMappings":{"__proto__":{"entityId":"light.x"}}}`,
     });
     await withRouter(
       async (base) => {
@@ -562,9 +613,7 @@ describe("restore input checks", () => {
         await zipOf({
           "backup.json": JSON.stringify({
             version: 2,
-            bridges: [
-              { id: ID, name: "Bridge One", port: 5540, basicInformation: {} },
-            ],
+            bridges: [testBridge],
             entityMappings: {},
             includesIdentity: true,
           }),
@@ -612,9 +661,7 @@ describe("restore input checks", () => {
     } as unknown as BridgeStorage;
     const backupJson = JSON.stringify({
       version: 2,
-      bridges: [
-        { id: ID, name: "Bridge One", port: 5540, basicInformation: {} },
-      ],
+      bridges: [testBridge],
       entityMappings: {},
       includesIdentity: true,
     });
@@ -701,6 +748,17 @@ describe("restore staging", () => {
     );
     expect(existsSync(stale)).toBe(false);
     expect(existsSync(kept)).toBe(true);
+    const recovery = readdirSync(storageLocation).find(
+      (name) =>
+        name.startsWith(".restore-failed-") &&
+        join(storageLocation, name) !== kept,
+    );
+    expect(
+      readFileSync(
+        join(storageLocation, recovery!, "previous", "keys"),
+        "utf8",
+      ),
+    ).toBe("secret");
   });
 
   it("replaces a file where hard links are not supported", async () => {
@@ -1002,9 +1060,7 @@ describe("restore while the bridge runs", () => {
       get: () => undefined,
     } as unknown as BridgeService;
     const storage = {
-      bridges: [
-        { id: ID, name: "Bridge One", port: 5540, basicInformation: {} },
-      ],
+      bridges: [testBridge],
       add: async () => {
         order.push("add");
       },
@@ -1012,9 +1068,7 @@ describe("restore while the bridge runs", () => {
     const zip = await zipOf({
       "backup.json": JSON.stringify({
         version: 2,
-        bridges: [
-          { id: ID, name: "Bridge One", port: 5540, basicInformation: {} },
-        ],
+        bridges: [testBridge],
         entityMappings: {},
         includesIdentity: true,
       }),

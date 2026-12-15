@@ -136,3 +136,24 @@ describe("AppSettingsStorage ignored controllers (#565)", () => {
     expect(storage.ignoredControllers).toEqual([OLD_ECHO]);
   });
 });
+
+it("keeps the previous login, retention and recovery interval on write failures", async () => {
+  const storage = new AppSettingsStorage(
+    storageWith({ auth: { username: "admin", password: "old" } }),
+  );
+  await storage.construction;
+  const before = [storage.backupSettings, storage.recoverySettings];
+  await expect(
+    storage.setAuth({ username: "admin", password: "new" }),
+  ).rejects.toThrow("disk full");
+  await expect(storage.setAuth(undefined)).rejects.toThrow("disk full");
+  await expect(
+    storage.setBackupSettings({ backupRetentionCount: 1 }),
+  ).rejects.toThrow("disk full");
+  await expect(
+    storage.setRecoverySettings({ recoveryIntervalMs: 12345 }),
+  ).rejects.toThrow("disk full");
+  expect([storage.backupSettings, storage.recoverySettings]).toEqual(before);
+  expect(await storage.verifyAuth("admin", "new")).toBe(false);
+  expect(await storage.verifyAuth("admin", "old")).toBe(true);
+});

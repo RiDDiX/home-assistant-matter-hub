@@ -125,7 +125,7 @@
     "refreshHint": "Nuovi dispositivi e modifiche alle etichette vengono rilevati ogni 30 secondi.",
     "refreshingStates": "Aggiornamento tra {{seconds}} secondi...",
     "serverModeSingleDeviceNote": "Nota: La Modalità Server richiede che l'aspirapolvere sia l'unico dispositivo su questo bridge. Rimuovi prima le altre entità, poi abilita la Modalità Server nelle impostazioni del bridge.",
-    "serverModeEnabled": "Modalità Server abilitata. Il bridge si riavvierà con il tuo aspirapolvere come dispositivo autonomo.",
+    "serverModeEnabled": "Impostazione salvata. Riavvia l’intera applicazione HAMH per attivare la modalità server.",
     "serverModeEnableFailed": "Impossibile abilitare la Modalità Server: {{error}}",
     "pairing": "Abbinamento",
     "bridgeInfo": "Info Bridge",

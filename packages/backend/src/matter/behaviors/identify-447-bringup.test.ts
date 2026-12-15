@@ -30,10 +30,9 @@ let calls: HomeAssistantAction[];
 let counter = 0;
 let server: ServerNode | undefined;
 
-// biome-ignore lint/suspicious/noExplicitAny: minimal registry stub
 function setRegistry(
-  entities: Record<string, any>,
-  states: Record<string, any> = {},
+  entities: Record<string, unknown>,
+  states: Record<string, unknown> = {},
 ) {
   // biome-ignore lint/suspicious/noExplicitAny: minimal registry stub
   env.set(HomeAssistantRegistry, { entities, states } as any);

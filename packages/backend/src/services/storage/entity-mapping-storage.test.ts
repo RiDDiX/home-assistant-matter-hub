@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Environment, VariableService } from "@matter/general";
 import { StorageService } from "@matter/main";
 import express from "express";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { entityMappingApi } from "../../api/entity-mapping-api.js";
 import { AppStorage } from "./app-storage.js";
 import { EntityMappingStorage } from "./entity-mapping-storage.js";
@@ -376,7 +376,7 @@ it("accepts an explicit vacuum fault source through the actual mapping API", asy
   await storage.construction;
   const app = express();
   app.use(express.json());
-  app.use(entityMappingApi(storage, {} as never, { bridges: [] } as never));
+  app.use(entityMappingApi(storage, { bridges: [] } as never));
   const listener = app.listen(0, "127.0.0.1");
   await once(listener, "listening");
   try {
@@ -415,4 +415,59 @@ it("leaves a file from a newer build alone until a mapping changes", async () =>
   await storage.dispose();
 
   expect(await ctx.get("data")).toEqual(newer);
+});
+
+it("writes a profile once and replaces the whole mapping set on restore", async () => {
+  const set = vi.fn().mockResolvedValue(undefined);
+  const storage = new EntityMappingStorage({
+    createContext: () => ({ get: async () => undefined, set }),
+  } as unknown as AppStorage);
+  await storage.construction;
+  const entries = ["a", "b"].map((id) => ({
+    entityId: `light.${id}`,
+    bridgeId: "b",
+    customName: id,
+  }));
+  const errors = await storage.setMappings("b", [
+    ...entries,
+    { ...entries[0], customName: 1 } as never,
+  ]);
+  expect(errors).toHaveLength(1);
+  expect(set).toHaveBeenCalledTimes(1);
+  expect(storage.getMappingsForBridge("b")).toHaveLength(2);
+  const stop = vi.fn();
+  await expect(
+    storage.restoreMappings(
+      "b",
+      [{ ...entries[0], customName: 1 } as never],
+      async () => {},
+      stop,
+    ),
+  ).rejects.toThrow();
+  expect(stop).not.toHaveBeenCalled();
+  await storage.restoreMappings("b", entries.slice(0, 1), async () => {});
+  expect(storage.getMappingsForBridge("b")).toHaveLength(1);
+  await storage.restoreMappings("b", [], async () => {});
+  expect(storage.getMappingsForBridge("b")).toEqual([]);
+});
+
+it("keeps failed mapping writes out of subsequent saves", async () => {
+  const set = vi.fn().mockResolvedValue(undefined);
+  const storage = new EntityMappingStorage({
+    createContext: () => ({ get: async () => undefined, set }),
+  } as unknown as AppStorage);
+  await storage.construction;
+  const original = { entityId: "light.a", bridgeId: "b", customName: "a" };
+  await storage.setMapping(original);
+  set.mockRejectedValue(new Error("disk full"));
+  await expect(storage.deleteMapping("b", "light.a")).rejects.toThrow(
+    "disk full",
+  );
+  await expect(storage.deleteBridgeMappings("b")).rejects.toThrow("disk full");
+  await expect(
+    storage.setMapping({ ...original, customName: "new" }),
+  ).rejects.toThrow("disk full");
+  set.mockResolvedValue(undefined);
+  await storage.setMapping({ ...original, bridgeId: "other" });
+  expect(set.mock.calls.at(-1)?.[1].mappings.b[0].customName).toBe("a");
 });
