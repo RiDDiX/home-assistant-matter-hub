@@ -5,6 +5,11 @@ import type {
 import { Logger, Seconds, Time, type Timer, Timestamp } from "@matter/general";
 import { DoorLockServer as Base } from "@matter/main/behaviors";
 import { DoorLock } from "@matter/main/clusters";
+import {
+  type ClusterModel,
+  CommandModel,
+  FieldModel,
+} from "@matter/main/model";
 import { FabricManager } from "@matter/main/protocol";
 import {
   FabricIndex,
@@ -29,6 +34,46 @@ import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
 import LockState = DoorLock.LockState;
 
 const logger = Logger.get("LockServer");
+
+/** DoorLock response status permits global AND cluster-specific status values. */
+export function credentialResponseSchema(base: ClusterModel): ClusterModel {
+  const schema = base.clone();
+  const response = schema.commands.find(
+    (command) => command.name === "SetCredentialResponse",
+  );
+  const status = response?.fields.find((field) => field.id === 0);
+  if (!status) throw new Error("Missing SetCredentialResponse status schema");
+  const patchedStatus = new FieldModel(status);
+  patchedStatus.type = "enum8";
+  patchedStatus.children = [
+    ...Object.entries(Status)
+      .filter(([, value]) => typeof value === "number")
+      .map(
+        ([name, id]) =>
+          new FieldModel({ name, id: id as number, conformance: "M" }),
+      ),
+    new FieldModel({
+      name: "Duplicate",
+      id: DoorLock.StatusCode.Duplicate,
+      conformance: "M",
+    }),
+    new FieldModel({
+      name: "Occupied",
+      id: DoorLock.StatusCode.Occupied,
+      conformance: "M",
+    }),
+  ];
+  const patchedResponse = new CommandModel(response!.valueOf());
+  patchedResponse.children = response!.fields.map((field) =>
+    field.id === 0 ? patchedStatus : new FieldModel(field),
+  );
+  const ownIndex = schema.children.findIndex(
+    (child) => child.name === "SetCredentialResponse",
+  );
+  if (ownIndex >= 0) schema.children.splice(ownIndex, 1, patchedResponse);
+  else schema.children.push(patchedResponse);
+  return schema;
+}
 
 export interface LockServerConfig {
   getLockState: ValueGetter<LockState>;
@@ -463,14 +508,27 @@ export async function applySetCredential(
     if (!/^\d+$/.test(pinCode)) {
       return reply(Status.InvalidCommand);
     }
-    const duplicate = (
-      await storage.matchingSlots(entityId, pinCode, capacity)
-    ).some(
+    const matchingSlots = await storage.matchingSlots(
+      entityId,
+      pinCode,
+      capacity,
+    );
+    // Existing legacy duplicates must not make an unchanged Modify fail.
+    // Ownership and user-index checks below still apply; changing a PIN to
+    // another user's code remains forbidden.
+    const unchanged =
+      request.operationType === DoorLock.DataOperationType.Modify &&
+      matchingSlots.some(
+        (slot) =>
+          (storage.getCredential(entityId, slot)?.credentialIndex ?? slot) ===
+          index,
+      );
+    const duplicate = matchingSlots.some(
       (slot) =>
         (storage.getCredential(entityId, slot)?.credentialIndex ?? slot) !==
         index,
     );
-    if (duplicate) {
+    if (duplicate && !unchanged) {
       return reply(DoorLock.StatusCode.Duplicate);
     }
     // Add and Modify were treated the same, so Add silently overwrote an occupied
@@ -1150,6 +1208,9 @@ const PinCredentialBase = Base.with(
 });
 
 class LockServerWithPinBase extends PinCredentialBase {
+  static override readonly schema = credentialResponseSchema(
+    PinCredentialBase.schema,
+  );
   declare state: LockServerWithPinBase.State;
 
   override async initialize() {
@@ -1358,6 +1419,9 @@ const PinCredentialUnboltBase = Base.with(
 });
 
 class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
+  static override readonly schema = credentialResponseSchema(
+    PinCredentialUnboltBase.schema,
+  );
   declare state: LockServerWithPinAndUnboltBase.State;
 
   override async initialize() {
