@@ -127,6 +127,8 @@ Matter `Type` and `EndProductType` are spec-defined as fixed attributes, control
 
 Check that your HA entity reports `current_position` correctly in Developer Tools → States. Some cover integrations don't report position during movement, the position will update once movement stops.
 
+A position outside 0 to 100 counts as unknown, the same as a missing one: the cover shows as fully open or fully closed from its `open` or `closed` state. Shelly Gen1 covers report `current_position: -1` until they are calibrated. Run the roller calibration in the Shelly app or web interface to get the real position.
+
 ### Garage door limitations
 
 Garage doors are exposed as WindowCovering devices since Matter does not have a dedicated garage door device type. Not all controllers handle this well. Consider using a `switch` entity with Entity Mapping override instead if you only need open/close control.

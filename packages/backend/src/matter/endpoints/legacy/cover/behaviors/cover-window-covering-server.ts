@@ -14,7 +14,7 @@ import {
   type WindowCoveringConfig,
   WindowCoveringServer,
 } from "../../../../behaviors/window-covering-server.js";
-import { adjustPosition } from "./cover-position-utils.js";
+import { adjustPosition, coverPercent } from "./cover-position-utils.js";
 
 const logger = Logger.get("CoverWindowCoveringServer");
 
@@ -122,6 +122,21 @@ const adjustPositionForReading = (position: number, agent: Agent) => {
   const result = adjustPositionForFlags(position, agent);
   logger.debug(`adjustPositionForReading: HA=${position}%, result=${result}%`);
   return result;
+};
+
+/**
+ * Matter percent of one axis. A position HA does not know, missing or outside
+ * 0..100 (Shelly Gen1 sends -1), falls back to the open/closed state.
+ */
+const currentPosition = (
+  position: unknown,
+  entity: HomeAssistantEntityState,
+  agent: Agent,
+) => {
+  const percent = coverPercent(entity.state, position);
+  return percent === undefined
+    ? null
+    : adjustPositionForReading(percent, agent);
 };
 
 /**
@@ -282,33 +297,10 @@ const config: WindowCoveringConfig = {
     if (liftShouldUseTilt(attributes(entity).supported_features ?? 0)) {
       return config.getCurrentTiltPosition(entity, agent);
     }
-    let position = attributes(entity).current_position;
-    if (position == null) {
-      const coverState = entity.state as CoverDeviceState;
-      // HA semantics: 0=closed, 100=open
-      position =
-        coverState === CoverDeviceState.closed
-          ? 0
-          : coverState === CoverDeviceState.open
-            ? 100
-            : undefined;
-    }
-    return position == null ? null : adjustPositionForReading(position, agent);
+    return currentPosition(attributes(entity).current_position, entity, agent);
   },
-  getCurrentTiltPosition: (entity, agent) => {
-    let position = attributes(entity).current_tilt_position;
-    if (position == null) {
-      const coverState = entity.state as CoverDeviceState;
-      // HA semantics: 0=closed, 100=open
-      position =
-        coverState === CoverDeviceState.closed
-          ? 0
-          : coverState === CoverDeviceState.open
-            ? 100
-            : undefined;
-    }
-    return position == null ? null : adjustPositionForReading(position, agent);
-  },
+  getCurrentTiltPosition: (entity, agent) =>
+    currentPosition(attributes(entity).current_tilt_position, entity, agent),
   getExpectedRestPosition: expectedRestPosition,
   getDiagnosticFlags: diagnosticFlags,
   getCoverType: (entity) => deviceClassMapping(entity)?.type,

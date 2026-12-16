@@ -44,6 +44,21 @@ describe("coverOpenness", () => {
     expect(coverOpenness(state("closed"))).toBe(0);
     expect(coverOpenness(state("opening"))).toBeNull();
   });
+
+  it("treats a position outside 0..100 as missing (Shelly Gen1 reports -1)", () => {
+    expect(coverOpenness(state("open", { current_position: -1 }))).toBe(1);
+    expect(coverOpenness(state("closed", { current_position: 101 }))).toBe(0);
+    expect(coverOpenness(state("open", { current_position: null }))).toBe(1);
+    expect(
+      coverOpenness(
+        state("open", { current_position: -1, current_tilt_position: 30 }),
+      ),
+    ).toBe(0.3);
+    expect(coverOpenness(state("open", { current_tilt_position: -1 }))).toBe(1);
+    expect(
+      coverOpenness(state("opening", { current_position: -1 })),
+    ).toBeNull();
+  });
 });
 
 describe("coverLevelAction", () => {
