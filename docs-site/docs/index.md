@@ -713,6 +713,12 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1044:**
+- **Device names in the web UI**: cards, lists and the network map show the Home Assistant entity name with the device name and area next to it. A custom name from the entity mapping still comes first. The name sent to Matter stays the same, so nothing is renamed in your controller ([#580](https://github.com/RiDDiX/home-assistant-matter-hub/issues/580), [#589](https://github.com/RiDDiX/home-assistant-matter-hub/issues/589)).
+- **Search** on the devices page also finds entity ID, device name and area.
+- **Failed devices** that HAMH isolated are listed with their real entity ID.
+- **Anonymized diagnostic export**: entity IDs are now masked in the endpoint list, the failure reasons and the logs too, and so are controller labels. Room names can still appear in log lines.
+
 **v2.2.0-alpha.1043:**
 - **Locks**: a PIN added to a user that a controller disabled stays disabled. Before, that PIN unlocked the door.
 - **Locks with `lockUsercodeService`**: saving or deleting a PIN on the **Lock Credentials** page now also sets or clears the code on the keypad. Such a PIN can no longer be switched off, delete it instead. See [Programming the physical lock](./devices/lock.md#programming-the-physical-lock-opt-in).
