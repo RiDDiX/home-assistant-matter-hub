@@ -156,8 +156,9 @@ async function mount(
   value: string,
   mapping?: Partial<EntityMappingConfig>,
   extra?: Record<string, unknown>,
+  domain = "climate",
 ) {
-  CLIMATE = `climate.ir_ac${counter}`;
+  CLIMATE = `${domain}.ir_ac${counter}`;
   const endpoint = await LegacyEndpoint.create(
     registry(value, extra),
     CLIMATE,
@@ -301,6 +302,24 @@ describe("repeated systemMode writes (#572)", { timeout: 30_000 }, () => {
     expect(calls).toHaveLength(1);
     expect(modeCalls()).toHaveLength(1);
     expect(hvacMode(modeCalls()[0])).toBe("off");
+  });
+
+  it("passes a repeated Off on to a water heater", async () => {
+    const { endpoint, client } = await mount(
+      "off",
+      undefined,
+      { operation_list: ["eco", "off"], operation_mode: "off" },
+      "water_heater",
+    );
+    expect(thermostat(endpoint).systemMode).toBe(Thermostat.SystemMode.Off);
+
+    await writeMode(client, endpoint.number, Thermostat.SystemMode.Off);
+    expect(calls).toEqual([
+      {
+        action: "water_heater.set_operation_mode",
+        data: { operation_mode: "off" },
+      },
+    ]);
   });
 
   it("keeps a repeated Off back with climateBlockOff", async () => {

@@ -27,6 +27,10 @@ import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js
 import { setOptimisticOnOff } from "./on-off-server.js";
 import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
 import { lockResource } from "./utils/lock-resource.js";
+import {
+  interactionOf,
+  trackRepeatedRemoteWrite,
+} from "./utils/repeated-remote-write.js";
 
 import AirflowDirection = FanControl.AirflowDirection;
 
@@ -69,6 +73,19 @@ interface FanDebounceState {
 }
 
 const fanDebounce = new WeakMap<object, FanDebounceState>();
+
+// What a fan endpoint changed itself, per interaction. matter.js reports those
+// changes after the commit with the controller's context, so without a mark
+// they come back as controller commands: a speed write's OnOff sync as an On or
+// Off, and a restored speed as a speed write.
+interface OwnChanges {
+  // OnOff the last speed action in this interaction implied
+  onOff?: boolean;
+  // A controller write of the same value is a repeat matter.js drops anyway
+  restored?: { percent: number; speed: number };
+}
+
+const ownChanges = new WeakMap<object, WeakMap<object, OwnChanges>>();
 
 function getFanDebounce(endpoint: object): FanDebounceState {
   let st = fanDebounce.get(endpoint);
@@ -174,6 +191,21 @@ export class FanControlServerBase extends FeaturedBase {
     };
   }
 
+  private ownChanges(): OwnChanges {
+    let perInteraction = ownChanges.get(this.endpoint);
+    if (!perInteraction) {
+      perInteraction = new WeakMap();
+      ownChanges.set(this.endpoint, perInteraction);
+    }
+    const interaction = interactionOf(this.context);
+    let own = perInteraction.get(interaction);
+    if (!own) {
+      own = {};
+      perInteraction.set(interaction, own);
+    }
+    return own;
+  }
+
   override async [Symbol.asyncDispose]() {
     // this.endpoint is valid on the dispose instance, so this clears the real
     // timer held in the registry.
@@ -248,6 +280,10 @@ export class FanControlServerBase extends FeaturedBase {
         this.targetSpeedSettingChanged,
       );
     }
+    // A climate fan's zero is its slowest speed, not an off (#442).
+    if (this.state.config.syncOnOffWithSpeed !== false) {
+      this.watchRepeatedOff();
+    }
     if (this.features.airflowDirection) {
       this.reactTo(
         this.events.airflowDirection$Changed,
@@ -274,6 +310,60 @@ export class FanControlServerBase extends FeaturedBase {
         this.onOffChanged,
       );
     }
+  }
+
+  // #572: matter.js drops a remote write that repeats the current value, so
+  // an Off while the cluster already shows off never reaches $Changed. HA can
+  // still have the fan on (IR, stale state), so Off goes out once per
+  // interaction. Other repeats stay dropped, a resent speed beeps on IR units.
+  private watchRepeatedOff() {
+    const { attributes } = FanControl.Cluster;
+    const ids = [attributes.fanMode.id, attributes.percentSetting.id];
+    if (this.features.multiSpeed) {
+      ids.push(attributes.speedSetting.id);
+    }
+    const takers = ids.map((id) =>
+      trackRepeatedRemoteWrite(this.endpoint, FanControl.Cluster.id, id),
+    );
+    // Interactions whose speed write already went out through $Changed.
+    const changed = new WeakSet<object>();
+    const markChanged = (
+      _value: unknown,
+      _oldValue: unknown,
+      session?: ActionContext,
+    ) => {
+      if (session) {
+        changed.add(interactionOf(session));
+      }
+    };
+    this.reactTo(this.events.fanMode$Changed, markChanged, { offline: true });
+    this.reactTo(this.events.percentSetting$Changed, markChanged, {
+      offline: true,
+    });
+    if (this.features.multiSpeed) {
+      this.reactTo(this.events.speedSetting$Changed, markChanged, {
+        offline: true,
+      });
+    }
+    // Offline: the write's own transaction is already destroyed here.
+    this.reactTo(
+      this.events.interactionEnd,
+      function (this: FanControlServerBase, session?: object) {
+        const [fanMode, percent, speed] = takers.map((take) => take(session));
+        if (!session || changed.has(interactionOf(session))) {
+          return;
+        }
+        if (
+          fanMode === FanControl.FanMode.Off ||
+          percent === 0 ||
+          // Same #275 guard as a changed speedSetting
+          (speed === 0 && (this.state.percentSetting ?? 0) === 0)
+        ) {
+          this.applyPercentageAction(0);
+        }
+      },
+      { offline: true },
+    );
   }
 
   private update(entity: HomeAssistantEntityInformation) {
@@ -466,7 +556,10 @@ export class FanControlServerBase extends FeaturedBase {
     _oldValue?: number | null,
     context?: ActionContext,
   ) {
-    if (transactionIsOffline(context)) {
+    if (
+      transactionIsOffline(context) ||
+      this.ownChanges().restored?.speed === speed
+    ) {
       return;
     }
     if (speed == null) {
@@ -515,7 +608,10 @@ export class FanControlServerBase extends FeaturedBase {
     _oldValue?: number | null,
     context?: ActionContext,
   ) {
-    if (transactionIsOffline(context)) {
+    if (
+      transactionIsOffline(context) ||
+      this.ownChanges().restored?.percent === percentage
+    ) {
       return;
     }
     if (percentage == null) {
@@ -622,6 +718,7 @@ export class FanControlServerBase extends FeaturedBase {
       percentage = remembered.percent;
       // Reflect it in the cluster too, else Apple's injected 100 stays and a
       // later sync pushes it back over the restore (#387).
+      this.ownChanges().restored = remembered;
       try {
         applyPatchState(this.state, {
           percentSetting: remembered.percent,
@@ -639,14 +736,19 @@ export class FanControlServerBase extends FeaturedBase {
         );
       }
     }
-    this.syncOnOffFromSpeed(percentage !== 0);
     if (percentage === 0) {
-      this.dispatchSpeedAction(
-        homeAssistant,
-        this.state.config.turnOff(void 0, this.agent),
-      );
+      // One write setting several speed attributes to off sends one off
+      const offSent = this.ownChanges().onOff === false;
+      this.syncOnOffFromSpeed(false);
+      if (!offSent) {
+        this.dispatchSpeedAction(
+          homeAssistant,
+          this.state.config.turnOff(void 0, this.agent),
+        );
+      }
       return;
     }
+    this.syncOnOffFromSpeed(true);
     const speed = this.speedAction(homeAssistant, percentage);
     if (speed) {
       this.dispatchSpeedAction(homeAssistant, speed.action);
@@ -827,7 +929,8 @@ export class FanControlServerBase extends FeaturedBase {
     _oldValue: boolean,
     context?: ActionContext,
   ) {
-    if (transactionIsOffline(context)) {
+    // The OnOff syncOnOff just set for a speed action is no OnOff command
+    if (transactionIsOffline(context) || this.ownChanges().onOff === onOff) {
       return;
     }
     if (!onOff) {
@@ -844,6 +947,8 @@ export class FanControlServerBase extends FeaturedBase {
       // Without this, targetPercentSettingChanged fires and sends a second
       // fan.turn_on(percentage), overriding the no-param fan.turn_on from
       // OnOffServer.on(), which causes Auto→Manual mode regression (#219).
+      // Its $Changed still carries the command's context, hence the mark.
+      this.ownChanges().restored = remembered;
       const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
       this.agent.asLocalActor(() => {
         try {
@@ -879,6 +984,7 @@ export class FanControlServerBase extends FeaturedBase {
   // Cross-cluster sync: keep OnOff in sync with FanControl per Matter spec
   // §4.4.6.6.1. matter.js does not implement this automatically.
   private syncOnOff(on: boolean) {
+    this.ownChanges().onOff = on;
     try {
       if (!this.agent.has(OnOffBehavior)) return;
       const onOffState = this.agent.get(OnOffBehavior).state;

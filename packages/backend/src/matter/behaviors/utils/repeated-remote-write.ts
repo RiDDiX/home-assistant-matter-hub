@@ -10,16 +10,23 @@ const logger = Logger.get("RepeatedRemoteWrite");
 const watched = new WeakMap<object, Set<number>>();
 // Repeated values per interaction, keyed endpoint/cluster/attribute.
 const repeated = new WeakMap<object, Map<string, unknown>>();
-let missingLogged = false;
+// Clusters per endpoint already warned about.
+const missingLogged = new WeakMap<Endpoint, Set<ClusterId>>();
 
 // Each chunk of a write gets its own context and interactionEnd may carry the
 // first one, but all of them share the exchange.
 export const interactionOf = (session: object) =>
   (session as { exchange?: object }).exchange ?? session;
 
-function logMissing(...values: unknown[]) {
-  if (!missingLogged) {
-    missingLogged = true;
+function logMissing(
+  endpoint: Endpoint,
+  clusterId: ClusterId,
+  ...values: unknown[]
+) {
+  const logged = missingLogged.get(endpoint) ?? new Set();
+  missingLogged.set(endpoint, logged);
+  if (!logged.has(clusterId)) {
+    logged.add(clusterId);
     logger.warn(...values);
   }
 }
@@ -40,7 +47,11 @@ export function trackRepeatedRemoteWrite(
       const cluster =
         Node.forEndpoint(endpoint).protocol?.[endpoint.number]?.[clusterId];
       if (typeof cluster?.openForWrite !== "function") {
-        logMissing(`No cluster protocol for ${key()}, repeats stay unseen`);
+        logMissing(
+          endpoint,
+          clusterId,
+          `No cluster protocol for ${key()}, repeats stay unseen`,
+        );
         return;
       }
       let ids = watched.get(cluster);
@@ -89,7 +100,12 @@ export function trackRepeatedRemoteWrite(
         });
       };
     } catch (error) {
-      logMissing(`Cannot watch repeated writes on ${endpoint}:`, error);
+      logMissing(
+        endpoint,
+        clusterId,
+        `Cannot watch repeated writes on ${endpoint}:`,
+        error,
+      );
     }
   };
 
