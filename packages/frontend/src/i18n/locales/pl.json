@@ -425,6 +425,8 @@
     "restoreTitle": "Przywróć kopię",
     "selectBridges": "Wybierz mostki do przywrócenia",
     "overwriteExisting": "Nadpisz istniejące mostki",
+    "identityExists": "Tożsamość Matter dla {{bridges}} nie zostanie przywrócona: mostek już tu istnieje i zachowuje własne parowanie. Aby przejąć parowanie z kopii, przywróć z włączoną opcją \"{{option}}\".",
+    "identityMissing": "Kopia nie zawiera tożsamości Matter dla {{bridges}}. Sparuj te mostki ponownie.",
     "includeMappings": "Uwzględnij mapowania encji",
     "restoreIdentities": "Przywróć tożsamości Matter (bez ponownego komisjonowania)",
     "restore": "Przywróć",

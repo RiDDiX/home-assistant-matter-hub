@@ -475,6 +475,8 @@
     "restoreTitle": "백업 복원",
     "selectBridges": "복원할 브리지 선택",
     "overwriteExisting": "기존 브리지 덮어쓰기",
+    "identityExists": "{{bridges}}의 Matter 식별 정보는 복원되지 않습니다. 이 브리지는 이미 존재하며 자체 페어링을 유지합니다. 백업의 페어링을 가져오려면 \"{{option}}\"을 켜고 복원하세요.",
+    "identityMissing": "백업에 {{bridges}}의 Matter 식별 정보가 없습니다. 이 브리지들을 다시 페어링하세요.",
     "includeMappings": "엔티티 매핑 포함",
     "restoreIdentities": "Matter 식별 정보 복원(재커미셔닝 불필요)",
     "restore": "복원",

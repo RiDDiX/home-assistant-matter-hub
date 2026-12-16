@@ -425,6 +425,8 @@
     "restoreTitle": "Återställ säkerhetskopia",
     "selectBridges": "Välj bryggor att återställa",
     "overwriteExisting": "Skriv över befintliga bryggor",
+    "identityExists": "Matter-identiteten för {{bridges}} återställs inte: bryggan finns redan här och behåller sin egen koppling. För att ta över kopplingen från säkerhetskopian, återställ med \"{{option}}\" påslaget.",
+    "identityMissing": "Säkerhetskopian saknar Matter-identitet för {{bridges}}. Koppla dessa bryggor igen.",
     "includeMappings": "Inkludera entitetsmappningar",
     "restoreIdentities": "Återställ Matter-identiteter (ingen återinsättning krävs)",
     "restore": "Återställ",

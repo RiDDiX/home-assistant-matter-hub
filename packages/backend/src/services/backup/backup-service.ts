@@ -39,6 +39,14 @@ export const APP_BACKUP_FILES = [
 
 export const PLUGIN_CONFIGS_ENTRY = "app/plugin-configs.json";
 
+// matter.js storage lock of the running process, at the root of a bridge's
+// storage. A restored copy names an old pid, and whatever runs under that pid
+// on the target keeps the bridge from starting.
+export const MATTER_RUNTIME_FILES = new Set(["matter.lock", "matter.pid"]);
+
+export const skipMatterRuntimeFiles: archiver.EntryDataFunction = (entry) =>
+  MATTER_RUNTIME_FILES.has(entry.name) ? false : entry;
+
 export const FULL_BACKUP_WARNING =
   "WARNING: This backup contains sensitive Matter pairing data and may include plugin passwords and tokens, lock credentials, and web login data. Store it securely and do not share it.";
 
@@ -187,7 +195,15 @@ export class BackupService {
           bridge.id,
         );
         if (fs.existsSync(bridgeStoragePath)) {
-          archive.directory(bridgeStoragePath, `identity/${bridge.id}`);
+          archive.directory(
+            bridgeStoragePath,
+            `identity/${bridge.id}`,
+            skipMatterRuntimeFiles,
+          );
+        } else {
+          this.log.warn(
+            `Backup has no Matter identity for bridge ${bridge.name} (${bridge.id}), no storage found`,
+          );
         }
         // The manager's plugin state sits at the storage root, outside the
         // identity directory (#439).

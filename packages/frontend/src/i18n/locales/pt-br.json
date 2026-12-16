@@ -462,6 +462,8 @@
     "restoreTitle": "Restaurar Arquivo de Backup",
     "selectBridges": "Selecionar Bridges para Restaurar",
     "overwriteExisting": "Substituir Bridges existentes",
+    "identityExists": "A identidade Matter de {{bridges}} não é restaurada: a Bridge já existe aqui e mantém o próprio pareamento. Para assumir o pareamento do backup, restaure com \"{{option}}\" ativado.",
+    "identityMissing": "O backup não tem identidade Matter para {{bridges}}. Pareie essas Bridges novamente.",
     "includeMappings": "Incluir Mapeamentos Personalizados",
     "restoreIdentities": "Restaurar Identidades Matter (Chaves de Pareamento)",
     "restore": "Restaurar",

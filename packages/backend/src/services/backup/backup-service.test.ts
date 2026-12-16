@@ -193,4 +193,20 @@ describe("BackupService", () => {
     expect(names).not.toContain("app/bridges.ids");
     expect(names).not.toContain("plugins/plugin-other-vesync.json");
   });
+
+  it("leaves the matter.js storage lock out", async () => {
+    const id = "0123456789abcdef0123456789abcdef";
+    fs.mkdirSync(path.join(storageLocation, id));
+    for (const name of ["keys", "matter.lock", "matter.pid"]) {
+      fs.writeFileSync(path.join(storageLocation, id, name), "x");
+    }
+    const service = createService(storageLocation, 5, {
+      bridges: [{ id, name: "B", port: 5540 }],
+    } as unknown as BridgeStorage);
+    const { filename } = await service.createBackup(false);
+    const zip = await unzipper.Open.file(path.join(backupDir, filename));
+    expect(
+      zip.files.map((f) => f.path).filter((p) => p.startsWith("identity/")),
+    ).toEqual([`identity/${id}/keys`]);
+  });
 });

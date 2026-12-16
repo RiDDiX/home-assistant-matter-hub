@@ -444,6 +444,8 @@
     "restoreTitle": "Mentés visszaállítása",
     "selectBridges": "Válaszd ki a visszaállítandó Bridge-eket",
     "overwriteExisting": "Meglévő Bridge-ek felülírása",
+    "identityExists": "{{bridges}} Matter identitása nem lesz visszaállítva: a Bridge már létezik itt, és megtartja a saját párosítását. A mentésben lévő párosítás átvételéhez állítsd vissza bekapcsolt \"{{option}}\" beállítással.",
+    "identityMissing": "A biztonsági mentés nem tartalmaz Matter identitást a következőhöz: {{bridges}}. Ezeket a Bridge-eket újra párosítani kell.",
     "includeMappings": "Entitás-hozzárendelések belefoglalása",
     "restoreIdentities": "Matter identitások visszaállítása (nincs szükség újrapárosításra)",
     "restore": "Visszaállítás",

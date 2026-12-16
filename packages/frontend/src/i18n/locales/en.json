@@ -796,6 +796,8 @@
     "restoreTitle": "Restore Backup",
     "selectBridges": "Select bridges to restore",
     "overwriteExisting": "Overwrite existing bridges",
+    "identityExists": "The Matter identity of {{bridges}} is not restored: the bridge already exists here and keeps its own pairing. To take over the pairing from the backup, restore with \"{{option}}\" turned on.",
+    "identityMissing": "The backup has no Matter identity for {{bridges}}. Pair these bridges again.",
     "includeMappings": "Include entity mappings",
     "restoreIdentities": "Restore Matter identities (no re-commissioning needed)",
     "restoreAppData": "Restore app-wide data (web login, settings, installed plugin configs, lock credentials, and saved device identities)",

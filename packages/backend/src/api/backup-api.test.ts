@@ -834,6 +834,169 @@ describe("restore staging", () => {
   });
 });
 
+describe("matter.js storage lock", () => {
+  const bridgeFiles = (files: { path: string; type: string }[]) =>
+    files
+      .filter((f) => f.type === "File" && f.path.startsWith("identity/"))
+      .map((f) => f.path)
+      .sort();
+
+  it("leaves matter.lock and matter.pid out of a backup", async () => {
+    const storageLocation = join(dir, "runtime-export");
+    const identityDir = join(storageLocation, ID);
+    mkdirSync(join(identityDir, "sub"), { recursive: true });
+    for (const name of [
+      "keys",
+      "matter.lock",
+      "matter.pid",
+      "sub/matter.pid",
+    ]) {
+      writeFileSync(join(identityDir, name), "x");
+    }
+    await withRouter(
+      async (base) => {
+        const res = await fetch(`${base}/backup/download?includeIdentity=true`);
+        expect(res.status).toBe(200);
+        const zip = await unzipper.Open.buffer(
+          Buffer.from(await res.arrayBuffer()),
+        );
+        expect(bridgeFiles(zip.files)).toEqual([
+          `identity/${ID}/keys`,
+          `identity/${ID}/sub/matter.pid`,
+        ]);
+      },
+      undefined,
+      undefined,
+      undefined,
+      storageLocation,
+    );
+  });
+
+  it("does not restore them from an older backup", async () => {
+    const storageLocation = join(dir, "runtime-restore");
+    mkdirSync(storageLocation, { recursive: true });
+    const zip = await zipOf({
+      "backup.json": JSON.stringify({
+        version: 2,
+        bridges: bridgeStorage.bridges,
+        entityMappings: {},
+        includesIdentity: true,
+      }),
+      [`identity/${ID}/keys`]: "k",
+      [`identity/${ID}/matter.lock`]: "",
+      [`identity/${ID}/matter.pid`]: "1 token",
+      [`identity/${ID}/sub/matter.pid`]: "k",
+    });
+    await withRouter(
+      async (base) => {
+        const res = await fetch(`${base}/backup/restore`, restoreForm(zip));
+        expect(await res.json()).toMatchObject({
+          identitiesRestored: 1,
+          errors: [],
+        });
+      },
+      undefined,
+      undefined,
+      undefined,
+      storageLocation,
+    );
+    const identityDir = join(storageLocation, ID);
+    expect(readdirSync(identityDir).sort()).toEqual(["keys", "sub"]);
+    expect(readFileSync(join(identityDir, "sub", "matter.pid"), "utf-8")).toBe(
+      "k",
+    );
+  });
+});
+
+describe("identity that is not restored", () => {
+  const emptyStorage = {
+    bridges: [],
+    add: async () => {},
+  } as unknown as BridgeStorage;
+  const keys = { [`identity/${ID}/keys`]: "k" };
+
+  async function restoreWith(
+    entries: Record<string, string>,
+    options: object,
+    storage: BridgeStorage,
+    includesIdentity = true,
+  ) {
+    const zip = await zipOf({
+      "backup.json": JSON.stringify({
+        version: 2,
+        bridges: bridgeStorage.bridges,
+        entityMappings: {},
+        includesIdentity,
+      }),
+      ...entries,
+    });
+    let body: unknown;
+    await withRouter(
+      async (base) => {
+        const res = await fetch(
+          `${base}/backup/restore`,
+          restoreForm(zip, options),
+        );
+        expect(res.status).toBe(200);
+        body = await res.json();
+      },
+      undefined,
+      undefined,
+      storage,
+      mkdtempSync(join(dir, "skipped-")),
+    );
+    return body;
+  }
+
+  it("reports a bridge that exists while overwrite is off", async () => {
+    expect(
+      await restoreWith(keys, { overwriteExisting: false }, bridgeStorage),
+    ).toMatchObject({
+      bridgesSkipped: 1,
+      identitiesRestored: 0,
+      identitiesSkipped: [
+        { bridgeId: ID, name: "Bridge One", reason: "exists" },
+      ],
+      errors: [],
+    });
+  });
+
+  it("reports a bridge the backup has no identity for", async () => {
+    expect(await restoreWith({}, {}, emptyStorage)).toMatchObject({
+      bridgesRestored: 1,
+      identitiesRestored: 0,
+      identitiesSkipped: [
+        { bridgeId: ID, name: "Bridge One", reason: "missing" },
+      ],
+      errors: [],
+    });
+  });
+
+  it("reports nothing when the identity is restored", async () => {
+    expect(await restoreWith(keys, {}, emptyStorage)).toMatchObject({
+      identitiesRestored: 1,
+      identitiesSkipped: [],
+    });
+    expect(
+      await restoreWith(keys, { overwriteExisting: true }, bridgeStorage),
+    ).toMatchObject({ identitiesRestored: 1, identitiesSkipped: [] });
+  });
+
+  it("reports nothing when no identity was asked for or included", async () => {
+    expect(
+      await restoreWith(
+        keys,
+        { overwriteExisting: false, restoreIdentity: false },
+        bridgeStorage,
+      ),
+    ).toMatchObject({ bridgesSkipped: 1, identitiesSkipped: [] });
+    expect(await restoreWith({}, {}, emptyStorage, false)).toMatchObject({
+      bridgesRestored: 1,
+      identitiesSkipped: [],
+    });
+  });
+});
+
 describe("restore while the bridge runs", () => {
   it("leaves app-wide data alone when the selected bridge is skipped", async () => {
     const storageLocation = join(dir, "selective");

@@ -8,6 +8,14 @@ export interface BackupMetadata {
   auto: boolean;
 }
 
+// A bridge whose Matter identity was asked for but not restored: it already
+// exists here and overwrite was off, or the backup holds none for it.
+export interface IdentitySkip {
+  bridgeId: string;
+  name: string;
+  reason: "exists" | "missing";
+}
+
 export interface BackupSettings {
   autoBackup: boolean;
   backupRetentionCount: number;
@@ -54,6 +62,7 @@ export async function restoreBackupSnapshot(
   bridgesSkipped: number;
   mappingsRestored: number;
   identitiesRestored: number;
+  identitiesSkipped?: IdentitySkip[];
   errors: Array<{ bridgeId: string; error: string }>;
   restartRequired: boolean;
   restarting?: boolean;

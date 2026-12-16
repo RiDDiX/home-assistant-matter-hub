@@ -290,5 +290,9 @@
   },
   "lockCredentials": {
     "matterSlot": "Impostato da un controller Matter, utente {{slot}}"
+  },
+  "backup": {
+    "identityExists": "L'identità Matter di {{bridges}} non viene ripristinata: il bridge esiste già qui e mantiene il proprio abbinamento. Per riprendere l'abbinamento dal backup, ripristina con \"{{option}}\" attivo.",
+    "identityMissing": "Il backup non contiene alcuna identità Matter per {{bridges}}. Questi bridge vanno abbinati di nuovo."
   }
 }

@@ -462,6 +462,8 @@
     "restoreTitle": "還原設定",
     "selectBridges": "選擇橋接器",
     "overwriteExisting": "覆蓋現有項目",
+    "identityExists": "{{bridges}} 的 Matter 配對身份不會還原：此橋接器已存在，並保留自己的配對。若要沿用備份中的配對，請開啟「{{option}}」後再還原。",
+    "identityMissing": "備份中沒有 {{bridges}} 的 Matter 配對身份，請重新配對這些橋接器。",
     "includeMappings": "包含實體對應",
     "restoreIdentities": "還原配對身份",
     "restore": "還原",

@@ -388,6 +388,8 @@
     "restoreTitle": "Backup wiederherstellen",
     "selectBridges": "Bridges zur Wiederherstellung auswählen",
     "overwriteExisting": "Vorhandene Bridges überschreiben",
+    "identityExists": "Die Matter-Identität von {{bridges}} wird nicht wiederhergestellt: Die Bridge existiert hier bereits und behält ihre eigene Kopplung. Um die Kopplung aus dem Backup zu übernehmen, mit aktiviertem \"{{option}}\" wiederherstellen.",
+    "identityMissing": "Das Backup enthält keine Matter-Identität für {{bridges}}. Diese Bridges müssen neu gekoppelt werden.",
     "includeMappings": "Entity-Zuordnungen einschließen",
     "restoreIdentities": "Matter-Identitäten wiederherstellen (keine Neu-Kommissionierung nötig)",
     "restore": "Wiederherstellen",

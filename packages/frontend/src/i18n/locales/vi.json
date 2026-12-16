@@ -475,6 +475,8 @@
     "restoreTitle": "Khôi phục bản sao lưu",
     "selectBridges": "Chọn các bridge cần khôi phục",
     "overwriteExisting": "Ghi đè các bridge hiện có",
+    "identityExists": "Định danh Matter của {{bridges}} không được khôi phục: bridge đã tồn tại ở đây và giữ ghép nối riêng. Để lấy lại ghép nối từ bản sao lưu, hãy khôi phục với « {{option}} » được bật.",
+    "identityMissing": "Bản sao lưu không có định danh Matter cho {{bridges}}. Hãy ghép nối lại các bridge này.",
     "includeMappings": "Bao gồm cả ánh xạ thực thể",
     "restoreIdentities": "Khôi phục định danh Matter (không cần ghép nối lại)",
     "restore": "Khôi phục",

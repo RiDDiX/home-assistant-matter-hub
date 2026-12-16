@@ -425,6 +425,8 @@
     "restoreTitle": "Yedeği geri yükle",
     "selectBridges": "Köprüleri seç",
     "overwriteExisting": "Mevcut olanların üzerine yaz",
+    "identityExists": "{{bridges}} için Matter kimliği geri yüklenmez: köprü burada zaten var ve kendi eşleştirmesini korur. Yedekteki eşleştirmeyi devralmak için \"{{option}}\" açıkken geri yükleyin.",
+    "identityMissing": "Yedekte {{bridges}} için Matter kimliği yok. Bu köprüleri yeniden eşleştirin.",
     "includeMappings": "Eşlemeleri dahil et",
     "restoreIdentities": "Kimlikleri geri yükle",
     "restore": "Geri yükle",

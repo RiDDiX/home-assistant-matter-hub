@@ -24,7 +24,9 @@ import {
   archiveSecretFiles,
   type BackupService,
   FULL_BACKUP_WARNING,
+  MATTER_RUNTIME_FILES,
   PLUGIN_CONFIGS_ENTRY,
+  skipMatterRuntimeFiles,
 } from "../services/backup/backup-service.js";
 import type { Bridge } from "../services/bridges/bridge.js";
 import type { BridgeService } from "../services/bridges/bridge-service.js";
@@ -166,6 +168,27 @@ export function backupApi(
     let identitiesRestored = 0;
     let iconsRestored = 0;
     const errors: Array<{ bridgeId: string; error: string }> = [];
+    // Identity asked for and in the backup but not restored: the bridge keeps
+    // or gets another identity than the backup's. Reported apart from errors.
+    const identitiesSkipped: Array<{
+      bridgeId: string;
+      name: string;
+      reason: "exists" | "missing";
+    }> = [];
+    const skipIdentity = (bridge: BridgeData, reason: "exists" | "missing") => {
+      log.warn(
+        `Matter identity of bridge ${bridge.name} (${bridge.id}) not restored: ${
+          reason === "exists"
+            ? "the bridge exists and overwrite is off"
+            : "the backup has none"
+        }`,
+      );
+      identitiesSkipped.push({
+        bridgeId: bridge.id,
+        name: bridge.name,
+        reason,
+      });
+    };
 
     for (const bridge of bridgesToRestore) {
       try {
@@ -187,6 +210,7 @@ export function backupApi(
         const exists = existingIds.has(bridge.id);
         if (exists && !options.overwriteExisting) {
           bridgesSkipped++;
+          if (restoreIdentity) skipIdentity(bridge, "exists");
           continue;
         }
 
@@ -275,6 +299,7 @@ export function backupApi(
           bridgesRestored++;
           mappingsRestored += requests.length;
           if (identity) identitiesRestored++;
+          else if (restoreIdentity) skipIdentity(bridge, "missing");
           if (icon) iconsRestored++;
         } catch (error) {
           if (wasActive && !(error instanceof AggregateError))
@@ -325,6 +350,7 @@ export function backupApi(
       bridgesSkipped,
       mappingsRestored,
       identitiesRestored,
+      identitiesSkipped,
       iconsRestored,
       errors,
       restartRequired:
@@ -409,7 +435,15 @@ export function backupApi(
         for (const bridge of bridges) {
           const bridgeStoragePath = path.join(storageLocation, bridge.id);
           if (fs.existsSync(bridgeStoragePath)) {
-            archive.directory(bridgeStoragePath, `identity/${bridge.id}`);
+            archive.directory(
+              bridgeStoragePath,
+              `identity/${bridge.id}`,
+              skipMatterRuntimeFiles,
+            );
+          } else {
+            log.warn(
+              `Backup has no Matter identity for bridge ${bridge.name} (${bridge.id}), no storage found`,
+            );
           }
         }
         archiveSecretFiles(
@@ -915,9 +949,12 @@ async function restoreIdentityFiles(
   storageLocation: string,
 ): Promise<boolean> {
   const identityPrefix = `identity/${bridgeId}/`;
+  // Older backups still carry the lock of the process that made them.
   const identityFiles = zipDirectory.files.filter(
     (f: { path: string; type: string }) =>
-      f.path.startsWith(identityPrefix) && f.type === "File",
+      f.path.startsWith(identityPrefix) &&
+      f.type === "File" &&
+      !MATTER_RUNTIME_FILES.has(f.path.substring(identityPrefix.length)),
   );
 
   if (identityFiles.length === 0) {

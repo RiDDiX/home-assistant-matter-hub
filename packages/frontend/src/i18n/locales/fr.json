@@ -475,6 +475,8 @@
     "restoreTitle": "Restaurer la sauvegarde",
     "selectBridges": "Sélectionner les bridges à restaurer",
     "overwriteExisting": "Écraser les bridges existants",
+    "identityExists": "L'identité Matter de {{bridges}} n'est pas restaurée : le bridge existe déjà ici et conserve son propre appairage. Pour reprendre l'appairage de la sauvegarde, restaurez avec « {{option}} » activé.",
+    "identityMissing": "La sauvegarde ne contient aucune identité Matter pour {{bridges}}. Ces bridges doivent être appairés à nouveau.",
     "includeMappings": "Inclure les mappages d'entités",
     "restoreIdentities": "Restaurer les identités Matter (pas de nouvelle mise en service nécessaire)",
     "restore": "Restaurer",

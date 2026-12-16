@@ -475,6 +475,8 @@
     "restoreTitle": "Back-up terugzetten",
     "selectBridges": "Bridges kiezen om te herstellen",
     "overwriteExisting": "Bestaande bridges overschrijven",
+    "identityExists": "De Matter-identiteit van {{bridges}} wordt niet hersteld: de bridge bestaat hier al en houdt zijn eigen koppeling. Herstel met \"{{option}}\" ingeschakeld om de koppeling uit de back-up over te nemen.",
+    "identityMissing": "De back-up bevat geen Matter-identiteit voor {{bridges}}. Koppel deze bridges opnieuw.",
     "includeMappings": "Entiteittoewijzingen meenemen",
     "restoreIdentities": "Matter-identiteiten herstellen (opnieuw koppelen niet nodig)",
     "restore": "Herstellen",

@@ -290,5 +290,9 @@
   },
   "lockCredentials": {
     "matterSlot": "由 Matter 控制器设置，用户 {{slot}}"
+  },
+  "backup": {
+    "identityExists": "{{bridges}} 的 Matter 身份不会恢复：此 Bridge 已存在，并保留自己的配对。若要沿用备份中的配对，请开启“{{option}}”后再恢复。",
+    "identityMissing": "备份中没有 {{bridges}} 的 Matter 身份，请重新配对这些 Bridge。"
   }
 }

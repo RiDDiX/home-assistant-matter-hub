@@ -42,6 +42,7 @@ import {
   downloadBackupSnapshot,
   fetchBackupSettings,
   fetchBackupSnapshots,
+  type IdentitySkip,
   restartApp,
   restoreBackupSnapshot,
   updateBackupSettings,
@@ -69,6 +70,7 @@ interface RestoreResult {
   bridgesSkipped: number;
   mappingsRestored: number;
   identitiesRestored: number;
+  identitiesSkipped?: IdentitySkip[];
   errors: Array<{ bridgeId: string; error: string }>;
   restartRequired?: boolean;
   // the server restarts on its own after restoring app files
@@ -87,6 +89,7 @@ export function BackupRestore() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [identitySkips, setIdentitySkips] = useState<IdentitySkip[]>([]);
   const [preview, setPreview] = useState<BackupPreview | null>(null);
   const [selectedBridges, setSelectedBridges] = useState<Set<string>>(
     new Set(),
@@ -155,7 +158,32 @@ export function BackupRestore() {
     }
   };
 
+  // One line per reason, naming the bridges and the remedy.
+  const identityHints = (skips: IdentitySkip[]) =>
+    (["exists", "missing"] as const).flatMap((reason) => {
+      const names = skips
+        .filter((s) => s.reason === reason)
+        .map((s) => s.name || s.bridgeId);
+      if (names.length === 0) return [];
+      return t(
+        reason === "exists"
+          ? "backup.identityExists"
+          : "backup.identityMissing",
+        { bridges: names.join(", "), option: t("backup.overwriteExisting") },
+      );
+    });
+
+  const existingIdentityHints =
+    preview?.includesIdentity && restoreIdentity && !overwriteExisting
+      ? identityHints(
+          preview.bridges
+            .filter((b) => b.exists && selectedBridges.has(b.id))
+            .map((b) => ({ bridgeId: b.id, name: b.name, reason: "exists" })),
+        )
+      : [];
+
   const afterRestore = (result: RestoreResult) => {
+    setIdentitySkips(result.identitiesSkipped ?? []);
     if (result.restarting) setSuccess(t("backup.restarting"));
     else if (result.restartRequired) setRestartDialogOpen(true);
   };
@@ -163,6 +191,7 @@ export function BackupRestore() {
   const handleRestoreSnapshot = async (filename: string) => {
     setLoading(true);
     setError(null);
+    setIdentitySkips([]);
     try {
       const result = await restoreBackupSnapshot(filename, { restoreAppData });
       if (result.errors.length > 0) {
@@ -300,6 +329,8 @@ export function BackupRestore() {
       const previewData = (await response.json()) as BackupPreview;
       setPreview(previewData);
       setRestoreAppData(false);
+      // Overwrite replaces a paired identity, it never carries over
+      setOverwriteExisting(false);
       setSelectedBridges(new Set(previewData.bridges.map((b) => b.id)));
       setDialogOpen(true);
     } catch (e) {
@@ -317,6 +348,7 @@ export function BackupRestore() {
 
     setLoading(true);
     setError(null);
+    setIdentitySkips([]);
 
     try {
       const formData = new FormData();
@@ -429,6 +461,18 @@ export function BackupRestore() {
             onClose={() => setSuccess(null)}
           >
             {success}
+          </Alert>
+        )}
+
+        {identitySkips.length > 0 && (
+          <Alert
+            severity="warning"
+            sx={{ mb: 2 }}
+            onClose={() => setIdentitySkips([])}
+          >
+            {identityHints(identitySkips).map((hint) => (
+              <div key={hint}>{hint}</div>
+            ))}
           </Alert>
         )}
 
@@ -828,6 +872,11 @@ export function BackupRestore() {
                   }
                   label={t("backup.overwriteExisting")}
                 />
+                {existingIdentityHints.map((hint) => (
+                  <Alert key={hint} severity="warning" sx={{ my: 1 }}>
+                    {hint}
+                  </Alert>
+                ))}
                 <FormControlLabel
                   control={
                     <Checkbox

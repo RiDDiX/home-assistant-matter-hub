@@ -425,6 +425,8 @@
     "restoreTitle": "バックアップを復元",
     "selectBridges": "復元するブリッジを選択してください",
     "overwriteExisting": "既存のブリッジを上書き",
+    "identityExists": "{{bridges}} の Matter 識別情報は復元されません。このブリッジはすでに存在し、独自のペアリングを保持します。バックアップのペアリングを引き継ぐには、「{{option}}」をオンにして復元してください。",
+    "identityMissing": "バックアップには {{bridges}} の Matter 識別情報が含まれていません。これらのブリッジを再度ペアリングしてください。",
     "includeMappings": "エンティティマッピングを含める",
     "restoreIdentities": "Matter識別情報を復元（再コミッショニングの必要はありません）",
     "restore": "復元",

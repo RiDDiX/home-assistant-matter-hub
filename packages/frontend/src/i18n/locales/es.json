@@ -425,6 +425,8 @@
     "restoreTitle": "Restaurar copia de seguridad",
     "selectBridges": "Seleccionar bridges para restaurar",
     "overwriteExisting": "Sobrescribir bridges existentes",
+    "identityExists": "La identidad Matter de {{bridges}} no se restaura: el bridge ya existe aquí y conserva su propia vinculación. Para recuperar la vinculación de la copia de seguridad, restaura con \"{{option}}\" activado.",
+    "identityMissing": "La copia de seguridad no contiene ninguna identidad Matter para {{bridges}}. Vuelve a vincular estos bridges.",
     "includeMappings": "Incluir mapeos de entidades",
     "restoreIdentities": "Restaurar identidades Matter (no requiere nueva puesta en servicio)",
     "restore": "Restaurar",
