@@ -1,4 +1,5 @@
 import type { LockCredential } from "@home-assistant-matter-hub/common";
+import { DoorLockServer } from "@matter/main/behaviors";
 import { DoorLock } from "@matter/main/clusters";
 import { Status } from "@matter/main/types";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -12,6 +13,7 @@ import {
   buildGetUserResponse,
   buildUsercodeClearAction,
   buildUsercodeSetAction,
+  credentialResponseSchema,
   normalizeSupportedIndex,
 } from "./lock-server.js";
 
@@ -1038,6 +1040,40 @@ describe("multiple PIN users (#583)", () => {
     expect((await setCredential(env, 2, "5678", 2, Modify)).status).toBe(0);
   });
 
+  it("allows unchanged owned legacy duplicates but rejects other fabrics and new duplicates", async () => {
+    const { storage, env } = await setup();
+    await storage.setCredential(
+      {
+        entityId,
+        pinCode: "1234",
+        enabled: false,
+        creatorFabricIndex: 1,
+        creatorFabricId: "fabric-a",
+      },
+      1,
+    );
+    await storage.setCredential(
+      {
+        entityId,
+        pinCode: "1234",
+        enabled: true,
+        creatorFabricIndex: 1,
+        creatorFabricId: "fabric-a",
+      },
+      2,
+    );
+    expect((await setCredential(env, 2, "1234", 2, Modify)).status).toBe(
+      Status.Success,
+    );
+    expect(storage.getCredential(entityId, 1)?.enabled).toBe(false);
+    expect(
+      (await setCredential(env, 2, "1234", 2, Modify, [2, "fabric-b"])).status,
+    ).toBe(Status.InvalidCommand);
+    expect((await setCredential(env, 3, "1234", 3)).status).toBe(
+      DoorLock.StatusCode.Duplicate,
+    );
+  });
+
   it("only accepts index 0 as SetCredential's credentialIndex", async () => {
     const { storage, env } = await setup();
     await storage.setCredential({ entityId, pinCode: "1111" });
@@ -1233,5 +1269,28 @@ describe("multiple PIN users (#583)", () => {
     expect((await setCredential(foreign.env, 0, "9999", null)).status).toBe(
       DoorLock.StatusCode.Occupied,
     );
+  });
+});
+
+describe("credential status schema", () => {
+  it("includes both global and DoorLock statuses without mutating upstream", () => {
+    const schema = credentialResponseSchema(DoorLockServer.schema);
+    const status = schema.commands
+      .find((c) => c.name === "SetCredentialResponse")!
+      .fields.find((f) => f.id === 0)!;
+    expect(status.type).toBe("enum8");
+    for (const code of [
+      Status.Success,
+      Status.Failure,
+      Status.InvalidCommand,
+      DoorLock.StatusCode.Duplicate,
+      DoorLock.StatusCode.Occupied,
+    ])
+      expect(status.children.some((f) => f.id === code)).toBe(true);
+    expect(
+      DoorLockServer.schema.commands
+        .find((c) => c.name === "SetCredentialResponse")!
+        .fields.find((f) => f.id === 0)!.type,
+    ).toBe("status");
   });
 });
