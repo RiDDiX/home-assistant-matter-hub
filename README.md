@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.1 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1041 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1043 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -710,6 +710,15 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1043:**
+- **Locks**: a PIN added to a user that a controller disabled stays disabled. Before, that PIN unlocked the door.
+- **Locks with `lockUsercodeService`**: saving or deleting a PIN on the **Lock Credentials** page now also sets or clears the code on the keypad. Such a PIN can no longer be switched off, delete it instead. See [Programming the physical lock](https://riddix.github.io/home-assistant-matter-hub/devices/lock#programming-the-physical-lock-opt-in).
+- **Lock PINs** no longer end up in the log when Home Assistant repeats them in an error message. **Add credential** no longer replaces a PIN that is already there.
+- **Covers**: moving the slider back to the current position while the cover moves is sent to Home Assistant. Covers with only tilt get one command for open and close instead of two. A cover that turns unavailable keeps its last position.
+
+**v2.2.0-alpha.1042:**
+- **Lock PINs from controllers**: a PIN that is already in use or a slot that is taken now reaches the controller as that error instead of a failed command, and saving an unchanged PIN works next to an old duplicate ([#588](https://github.com/RiDDiX/home-assistant-matter-hub/pull/588), thanks @Wheemer).
 
 **v2.2.0-alpha.1041:**
 - **Restoring a backup warns about skipped pairings**: if a bridge already exists and **Overwrite existing bridges** is off, or the backup has no Matter identity for it, HAMH now names the bridge and what to do. See [Switching between Stable and Alpha](https://riddix.github.io/home-assistant-matter-hub/faq#i-switched-from-alpha-to-stable-or-vice-versa-and-lost-all-my-devices--custom-names) ([#572](https://github.com/RiDDiX/home-assistant-matter-hub/issues/572)).
