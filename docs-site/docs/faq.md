@@ -322,6 +322,8 @@ To migrate your configuration (bridges, entity mappings, custom names, and Matte
 
 The built-in backup includes Matter identity data (keypairs, fabric credentials), so your controllers (Google Home, Apple Home, Alexa) will recognize the devices without re-commissioning. Without this step, all devices will appear as new and need to be set up again.
 
+Never run both add-ons with the same Matter identity at the same time: stop the old one before the restored one starts. If a bridge already exists in the target add-on, turn on **Overwrite existing bridges**, otherwise it keeps its own identity and HAMH shows a warning after the restore.
+
 A full backup can contain lock credentials, the web login, saved device identities and [plugin settings](./guides/plugin-system.md#backing-up-plugin-settings). Choose **Restore app-wide data** to restore the login, settings, lock credentials and saved device identities. HAMH stops all running bridges before restoring app-wide data and restarts automatically afterward.
 
 ### Why clearing old data matters
