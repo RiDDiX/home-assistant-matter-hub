@@ -713,6 +713,15 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1043:**
+- **Locks**: a PIN added to a user that a controller disabled stays disabled. Before, that PIN unlocked the door.
+- **Locks with `lockUsercodeService`**: saving or deleting a PIN on the **Lock Credentials** page now also sets or clears the code on the keypad. Such a PIN can no longer be switched off, delete it instead. See [Programming the physical lock](./devices/lock.md#programming-the-physical-lock-opt-in).
+- **Lock PINs** no longer end up in the log when Home Assistant repeats them in an error message. **Add credential** no longer replaces a PIN that is already there.
+- **Covers**: moving the slider back to the current position while the cover moves is sent to Home Assistant. Covers with only tilt get one command for open and close instead of two. A cover that turns unavailable keeps its last position.
+
+**v2.2.0-alpha.1042:**
+- **Lock PINs from controllers**: a PIN that is already in use or a slot that is taken now reaches the controller as that error instead of a failed command, and saving an unchanged PIN works next to an old duplicate ([#588](https://github.com/RiDDiX/home-assistant-matter-hub/pull/588), thanks @Wheemer).
+
 **v2.2.0-alpha.1041:**
 - **Restoring a backup warns about skipped pairings**: if a bridge already exists and **Overwrite existing bridges** is off, or the backup has no Matter identity for it, HAMH now names the bridge and what to do. See [Switching between Stable and Alpha](./faq.md#i-switched-from-alpha-to-stable-or-vice-versa-and-lost-all-my-devices--custom-names) ([#572](https://github.com/RiDDiX/home-assistant-matter-hub/issues/572)).
 - **Backups** no longer contain the storage lock files of the running app, and a restore ignores them in older backups. A restored lock could keep a bridge from starting.
