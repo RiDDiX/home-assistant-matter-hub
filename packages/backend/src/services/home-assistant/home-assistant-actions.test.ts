@@ -618,6 +618,119 @@ describe("HomeAssistantActions lock PIN", () => {
   });
 });
 
+describe("HomeAssistantActions error text with a PIN", () => {
+  function setup(error: unknown) {
+    const lines: unknown[][] = [];
+    const log = (...args: unknown[]) => {
+      lines.push(args);
+    };
+    const logger = {
+      get: () => ({
+        debug: log,
+        info: log,
+        notice: log,
+        warn: log,
+        error: log,
+      }),
+    } as unknown as LoggerService;
+    const sent: unknown[] = [];
+    const client = {
+      haRunning: true,
+      isAdmin: true,
+      messageTimeoutMs: 50,
+      connection: {
+        sendMessagePromise: async (message: { type: string }) => {
+          sent.push(message);
+          if (message.type === "call_service") throw error;
+          return {};
+        },
+      },
+    } as unknown as HomeAssistantClient;
+    const actions = new HomeAssistantActions(logger, client, {
+      retryAttempts: 2,
+      retryBaseDelayMs: 1,
+    });
+    const events: unknown[] = [];
+    const unsubscribe = diagnosticEventBus.subscribe((e) => events.push(e));
+    const failed: unknown[] = [];
+    actions.failed.on((...args) => {
+      failed.push(args);
+    });
+    const output = () => {
+      unsubscribe();
+      return JSON.stringify({
+        lines,
+        events,
+        failed,
+        fired: sent.filter(
+          (m) => (m as { type: string }).type === "fire_event",
+        ),
+      });
+    };
+    return { actions, lines, output };
+  }
+
+  it("keeps a usercode out of every log line of a failed call", async () => {
+    const refusal = {
+      code: "invalid_format",
+      message: "expected digits for data['usercode']. Got '4821'",
+    };
+    const { actions, output } = setup(refusal);
+    await expect(
+      actions.callAction(
+        "zwave_js",
+        "set_lock_usercode",
+        { code_slot: 1, usercode: "4821" },
+        { entity_id: "lock.front" },
+      ),
+    ).rejects.toBe(refusal);
+
+    const transport = setup(new Error("usercode 4821 timed out"));
+    await expect(
+      transport.actions.callAction(
+        "zha",
+        "set_lock_user_code",
+        { code_slot: 1, user_code: 4821 },
+        { entity_id: "lock.front" },
+      ),
+    ).rejects.toThrow("4821");
+
+    for (const text of [output(), transport.output()]) {
+      expect(text).toContain("[redacted]");
+      expect(text).not.toContain("4821");
+    }
+  });
+
+  it("keeps an unlock code out of logs and events of a failed call", async () => {
+    const { actions, lines, output } = setup(
+      new Error("Invalid code 482913 for lock.front"),
+    );
+    actions.call(
+      { action: "lock.unlock", data: { code: "482913" } },
+      "lock.front",
+    );
+    await vi.waitFor(() =>
+      expect(JSON.stringify(lines)).toContain("Failed to call action"),
+    );
+    const text = output();
+    expect(text).toContain("lock.unlock");
+    expect(text).not.toContain("482913");
+  });
+
+  it("keeps the full error text of a call without secrets", async () => {
+    const { actions, lines } = setup(new Error("Got '4821' for brightness"));
+    await expect(
+      actions.callAction(
+        "light",
+        "turn_on",
+        { brightness: 4821 },
+        { entity_id: "light.a" },
+      ),
+    ).rejects.toThrow();
+    expect(JSON.stringify(lines)).toContain("Got '4821' for brightness");
+  });
+});
+
 // #548: HA allows fire_event for admins only, a non-admin token got a WARN
 // here and an error in HA for every command.
 describe("HomeAssistantActions hamh_action for non-admin users", () => {

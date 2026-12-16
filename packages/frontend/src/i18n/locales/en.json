@@ -730,7 +730,8 @@
     "emptyHint": "Add a PIN code for your Matter locks to enable remote lock/unlock",
     "addFirst": "Add Your First Credential",
     "pinMasked": "PIN: ****",
-    "matterSlot": "Set by a Matter controller, user {{slot}}"
+    "matterSlot": "Set by a Matter controller, user {{slot}}",
+    "pinExists": "This lock already has a PIN. Select it in the list to change it."
   },
   "labels": {
     "title": "Filter Reference",

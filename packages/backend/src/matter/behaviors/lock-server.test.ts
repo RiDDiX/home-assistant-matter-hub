@@ -1,8 +1,9 @@
 import type { LockCredential } from "@home-assistant-matter-hub/common";
 import { DoorLockServer } from "@matter/main/behaviors";
 import { DoorLock } from "@matter/main/clusters";
+import { DataModelPath } from "@matter/main/model";
 import { Status } from "@matter/main/types";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LockCredentialStorage } from "../../services/storage/lock-credential-storage.js";
 import {
   applyClearCredential,
@@ -14,7 +15,10 @@ import {
   buildUsercodeClearAction,
   buildUsercodeSetAction,
   credentialResponseSchema,
+  LockServerWithPin,
+  LockServerWithPinAndUnbolt,
   normalizeSupportedIndex,
+  usercodePassthroughFrom,
 } from "./lock-server.js";
 
 type SetCredentialArgs = Parameters<LockCredentialStorage["setCredential"]>[0];
@@ -1270,6 +1274,282 @@ describe("multiple PIN users (#583)", () => {
       DoorLock.StatusCode.Occupied,
     );
   });
+
+  it("keeps an explicit disable through a new PIN, a Modify and a reload, not ClearCredential", async () => {
+    let data: unknown = { version: 3, credentials: [] };
+    const appStorage = {
+      createContext: () => ({
+        get: async () => data,
+        set: async (_key: string, value: unknown) => {
+          data = JSON.parse(JSON.stringify(value));
+        },
+      }),
+    } as unknown as ConstructorParameters<typeof LockCredentialStorage>[0];
+    const load = async () => {
+      const storage = new LockCredentialStorage(appStorage);
+      await storage.construction;
+      return { storage, env: { get: () => storage } };
+    };
+    const { OccupiedDisabled, OccupiedEnabled } = DoorLock.UserStatus;
+
+    let { storage, env } = await load();
+    await setUser(env, 1, Add, OccupiedDisabled);
+    expect(buildGetUserResponse(env, entityId, 1, CAPACITY).userStatus).toBe(
+      OccupiedDisabled,
+    );
+    expect((await setCredential(env, 1, "1234", 1)).status).toBe(0);
+    expect(await storage.verifyPin(entityId, "1234")).toBe(false);
+    expect((await setCredential(env, 1, "5678", 1, Modify)).status).toBe(0);
+
+    ({ storage, env } = await load());
+    expect(buildGetUserResponse(env, entityId, 1, CAPACITY).userStatus).toBe(
+      OccupiedDisabled,
+    );
+    expect(await storage.verifyPin(entityId, "5678")).toBe(false);
+
+    await setUser(env, 1, Modify, OccupiedEnabled);
+    expect(await storage.verifyPin(entityId, "5678")).toBe(true);
+    expect(storage.getCredential(entityId)).not.toHaveProperty("disabled");
+
+    // clearing the last PIN frees the user, a new person gets a working PIN
+    await setUser(env, 1, Modify, OccupiedDisabled);
+    await applyClearCredential(
+      env,
+      entityId,
+      { credential: pin(1) },
+      undefined,
+      CAPACITY,
+    );
+    expect(buildGetUserResponse(env, entityId, 1, CAPACITY).userStatus).toBe(
+      DoorLock.UserStatus.Available,
+    );
+    await setUser(env, 1);
+    expect((await setCredential(env, 1, "2468", 1)).status).toBe(0);
+    expect(await storage.verifyPin(entityId, "2468")).toBe(true);
+  });
+
+  it("honours the status of a SetCredential that creates the user", async () => {
+    // a PIN-less user stored by an older version still gets a working PIN
+    const { storage, env } = await setup([
+      {
+        entityId,
+        pinCodeHash: "",
+        pinCodeSalt: "",
+        enabled: false,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ]);
+    expect((await setCredential(env, 1, "1111", 1)).status).toBe(0);
+    expect(await storage.verifyPin(entityId, "1111")).toBe(true);
+
+    const created = await applySetCredential(
+      env,
+      entityId,
+      {
+        operationType: Add,
+        credential: pin(0),
+        credentialData: new TextEncoder().encode("2222"),
+        userIndex: null,
+        userStatus: DoorLock.UserStatus.OccupiedDisabled,
+        userType: null,
+      },
+      1,
+      PIN_LENGTHS,
+      undefined,
+      CAPACITY,
+      "fabric-a",
+    );
+    expect(created.status).toBe(0);
+    expect(await storage.verifyPin(entityId, "2222")).toBe(false);
+    expect(
+      buildGetUserResponse(env, entityId, created.userIndex ?? 0, CAPACITY)
+        .userStatus,
+    ).toBe(DoorLock.UserStatus.OccupiedDisabled);
+  });
+
+  it("refuses to leave a keypad PIN disabled", async () => {
+    const { storage, env } = await setup();
+    const program = vi.fn(async () => {});
+    const keypad = { service: "zwave_js.set_lock_usercode", slot: 3, program };
+    const { OccupiedDisabled, OccupiedEnabled } = DoorLock.UserStatus;
+    const add = (userStatus: DoorLock.UserStatus | null) =>
+      applySetCredential(
+        env,
+        entityId,
+        {
+          operationType: Add,
+          credential: pin(1),
+          credentialData: new TextEncoder().encode("1234"),
+          userIndex: null,
+          userStatus,
+          userType: null,
+        },
+        1,
+        PIN_LENGTHS,
+        keypad,
+        1,
+        "fabric-a",
+      );
+    const status = (
+      operationType: DoorLock.DataOperationType,
+      userStatus: DoorLock.UserStatus,
+    ) =>
+      applySetUser(
+        env,
+        entityId,
+        {
+          operationType,
+          userIndex: 1,
+          userName: null,
+          userUniqueId: null,
+          userStatus,
+          userType: null,
+          credentialRule: null,
+        },
+        1,
+        1,
+        "fabric-a",
+        keypad,
+      );
+
+    expect((await add(OccupiedDisabled)).status).toBe(Status.InvalidCommand);
+    expect(storage.getSlots(entityId)).toEqual([]);
+    // a disabled user without a PIN is fine, a PIN for it is not
+    await status(Add, OccupiedDisabled);
+    expect((await add(null)).status).toBe(Status.InvalidCommand);
+    expect(program).not.toHaveBeenCalled();
+
+    await status(Modify, OccupiedEnabled);
+    expect((await add(null)).status).toBe(0);
+    expect(program).toHaveBeenCalledTimes(1);
+    await expect(status(Modify, OccupiedDisabled)).rejects.toMatchObject({
+      code: Status.InvalidCommand,
+    });
+    expect(await storage.verifyPin(entityId, "1234", 1)).toBe(true);
+    expect(program).toHaveBeenCalledTimes(1);
+  });
+
+  it("still renames a user whose older keypad PIN is disabled", async () => {
+    const { storage, env } = await setup([
+      {
+        entityId,
+        pinCodeHash: "aa",
+        pinCodeSalt: "bb",
+        enabled: false,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ]);
+    const program = vi.fn(async () => {});
+    const keypad = { service: "zwave_js.set_lock_usercode", slot: 3, program };
+    const user = (userStatus: DoorLock.UserStatus | null) =>
+      applySetUser(
+        env,
+        entityId,
+        {
+          operationType: Modify,
+          userIndex: 1,
+          userName: "Guest",
+          userUniqueId: null,
+          userStatus,
+          userType: null,
+          credentialRule: null,
+        },
+        1,
+        1,
+        "fabric-a",
+        keypad,
+      );
+    await user(null);
+    expect(storage.getCredential(entityId)?.userName).toBe("Guest");
+    await expect(
+      user(DoorLock.UserStatus.OccupiedDisabled),
+    ).rejects.toMatchObject({ code: Status.InvalidCommand });
+    expect(program).not.toHaveBeenCalled();
+  });
+
+  it("answers Failure without calling Home Assistant while it is unreachable", async () => {
+    const { storage, env } = await setup();
+    const callAction = vi.fn(async () => {});
+    const keypad = usercodePassthroughFrom(
+      { lockUsercodeService: "zwave_js.set_lock_usercode" },
+      entityId,
+      { available: false, callAction } as never,
+    );
+    const added = await applySetCredential(
+      env,
+      entityId,
+      {
+        operationType: Add,
+        credential: pin(1),
+        credentialData: new TextEncoder().encode("1234"),
+        userIndex: 1,
+        userStatus: null,
+        userType: null,
+      },
+      1,
+      PIN_LENGTHS,
+      keypad,
+      1,
+      "fabric-a",
+    );
+    expect(added.status).toBe(Status.Failure);
+    expect(storage.getSlots(entityId)).toEqual([]);
+
+    await storage.setCredential({ entityId, pinCode: "1234" });
+    await expect(
+      applyClearCredential(env, entityId, { credential: pin(1) }, keypad, 1),
+    ).rejects.toMatchObject({ code: Status.Failure });
+    expect(await storage.verifyPin(entityId, "1234", 1)).toBe(true);
+    expect(callAction).not.toHaveBeenCalled();
+  });
+
+  it("clears the keypad only for a stored PIN within the capacity", async () => {
+    const { storage, env } = await setup();
+    const program = vi.fn(async () => {});
+    const keypad = { service: "zwave_js.set_lock_usercode", slot: 3, program };
+    await applyClearCredential(
+      env,
+      entityId,
+      { credential: pin(1) },
+      keypad,
+      1,
+    );
+    await applyClearCredential(env, entityId, { credential: null }, keypad, 1);
+    await applyClearUser(env, entityId, { userIndex: 0xfffe }, keypad, 1);
+    expect(program).not.toHaveBeenCalled();
+
+    // a stale PIN above the capacity is deleted but was never on the keypad
+    await storage.setCredential({ entityId, pinCode: "5555" }, 5);
+    await applyClearUser(env, entityId, { userIndex: 0xfffe }, keypad, 1);
+    expect(storage.getSlots(entityId)).toEqual([]);
+    await storage.setCredential({ entityId, pinCode: "5555" }, 5);
+    await applyClearCredential(
+      env,
+      entityId,
+      { credential: pin(0xfffe) },
+      keypad,
+      1,
+    );
+    expect(storage.getSlots(entityId)).toEqual([]);
+    expect(program).not.toHaveBeenCalled();
+
+    await storage.setCredential({ entityId, pinCode: "1111" });
+    await storage.setCredential({ entityId, pinCode: "5555" }, 5);
+    await applyClearCredential(env, entityId, { credential: null }, keypad, 1);
+    expect(program).toHaveBeenCalledTimes(1);
+    expect(storage.getSlots(entityId)).toEqual([]);
+  });
+
+  it("still answers Duplicate to an Add on a legacy duplicate PIN", async () => {
+    const { storage, env } = await setup();
+    await storage.setCredential({ entityId, pinCode: "1234" }, 1);
+    await storage.setCredential({ entityId, pinCode: "1234" }, 2);
+    expect((await setCredential(env, 2, "1234", null)).status).toBe(
+      DoorLock.StatusCode.Duplicate,
+    );
+  });
 });
 
 describe("credential status schema", () => {
@@ -1292,5 +1572,30 @@ describe("credential status schema", () => {
         .find((c) => c.name === "SetCredentialResponse")!
         .fields.find((f) => f.id === 0)!.type,
     ).toBe("status");
+  });
+
+  it("passes matter.js response validation with Duplicate and Occupied", () => {
+    const config = {} as Parameters<typeof LockServerWithPin>[0];
+    for (const server of [
+      LockServerWithPin(config),
+      LockServerWithPinAndUnbolt(config),
+    ]) {
+      const response = server.schema.commands.find(
+        (c) => c.name === "SetCredentialResponse",
+      )!;
+      const validate = server.supervisor.get(response).validate!;
+      for (const status of [
+        DoorLock.StatusCode.Duplicate,
+        DoorLock.StatusCode.Occupied,
+      ]) {
+        expect(() =>
+          validate(
+            { status, userIndex: null, nextCredentialIndex: 2 },
+            {} as never,
+            { path: new DataModelPath(response.path) },
+          ),
+        ).not.toThrow();
+      }
+    }
   });
 });

@@ -9,6 +9,7 @@ import { Service } from "../core/ioc/service.js";
 import type { BackupService } from "../services/backup/backup-service.js";
 import type { BridgeService } from "../services/bridges/bridge-service.js";
 import { DiagnosticService } from "../services/diagnostics/diagnostic-service.js";
+import type { HomeAssistantActions } from "../services/home-assistant/home-assistant-actions.js";
 import type { HomeAssistantClient } from "../services/home-assistant/home-assistant-client.js";
 import type { HomeAssistantRegistry } from "../services/home-assistant/home-assistant-registry.js";
 import type { AppSettingsStorage } from "../services/storage/app-settings-storage.js";
@@ -81,6 +82,7 @@ export class WebApi extends Service {
     private readonly mappingStorage: EntityMappingStorage,
     private readonly identityStorage: EntityIdentityStorage,
     private readonly lockCredentialStorage: LockCredentialStorage,
+    private readonly haActions: HomeAssistantActions,
     private readonly settingsStorage: AppSettingsStorage,
     private readonly backupService: BackupService,
     private readonly props: WebApiProps,
@@ -141,10 +143,13 @@ export class WebApi extends Service {
       )
       .use(
         "/lock-credentials",
-        lockCredentialApi(this.lockCredentialStorage, (entityId) =>
-          this.bridgeStorage.bridges.flatMap(
-            (b) => this.mappingStorage.getMapping(b.id, entityId) ?? [],
-          ),
+        lockCredentialApi(
+          this.lockCredentialStorage,
+          this.haActions,
+          (entityId) =>
+            this.bridgeStorage.bridges.flatMap(
+              (b) => this.mappingStorage.getMapping(b.id, entityId) ?? [],
+            ),
         ),
       )
       .use(

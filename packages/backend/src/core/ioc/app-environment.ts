@@ -122,6 +122,7 @@ export class AppEnvironment extends EnvironmentBase {
         await this.load(EntityMappingStorage),
         await this.load(EntityIdentityStorage),
         await this.load(LockCredentialStorage),
+        await this.load(HomeAssistantActions),
         await this.load(AppSettingsStorage),
         await this.load(BackupService),
         this.options.webApi,

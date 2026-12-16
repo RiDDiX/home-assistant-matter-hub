@@ -1,21 +1,39 @@
 import type {
+  EntityMappingConfig,
   LockCredential,
   LockCredentialRequest,
   LockCredentialsResponse,
   SanitizedLockCredential,
 } from "@home-assistant-matter-hub/common";
+import { Logger } from "@matter/general";
 import { type Request, type Response, Router } from "express";
-import { effectivePinCodeLengths } from "../matter/behaviors/lock-server.js";
+import {
+  buildUsercodeClearAction,
+  buildUsercodeSetAction,
+  effectivePinCodeLengths,
+  SUPPORTED_SLOT,
+  type UsercodePassthrough,
+  usercodePassthroughFrom,
+} from "../matter/behaviors/lock-server.js";
+import type { HomeAssistantActions } from "../services/home-assistant/home-assistant-actions.js";
 import {
   type LockCredentialStorage,
   MAX_PIN_SLOTS,
+  pinStartsEnabled,
 } from "../services/storage/lock-credential-storage.js";
 
-type PinLengthMapping = Parameters<typeof effectivePinCodeLengths>[0];
+const logger = Logger.get("LockCredentialApi");
+
+type LockMapping = Partial<EntityMappingConfig>;
+
+const KEYPAD_TOGGLE_ERROR =
+  "This lock's PIN is programmed on its keypad and cannot be switched off. Delete it instead.";
+const KEYPAD_DISABLED_USER_ERROR =
+  "A switched off PIN cannot be programmed on this lock's keypad. Switch the user on first, then set the PIN.";
 
 // The PIN is stored once per entity, so it has to fit the bounds every bridge
 // mapping of that entity advertises (#418).
-function pinLengthsOf(mappings: PinLengthMapping[]) {
+function pinLengthsOf(mappings: LockMapping[]) {
   const all = (mappings.length > 0 ? mappings : [undefined]).map(
     effectivePinCodeLengths,
   );
@@ -23,6 +41,40 @@ function pinLengthsOf(mappings: PinLengthMapping[]) {
     min: Math.max(...all.map((l) => l.min)),
     max: Math.min(...all.map((l) => l.max)),
   };
+}
+
+// Several bridges can map one lock, each keypad slot is programmed once.
+function keypadsOf(
+  mappings: LockMapping[],
+  entityId: string,
+  actions: HomeAssistantActions,
+): UsercodePassthrough[] {
+  const all = mappings.flatMap(
+    (mapping) => usercodePassthroughFrom(mapping, entityId, actions) ?? [],
+  );
+  return all.filter(
+    (keypad, index) =>
+      all.findIndex(
+        (other) =>
+          other.service === keypad.service && other.slot === keypad.slot,
+      ) === index,
+  );
+}
+
+// Throws after the first slot that could not be cleared.
+async function clearKeypads(entityId: string, keypads: UsercodePassthrough[]) {
+  for (const keypad of keypads) {
+    try {
+      await keypad.program(
+        buildUsercodeClearAction(keypad.service, keypad.slot),
+      );
+    } catch (error) {
+      logger.warn(
+        `Clearing the PIN on ${entityId} through ${keypad.service} slot ${keypad.slot} failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      throw error;
+    }
+  }
 }
 
 // Optional ?slot=, slot 1 when left out, undefined when it is not 1..10.
@@ -69,7 +121,8 @@ function sanitizeCredential(
 
 export function lockCredentialApi(
   lockCredentialStorage: LockCredentialStorage,
-  mappingsOf: (entityId: string) => PinLengthMapping[] = () => [],
+  actions: HomeAssistantActions,
+  mappingsOf: (entityId: string) => LockMapping[] = () => [],
 ): Router {
   const router = Router();
 
@@ -134,7 +187,8 @@ export function lockCredentialApi(
         return;
       }
 
-      const { min, max } = pinLengthsOf(mappingsOf(decodedEntityId));
+      const mappings = mappingsOf(decodedEntityId);
+      const { min, max } = pinLengthsOf(mappings);
       if (min > max) {
         res.status(400).json({
           error:
@@ -161,6 +215,7 @@ export function lockCredentialApi(
         return;
       }
 
+      const keypads = keypadsOf(mappings, decodedEntityId, actions);
       const credential = await lockCredentialStorage.exclusive(
         decodedEntityId,
         async () => {
@@ -169,7 +224,38 @@ export function lockCredentialApi(
             pinCode,
           );
           if (used.some((slot) => slot !== 1)) {
-            return undefined;
+            return "duplicate";
+          }
+          if (
+            keypads.length > 0 &&
+            !(
+              enabled ??
+              pinStartsEnabled(
+                lockCredentialStorage.getCredential(decodedEntityId),
+              )
+            )
+          ) {
+            return "disabled";
+          }
+          // Keypad first, so a code the lock refused is never stored.
+          const programmed: UsercodePassthrough[] = [];
+          for (const keypad of keypads) {
+            try {
+              await keypad.program(
+                buildUsercodeSetAction(keypad.service, keypad.slot, pinCode),
+              );
+              programmed.push(keypad);
+            } catch {
+              // Home Assistant's error text may echo the service data, the PIN.
+              logger.warn(
+                `Programming the PIN on ${decodedEntityId} through ${keypad.service} slot ${keypad.slot} failed, credential not stored`,
+              );
+              // Take back only the new codes, the failed slot may hold the old one.
+              for (const done of programmed) {
+                await clearKeypads(decodedEntityId, [done]).catch(() => {});
+              }
+              return "failed";
+            }
           }
           return lockCredentialStorage.setCredential({
             entityId: decodedEntityId,
@@ -179,10 +265,20 @@ export function lockCredentialApi(
           });
         },
       );
-      if (!credential) {
+      if (credential === "duplicate") {
         res
           .status(400)
           .json({ error: "PIN is already used by another user of this lock" });
+        return;
+      }
+      if (credential === "disabled") {
+        res.status(409).json({ error: KEYPAD_DISABLED_USER_ERROR });
+        return;
+      }
+      if (credential === "failed") {
+        res.status(502).json({
+          error: "Home Assistant could not program the PIN on the lock",
+        });
         return;
       }
 
@@ -207,6 +303,16 @@ export function lockCredentialApi(
       const slot = slotOf(req.query);
       if (slot === undefined) {
         res.status(400).json({ error: "slot must be 1 to 10" });
+        return;
+      }
+      // Only hashes are kept, so a disabled keypad code could not come back.
+      if (
+        !enabled &&
+        slot <= SUPPORTED_SLOT &&
+        keypadsOf(mappingsOf(decodedEntityId), decodedEntityId, actions)
+          .length > 0
+      ) {
+        res.status(409).json({ error: KEYPAD_TOGGLE_ERROR });
         return;
       }
 
@@ -282,9 +388,35 @@ export function lockCredentialApi(
         res.status(400).json({ error: "slot must be 1 to 10" });
         return;
       }
-      await lockCredentialStorage.exclusive(decodedEntityId, () =>
-        lockCredentialStorage.deleteCredential(decodedEntityId, slot),
+      const keypads =
+        slot <= SUPPORTED_SLOT
+          ? keypadsOf(mappingsOf(decodedEntityId), decodedEntityId, actions)
+          : [];
+      const cleared = await lockCredentialStorage.exclusive(
+        decodedEntityId,
+        async () => {
+          // Keypad first, a code it kept would still open the door.
+          if (
+            keypads.length > 0 &&
+            lockCredentialStorage.getCredential(decodedEntityId, slot)
+              ?.pinCodeHash
+          ) {
+            try {
+              await clearKeypads(decodedEntityId, keypads);
+            } catch {
+              return false;
+            }
+          }
+          await lockCredentialStorage.deleteCredential(decodedEntityId, slot);
+          return true;
+        },
       );
+      if (!cleared) {
+        res.status(502).json({
+          error: "Home Assistant could not clear the PIN on the lock",
+        });
+        return;
+      }
       res.json({ success: true });
     },
   );

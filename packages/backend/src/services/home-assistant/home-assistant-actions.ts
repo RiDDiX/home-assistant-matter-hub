@@ -97,14 +97,30 @@ function mergeCallData(calls: HomeAssistantAction[]): Record<string, unknown> {
 
 // Lock PINs from Matter controllers, the HA call gets them, nothing else does.
 const SECRET_KEYS = new Set(["code", "usercode", "user_code", "pin"]);
+const REDACTED = "[redacted]";
 
 function redactData(data: object | undefined): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(data ?? {}).map(([key, value]) => [
       key,
-      SECRET_KEYS.has(key) ? "[redacted]" : value,
+      SECRET_KEYS.has(key) ? REDACTED : value,
     ]),
   );
+}
+
+// HA error text can repeat the rejected value ("Got '1234'").
+function redactText(text: string, data: object | undefined): string {
+  let result = text;
+  for (const [key, value] of Object.entries(data ?? {})) {
+    const secret =
+      typeof value === "string" || typeof value === "number"
+        ? String(value)
+        : "";
+    if (SECRET_KEYS.has(key) && secret !== "") {
+      result = result.replaceAll(secret, REDACTED);
+    }
+  }
+  return result;
 }
 
 const defaultConfig: Required<HomeAssistantActionsConfig> = {
@@ -219,7 +235,7 @@ export class HomeAssistantActions extends Service {
       .catch((error) => {
         // a refusal proves HA is reachable, it resets the count like a success
         this.recordTargetResult(origin, !isHaRefusal(error));
-        const errorMsg = this.formatError(error);
+        const errorMsg = this.formatError(error, data);
         this.log.error(
           `Failed to call action '${action}' for entity '${entity_id ?? "(no target)"}': ${errorMsg}`,
         );
@@ -336,7 +352,7 @@ export class HomeAssistantActions extends Service {
                   error instanceof Error && error.message.includes("timed out")
                 ),
               onRetry: (attempt, error, delayMs) => {
-                const errorMsg = this.formatError(error);
+                const errorMsg = this.formatError(error, data);
                 this.log.warn(
                   `Retrying action '${actionKey}' for ${targetStr} (attempt ${attempt}): ${errorMsg}. Next retry in ${delayMs}ms`,
                 );
@@ -349,7 +365,7 @@ export class HomeAssistantActions extends Service {
       this.onActionSuccess();
       return result;
     } catch (error) {
-      this.onActionFailure(actionKey, targetStr, error);
+      this.onActionFailure(actionKey, targetStr, error, data);
       throw error;
     }
   }
@@ -358,7 +374,11 @@ export class HomeAssistantActions extends Service {
     this.consecutiveFailures = 0;
   }
 
-  private formatError(error: unknown): string {
+  private formatError(error: unknown, data?: object): string {
+    return redactText(this.errorText(error), data);
+  }
+
+  private errorText(error: unknown): string {
     if (error instanceof Error) {
       return error.message;
     }
@@ -380,9 +400,10 @@ export class HomeAssistantActions extends Service {
     action: string,
     target: string,
     error: unknown,
+    data: object | undefined,
   ): void {
     this.consecutiveFailures++;
-    const errorMsg = this.formatError(error);
+    const errorMsg = this.formatError(error, data);
 
     if (this.circuitBreaker.isOpen) {
       this.log.error(

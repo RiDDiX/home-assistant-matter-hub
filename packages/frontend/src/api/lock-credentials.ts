@@ -1,27 +1,16 @@
-import type { LockCredentialRequest } from "@home-assistant-matter-hub/common";
+import type {
+  LockCredentialRequest,
+  SanitizedLockCredential,
+} from "@home-assistant-matter-hub/common";
 import { assertOk, parseJsonResponse } from "./fetch-utils.js";
 
-/**
- * Sanitized credential returned from API (PIN is never exposed)
- */
-export interface SanitizedCredential {
-  entityId: string;
-  slot: number;
-  name?: string;
-  userName?: string;
-  enabled: boolean;
-  createdAt: number;
-  updatedAt: number;
-  hasPinCode: boolean;
-}
-
 export async function fetchLockCredentials(): Promise<{
-  credentials: SanitizedCredential[];
+  credentials: SanitizedLockCredential[];
 }> {
   const response = await fetch("api/lock-credentials");
   await assertOk(response, "Failed to fetch lock credentials");
   const { credentials } = await parseJsonResponse<{
-    credentials: SanitizedCredential[];
+    credentials: SanitizedLockCredential[];
   }>(response);
   // an older backend sends no slot, it only knows slot 1
   return {
@@ -32,7 +21,7 @@ export async function fetchLockCredentials(): Promise<{
 export async function updateLockCredential(
   entityId: string,
   config: LockCredentialRequest,
-): Promise<SanitizedCredential> {
+): Promise<SanitizedLockCredential> {
   const response = await fetch(
     `api/lock-credentials/${encodeURIComponent(entityId)}`,
     {
@@ -46,9 +35,9 @@ export async function updateLockCredential(
 }
 
 export async function renameLockCredential(
-  credential: SanitizedCredential,
+  credential: SanitizedLockCredential,
   name: string,
-): Promise<SanitizedCredential> {
+): Promise<SanitizedLockCredential> {
   const response = await fetch(
     `api/lock-credentials/${encodeURIComponent(credential.entityId)}/name?slot=${credential.slot}`,
     {
@@ -65,7 +54,7 @@ export async function toggleLockCredentialEnabled(
   entityId: string,
   enabled: boolean,
   slot = 1,
-): Promise<SanitizedCredential> {
+): Promise<SanitizedLockCredential> {
   const response = await fetch(
     `api/lock-credentials/${encodeURIComponent(entityId)}/enabled${slot > 1 ? `?slot=${slot}` : ""}`,
     {

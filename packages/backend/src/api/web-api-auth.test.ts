@@ -67,6 +67,7 @@ async function webApi(
     stub,
     stub,
     stub,
+    stub,
     storage as never,
     stub,
     {

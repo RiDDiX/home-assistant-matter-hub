@@ -1,7 +1,9 @@
 import type { AddressInfo } from "node:net";
+import { Logger } from "@matter/general";
 import express from "express";
 import { describe, expect, it, vi } from "vitest";
-import type { LockCredentialStorage } from "../services/storage/lock-credential-storage.js";
+import type { HomeAssistantActions } from "../services/home-assistant/home-assistant-actions.js";
+import { LockCredentialStorage } from "../services/storage/lock-credential-storage.js";
 import { lockCredentialApi } from "./lock-credential-api.js";
 
 async function request(
@@ -9,13 +11,18 @@ async function request(
   method: string,
   path: string,
   body: unknown,
-  mappingsOf?: Parameters<typeof lockCredentialApi>[1],
+  mappingsOf?: Parameters<typeof lockCredentialApi>[2],
+  actions: Partial<HomeAssistantActions> = {},
 ) {
   const app = express();
   app.use(express.json());
   app.use(
     "/locks",
-    lockCredentialApi(storage as LockCredentialStorage, mappingsOf),
+    lockCredentialApi(
+      storage as LockCredentialStorage,
+      actions as HomeAssistantActions,
+      mappingsOf,
+    ),
   );
   const server = app.listen(0);
   try {
@@ -277,5 +284,309 @@ describe("PATCH /:entityId/name", () => {
       { name: "Guest", updatedAt: 1 },
     );
     expect(missing.status).toBe(404);
+  });
+});
+
+describe("locks with a usercode service", () => {
+  const entityId = "lock.front";
+  const keypad = {
+    lockUsercodeService: "zwave_js.set_lock_usercode",
+    lockUsercodeSlot: 3,
+  };
+
+  async function setup(credentials: unknown[] = []) {
+    const storage = new LockCredentialStorage({
+      createContext: () => ({
+        get: async () => ({ version: 3, credentials }),
+        set: async () => {},
+      }),
+    } as unknown as ConstructorParameters<typeof LockCredentialStorage>[0]);
+    await storage.construction;
+    const calls: unknown[][] = [];
+    const callAction = vi.fn(async (...args: unknown[]) => {
+      calls.push([...args, storage.getCredential(entityId)?.pinCodeHash]);
+    });
+    return { storage, calls, callAction, actions: { callAction } as never };
+  }
+
+  it("programs the keypad before it stores a PIN, once per keypad slot", async () => {
+    const { storage, calls, actions } = await setup();
+    const res = await request(
+      storage,
+      "PUT",
+      entityId,
+      { pinCode: "1234" },
+      () => [keypad, keypad, { ...keypad, lockUsercodeSlot: 4 }],
+      actions,
+    );
+    expect(res.status).toBe(200);
+    expect(calls).toEqual([
+      [
+        "zwave_js",
+        "set_lock_usercode",
+        { code_slot: 3, usercode: "1234" },
+        { entity_id: entityId },
+        undefined,
+      ],
+      [
+        "zwave_js",
+        "set_lock_usercode",
+        { code_slot: 4, usercode: "1234" },
+        { entity_id: entityId },
+        undefined,
+      ],
+    ]);
+    expect(await storage.verifyPin(entityId, "1234")).toBe(true);
+  });
+
+  it("stores nothing and keeps the PIN out of the answer when Home Assistant fails", async () => {
+    const { storage, callAction, actions } = await setup();
+    callAction.mockRejectedValue(new Error("usercode 1234 rejected"));
+    const res = await request(
+      storage,
+      "PUT",
+      entityId,
+      { pinCode: "1234" },
+      () => [keypad],
+      actions,
+    );
+    expect(res.status).toBe(502);
+    expect(await res.text()).not.toContain("1234");
+    expect(storage.getSlots(entityId)).toEqual([]);
+  });
+
+  it("never programs an invalid or duplicate PIN, or a name without a PIN", async () => {
+    const { storage, callAction, actions } = await setup();
+    await storage.setCredential({ entityId, pinCode: "5555" }, 2);
+    for (const body of [
+      { pinCode: "12" },
+      { pinCode: "12a4" },
+      { pinCode: "5555" },
+      { name: "Guest" },
+    ]) {
+      const res = await request(
+        storage,
+        "PUT",
+        entityId,
+        body,
+        () => [keypad],
+        actions,
+      );
+      expect(res.status).toBe(400);
+    }
+    expect(callAction).not.toHaveBeenCalled();
+  });
+
+  it("refuses to switch the keypad PIN off", async () => {
+    const { storage, callAction, actions } = await setup();
+    await storage.setCredential({ entityId, pinCode: "1234" });
+    const res = await request(
+      storage,
+      "PATCH",
+      `${entityId}/enabled`,
+      { enabled: false },
+      () => [keypad],
+      actions,
+    );
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toContain("keypad");
+    expect(storage.getCredential(entityId)?.enabled).toBe(true);
+    expect(callAction).not.toHaveBeenCalled();
+  });
+
+  it("lets an older disabled keypad PIN be switched on and then replaced", async () => {
+    const { storage, calls, actions } = await setup([
+      {
+        entityId,
+        pinCodeHash: "aa",
+        pinCodeSalt: "bb",
+        enabled: false,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ]);
+    const put = () =>
+      request(
+        storage,
+        "PUT",
+        entityId,
+        { pinCode: "1234" },
+        () => [keypad],
+        actions,
+      );
+    const refused = await put();
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).error).toContain("Switch the user on");
+    const on = await request(
+      storage,
+      "PATCH",
+      `${entityId}/enabled`,
+      { enabled: true },
+      () => [keypad],
+      actions,
+    );
+    expect(on.status).toBe(200);
+    expect(calls).toEqual([]);
+    expect((await put()).status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(await storage.verifyPin(entityId, "1234")).toBe(true);
+  });
+
+  it("takes the new code back off earlier slots when a later slot fails", async () => {
+    const { storage, callAction, actions } = await setup();
+    const logs = (["debug", "info", "notice", "warn", "error"] as const).map(
+      (level) => vi.spyOn(Logger.prototype, level),
+    );
+    callAction.mockImplementation(async (_domain, service, data) => {
+      const { code_slot } = data as { code_slot: number };
+      if (service === "set_lock_usercode" && code_slot === 4) {
+        throw new Error("usercode 1234 for code_slot 4 rejected");
+      }
+      if (service === "clear_lock_usercode") throw new Error("also failed");
+    });
+    const res = await request(
+      storage,
+      "PUT",
+      entityId,
+      { pinCode: "1234" },
+      () => [keypad, { ...keypad, lockUsercodeSlot: 4 }],
+      actions,
+    );
+    expect(res.status).toBe(502);
+    expect(callAction.mock.calls.map((call) => [call[1], call[2]])).toEqual([
+      ["set_lock_usercode", { code_slot: 3, usercode: "1234" }],
+      ["set_lock_usercode", { code_slot: 4, usercode: "1234" }],
+      ["clear_lock_usercode", { code_slot: 3 }],
+    ]);
+    expect(storage.getSlots(entityId)).toEqual([]);
+    const logged = JSON.stringify(logs.map((log) => log.mock.calls));
+    expect(logged).toContain(
+      `${entityId} through zwave_js.set_lock_usercode slot 4`,
+    );
+    expect(logged).not.toContain("1234");
+    for (const log of logs) log.mockRestore();
+  });
+
+  it("refuses a PIN for a disabled user instead of programming it", async () => {
+    const { storage, callAction, actions } = await setup();
+    await storage.setUser({ entityId, enabled: false });
+    const res = await request(
+      storage,
+      "PUT",
+      entityId,
+      { pinCode: "1234" },
+      () => [keypad],
+      actions,
+    );
+    expect(res.status).toBe(409);
+    expect(callAction).not.toHaveBeenCalled();
+    expect(storage.getCredential(entityId)?.pinCodeHash).toBe("");
+  });
+
+  it("clears the keypad before it deletes the PIN, and keeps it when that fails", async () => {
+    const { storage, calls, callAction, actions } = await setup();
+    await storage.setCredential({ entityId, pinCode: "1234" });
+    callAction.mockRejectedValueOnce(new Error("no"));
+    const failed = await request(
+      storage,
+      "DELETE",
+      entityId,
+      undefined,
+      () => [keypad],
+      actions,
+    );
+    expect(failed.status).toBe(502);
+    expect(await storage.verifyPin(entityId, "1234")).toBe(true);
+
+    const res = await request(
+      storage,
+      "DELETE",
+      entityId,
+      undefined,
+      () => [keypad],
+      actions,
+    );
+    expect(res.status).toBe(200);
+    expect(calls).toEqual([
+      [
+        "zwave_js",
+        "clear_lock_usercode",
+        { code_slot: 3 },
+        { entity_id: entityId },
+        // still stored while the keypad was cleared
+        expect.any(String),
+      ],
+    ]);
+    expect(storage.getSlots(entityId)).toEqual([]);
+
+    // nothing stored for the slot, nothing to clear on the keypad
+    await request(
+      storage,
+      "DELETE",
+      entityId,
+      undefined,
+      () => [keypad],
+      actions,
+    );
+    expect(callAction).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves locks without a usercode service and other slots alone", async () => {
+    const { storage, callAction, actions } = await setup();
+    expect(
+      (
+        await request(
+          storage,
+          "PUT",
+          entityId,
+          { pinCode: "1234" },
+          () => [{}],
+          actions,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request(
+          storage,
+          "PATCH",
+          `${entityId}/enabled`,
+          { enabled: false },
+          () => [{}],
+          actions,
+        )
+      ).status,
+    ).toBe(200);
+    await storage.setCredential({ entityId, pinCode: "2222" }, 2);
+    expect(
+      (
+        await request(
+          storage,
+          "PATCH",
+          `${entityId}/enabled?slot=2`,
+          { enabled: false },
+          () => [keypad],
+          actions,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request(
+          storage,
+          "DELETE",
+          `${entityId}?slot=2`,
+          undefined,
+          () => [keypad],
+          actions,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (await request(storage, "DELETE", entityId, undefined, () => [], actions))
+        .status,
+    ).toBe(200);
+    expect(callAction).not.toHaveBeenCalled();
+    expect(storage.getSlots(entityId)).toEqual([]);
   });
 });

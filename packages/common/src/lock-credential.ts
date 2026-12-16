@@ -19,6 +19,8 @@ export interface LockCredential {
   name?: string;
   /** Whether this credential is enabled */
   enabled: boolean;
+  /** Set by an explicit disable only, a user without a PIN stores enabled false by default */
+  disabled?: boolean;
   /** Timestamp when this credential was created */
   createdAt: number;
   /** Timestamp when this credential was last updated */

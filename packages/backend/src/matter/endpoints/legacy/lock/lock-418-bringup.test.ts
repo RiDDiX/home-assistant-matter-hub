@@ -207,10 +207,13 @@ describe("door lock usercode passthrough (#418)", () => {
   });
 
   it("clears the physical slot on ClearCredential", async () => {
-    const recorded = await run(passthroughMapping, (doorLock) =>
-      doorLock.clearCredential(clearCredentialRequest),
+    const recorded = await run(passthroughMapping, async (doorLock) => {
+      await doorLock.setCredential(setCredentialRequest);
+      await doorLock.clearCredential(clearCredentialRequest);
+    });
+    const action = recorded.find(
+      (c) => c.action === "zwave_js.clear_lock_usercode",
     );
-    const action = recorded.find((c) => c.action.startsWith("zwave_js."));
     expect(action).toEqual({
       action: "zwave_js.clear_lock_usercode",
       data: { code_slot: 3 },

@@ -68,6 +68,7 @@ async function serve(
     stub,
     stub,
     stub,
+    stub,
     settings as never,
     stub,
     {

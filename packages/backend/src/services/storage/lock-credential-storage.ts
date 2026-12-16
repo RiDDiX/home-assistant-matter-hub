@@ -47,6 +47,13 @@ function isHashedCredential(value: unknown): value is LockCredential {
   );
 }
 
+// A new PIN keeps the switch of the PIN it replaces, else only a disable stops it.
+export function pinStartsEnabled(
+  existing: LockCredential | undefined,
+): boolean {
+  return existing?.pinCodeHash ? existing.enabled : !existing?.disabled;
+}
+
 function isBadIndex(value: unknown): boolean {
   return (
     value !== undefined &&
@@ -348,10 +355,8 @@ export class LockCredentialStorage extends Service {
         typeof request.name === "string"
           ? request.name.trim() || undefined
           : existing?.name,
-      // A slot made by Matter SetUser carries a placeholder false, its first
-      // PIN starts enabled.
-      enabled:
-        request.enabled ?? (existing?.pinCodeHash ? existing.enabled : true),
+      enabled: request.enabled ?? pinStartsEnabled(existing),
+      ...((request.enabled ?? !existing?.disabled) ? {} : { disabled: true }),
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
       userName: request.userName ?? existing?.userName,
@@ -398,6 +403,7 @@ export class LockCredentialStorage extends Service {
       // A user slot without a PIN should not unlock anything, but it has to
       // exist so subsequent GetUser calls report Occupied.
       enabled: params.enabled ?? existing?.enabled ?? false,
+      ...((params.enabled ?? !existing?.disabled) ? {} : { disabled: true }),
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
       userName: params.userName ?? existing?.userName,
@@ -450,9 +456,11 @@ export class LockCredentialStorage extends Service {
       return undefined;
     }
 
+    const { disabled: _, ...rest } = existing;
     const updated: LockCredential = {
-      ...existing,
+      ...rest,
       enabled,
+      ...(enabled ? {} : { disabled: true }),
       updatedAt: Date.now(),
     };
 
