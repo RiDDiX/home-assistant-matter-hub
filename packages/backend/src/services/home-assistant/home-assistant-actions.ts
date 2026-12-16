@@ -168,7 +168,9 @@ export class HomeAssistantActions extends Service {
     super("HomeAssistantActions");
     this.log = logger.get(this);
     this.config = { ...defaultConfig, ...config };
-    this.lockAttribution = new LockAttribution(client);
+    this.lockAttribution = new LockAttribution(client, (message) =>
+      this.log.debug(message),
+    );
     this.circuitBreaker = new CircuitBreaker(
       this.config.circuitBreakerThreshold,
       this.config.circuitBreakerResetMs,
@@ -308,8 +310,6 @@ export class HomeAssistantActions extends Service {
     const target =
       action.target === false ? entityId : (action.target ?? entityId);
     const base = `${target}-${action.action}`;
-    const seq = (this.callSeq.get(entityId) ?? 0) + 1;
-    this.callSeq.set(entityId, seq);
     const hasData = Object.keys(action.data ?? {}).length > 0;
     const key = `${base}-${hasData ? "adjust" : "command"}`;
     if (action.action === "light.turn_on") {
@@ -328,6 +328,8 @@ export class HomeAssistantActions extends Service {
         this.leadingOn.add(commandKey);
       }
     }
+    const seq = (this.callSeq.get(entityId) ?? 0) + 1;
+    this.callSeq.set(entityId, seq);
     const call = { ...action, entityId, seq };
     // Every relative action counts, even inside the debounce window.
     if (
