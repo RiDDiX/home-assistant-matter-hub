@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.1 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1040 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1041 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -710,6 +710,12 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1041:**
+- **Restoring a backup warns about skipped pairings**: if a bridge already exists and **Overwrite existing bridges** is off, or the backup has no Matter identity for it, HAMH now names the bridge and what to do. See [Switching between Stable and Alpha](https://riddix.github.io/home-assistant-matter-hub/faq#i-switched-from-alpha-to-stable-or-vice-versa-and-lost-all-my-devices--custom-names) ([#572](https://github.com/RiDDiX/home-assistant-matter-hub/issues/572)).
+- **Backups** no longer contain the storage lock files of the running app, and a restore ignores them in older backups. A restored lock could keep a bridge from starting.
+- **Fans**: an Off from a controller reaches Home Assistant even when HA already shows the fan off. Setting a speed on a fan that is off no longer ends at another speed, and with `fanSliderDebounceMs` an Off is no longer lost.
+- **Lights with `assumed_state`** get a brightness sent even when HA already shows it.
 
 **v2.2.0-alpha.1040:**
 - **Restoring a backup replaces the mappings** on each restored bridge. An empty set clears them. To [keep your current mappings](https://riddix.github.io/home-assistant-matter-hub/faq#how-do-i-keep-my-entity-mappings-during-a-restore), uncheck **Include entity mappings** when uploading the file. HAMH checks the bridge configuration and mappings before stopping the bridge.
