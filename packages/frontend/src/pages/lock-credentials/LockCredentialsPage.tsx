@@ -1,4 +1,7 @@
-import type { SanitizedLockCredential } from "@home-assistant-matter-hub/common";
+import type {
+  LockCredentialsResponse,
+  SanitizedLockCredential,
+} from "@home-assistant-matter-hub/common";
 import AddIcon from "@mui/icons-material/Add";
 import DeleteIcon from "@mui/icons-material/Delete";
 import EditIcon from "@mui/icons-material/Edit";
@@ -34,6 +37,10 @@ import {
   toggleLockCredentialEnabled,
   updateLockCredential,
 } from "../../api/lock-credentials.ts";
+import {
+  EntityContext,
+  entityLabel,
+} from "../../components/endpoints/EndpointName.tsx";
 import { EntityAutocomplete } from "../../components/entity-mapping/EntityAutocomplete.tsx";
 import { ConfirmDialog } from "../../components/misc/ConfirmDialog.tsx";
 
@@ -180,6 +187,7 @@ const CredentialDialog = ({
 export const LockCredentialsPage = () => {
   const { t } = useTranslation();
   const [credentials, setCredentials] = useState<SanitizedLockCredential[]>([]);
+  const [names, setNames] = useState<LockCredentialsResponse["names"]>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -192,6 +200,7 @@ export const LockCredentialsPage = () => {
     try {
       const response = await fetchLockCredentials();
       setCredentials(response.credentials);
+      setNames(response.names ?? {});
       setError(null);
     } catch (err) {
       setError(
@@ -342,6 +351,7 @@ export const LockCredentialsPage = () => {
               // slots 2..10 come from Matter controllers, the form edits slot 1
               const matterSlot = credential.slot > 1;
               const name = credential.name || credential.userName;
+              const lock = names?.[credential.entityId];
               const slotText = matterSlot
                 ? t("lockCredentials.matterSlot", { slot: credential.slot })
                 : "";
@@ -354,8 +364,13 @@ export const LockCredentialsPage = () => {
                     />
                   </ListItemIcon>
                   <ListItemText
-                    primary={name || credential.entityId}
-                    slotProps={{ primary: { sx: { wordBreak: "break-word" } } }}
+                    primary={
+                      name || entityLabel(credential.entityId, lock?.name)
+                    }
+                    slotProps={{
+                      primary: { sx: { wordBreak: "break-word" } },
+                      secondary: { sx: { wordBreak: "break-word" } },
+                    }}
                     secondary={
                       <>
                         {name && (
@@ -364,7 +379,7 @@ export const LockCredentialsPage = () => {
                             variant="body2"
                             color="text.secondary"
                           >
-                            {credential.entityId}
+                            {entityLabel(credential.entityId, lock?.name)}
                           </Typography>
                         )}
                         {credential.hasPinCode && (
@@ -377,6 +392,11 @@ export const LockCredentialsPage = () => {
                             {t("lockCredentials.pinMasked")}
                           </Typography>
                         )}
+                        <EntityContext
+                          name={lock?.name}
+                          deviceName={lock?.deviceName}
+                          areaName={lock?.areaName}
+                        />
                         {slotText && (
                           <Typography
                             component="span"

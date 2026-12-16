@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { diagnosticEventBus } from "../diagnostics/diagnostic-event-bus.js";
 import { EntityIsolationService } from "./entity-isolation-service.js";
 
 const BRIDGE_ID = "ed5b4f8d042e4599b833f21da4ededba";
@@ -232,6 +233,56 @@ describe("EntityIsolationService", () => {
       );
 
       expect(callback).toHaveBeenCalledTimes(1);
+
+      EntityIsolationService.unregisterIsolationCallback(BRIDGE_ID);
+    });
+
+    it("records the entity_id the bridge resolves, keyed by the part id (#589)", async () => {
+      const callback = vi.fn().mockResolvedValue(undefined);
+      EntityIsolationService.registerIsolationCallback(
+        BRIDGE_ID,
+        callback,
+        (name) => (name === ENTITY_NAME ? "light.kuechenlicht" : undefined),
+      );
+
+      await EntityIsolationService.isolateFromError(
+        makeError("Invalid intervalMs"),
+      );
+
+      expect(callback).toHaveBeenCalledWith(ENTITY_NAME);
+      expect(
+        EntityIsolationService.getIsolatedEntities(BRIDGE_ID).map(
+          (f) => f.entityId,
+        ),
+      ).toEqual(["light.kuechenlicht"]);
+      // the diagnostics feed names the same entity
+      expect(diagnosticEventBus.getRecentEvents(1)[0]).toMatchObject({
+        type: "entity_error",
+        entityId: "light.kuechenlicht",
+      });
+      expect(EntityIsolationService.isIsolated(BRIDGE_ID, ENTITY_NAME)).toBe(
+        true,
+      );
+      EntityIsolationService.clearIsolatedEntity(BRIDGE_ID, ENTITY_NAME);
+      expect(EntityIsolationService.getIsolatedEntities(BRIDGE_ID)).toEqual([]);
+
+      EntityIsolationService.unregisterIsolationCallback(BRIDGE_ID);
+    });
+
+    it("keeps the part id when the bridge finds no endpoint", async () => {
+      EntityIsolationService.registerIsolationCallback(
+        BRIDGE_ID,
+        vi.fn().mockResolvedValue(undefined),
+        () => undefined,
+      );
+
+      await EntityIsolationService.isolateFromError(
+        makeError("Invalid intervalMs"),
+      );
+
+      expect(
+        EntityIsolationService.getIsolatedEntities(BRIDGE_ID)[0].entityId,
+      ).toBe(ENTITY_NAME);
 
       EntityIsolationService.unregisterIsolationCallback(BRIDGE_ID);
     });

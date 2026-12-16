@@ -1,5 +1,6 @@
 import {
   BridgeStatus,
+  type EntityNames,
   type ExposedDeviceType,
   type FailedEntity,
   isCoverPositionInverted,
@@ -64,6 +65,7 @@ let haWaitGaveUpBound = 0;
 export const COMMISSIONING_CHECK_MS = 10 * 60_000;
 
 interface LifecycleEndpointManager {
+  entityNames(entityId: string): EntityNames;
   readonly failedEntities: FailedEntity[];
   readonly refreshDeferred: boolean;
   readonly waitingForAllocatedEndpointState: boolean;
@@ -151,13 +153,25 @@ export abstract class BridgeBase<
   }
 
   get data() {
-    return this.dataProvider.withMetadata(
+    const data = this.dataProvider.withMetadata(
       this.status,
       this.server,
       this.topLevelEndpoints().length,
       this.endpointManager.failedEntities,
       this.getExposedDeviceTypes(),
     );
+    return {
+      ...data,
+      controllerWarnings: data.controllerWarnings?.map((w) => ({
+        ...w,
+        ...this.entityNames(w.entityId),
+      })),
+    };
+  }
+
+  /** UI, device and area name of an entity (#589, #580), never for Matter. */
+  entityNames(entityId: string): EntityNames {
+    return this.endpointManager.entityNames(entityId);
   }
 
   /**

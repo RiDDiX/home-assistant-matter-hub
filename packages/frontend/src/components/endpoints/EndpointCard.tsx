@@ -56,7 +56,11 @@ import {
 } from "../../api/device-images";
 import { useBridge } from "../../hooks/data/bridges";
 import { useNotifications } from "../notifications/use-notifications";
-import { getEndpointName } from "./EndpointName";
+import {
+  EntityContext,
+  getEndpointDeviceName,
+  getEndpointDisplayName,
+} from "./EndpointName";
 import { linkedEntities } from "./EndpointState";
 
 // bigger hit area on touch screens only
@@ -275,7 +279,7 @@ export const EndpointCard = ({
   const notifications = useNotifications();
   const theme = useTheme();
   const isDark = theme.palette.mode === "dark";
-  const name = getEndpointName(endpoint.state) ?? endpoint.id.local;
+  const name = getEndpointDisplayName(endpoint);
   const deviceType = endpoint.type.name;
   const { Icon: DeviceIcon, color: deviceColor } = getDeviceStyle(
     deviceType,
@@ -723,6 +727,11 @@ export const EndpointCard = ({
                 {entityId}
               </Typography>
             )}
+            <EntityContext
+              name={name}
+              deviceName={getEndpointDeviceName(endpoint)}
+              areaName={endpoint.areaName}
+            />
             {bridgeName && (
               <Typography
                 variant="body2"

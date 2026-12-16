@@ -150,6 +150,11 @@ export class WebApi extends Service {
             this.bridgeStorage.bridges.flatMap(
               (b) => this.mappingStorage.getMapping(b.id, entityId) ?? [],
             ),
+          // a lock on several bridges: the first that names it
+          (entityId) =>
+            this.bridgeService.bridges
+              .map((b) => b.entityNames(entityId))
+              .find((names) => names.name) ?? {},
         ),
       )
       .use(
@@ -201,6 +206,7 @@ export class WebApi extends Service {
           this.logger,
           this.props.mdnsInterface,
           this.props.mdnsIpv4 ?? true,
+          this.mappingStorage,
         ),
       )
       .use(

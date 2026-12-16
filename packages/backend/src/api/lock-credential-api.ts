@@ -1,5 +1,6 @@
 import type {
   EntityMappingConfig,
+  EntityNames,
   LockCredential,
   LockCredentialRequest,
   LockCredentialsResponse,
@@ -123,6 +124,7 @@ export function lockCredentialApi(
   lockCredentialStorage: LockCredentialStorage,
   actions: HomeAssistantActions,
   mappingsOf: (entityId: string) => LockMapping[] = () => [],
+  namesOf: (entityId: string) => EntityNames = () => ({}),
 ): Router {
   const router = Router();
 
@@ -139,7 +141,13 @@ export function lockCredentialApi(
         );
       // Sanitize credentials - never expose PIN hash/salt
       const sanitizedCredentials = credentials.map(sanitizeCredential);
-      res.json({ credentials: sanitizedCredentials });
+      const names = Object.fromEntries(
+        [...new Set(credentials.map((c) => c.entityId))].map((id) => [
+          id,
+          namesOf(id),
+        ]),
+      );
+      res.json({ credentials: sanitizedCredentials, names });
     },
   );
 

@@ -1,5 +1,6 @@
 import type {
   EntityMappingConfig,
+  EntityNames,
   FailedEntity,
   HomeAssistantDomain,
 } from "@home-assistant-matter-hub/common";
@@ -99,7 +100,18 @@ export class ServerModeEndpointManager extends Service {
   private refreshing = false;
 
   get failedEntities(): FailedEntity[] {
-    return this._failedEntities;
+    return this._failedEntities.map((f) => ({
+      ...f,
+      ...this.entityNames(f.entityId),
+    }));
+  }
+
+  /** The UI names of an entity: custom name, then its HA names (#589, #580). */
+  entityNames(entityId: string): EntityNames {
+    return this.registry.entityNames(
+      entityId,
+      this.getEntityMapping(entityId)?.customName,
+    );
   }
 
   /** All device endpoints, primary first. */

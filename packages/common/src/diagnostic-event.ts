@@ -1,3 +1,5 @@
+import type { EntityNames } from "./bridge-data.js";
+
 export type DiagnosticEventType =
   | "state_update"
   | "command_received"
@@ -20,7 +22,7 @@ export interface DiagnosticEvent {
   readonly details?: Record<string, unknown>;
 }
 
-export interface DiagnosticEntityInfo {
+export interface DiagnosticEntityInfo extends EntityNames {
   readonly entityId: string;
   readonly domain: string;
   readonly haState: string | null;

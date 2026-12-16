@@ -13,6 +13,7 @@ async function request(
   body: unknown,
   mappingsOf?: Parameters<typeof lockCredentialApi>[2],
   actions: Partial<HomeAssistantActions> = {},
+  namesOf?: Parameters<typeof lockCredentialApi>[3],
 ) {
   const app = express();
   app.use(express.json());
@@ -22,6 +23,7 @@ async function request(
       storage as LockCredentialStorage,
       actions as HomeAssistantActions,
       mappingsOf,
+      namesOf,
     ),
   );
   const server = app.listen(0);
@@ -148,6 +150,38 @@ describe("slots", () => {
     for (const credential of credentials) {
       expect(Object.keys(credential)).not.toContain("pinCodeHash");
       expect(Object.keys(credential)).not.toContain("pinCodeSalt");
+    }
+  });
+
+  // #589: the page names each lock, the credentials stay as stored
+  it("names each lock once next to its slots", async () => {
+    const getAllCredentials = () => [stored, { ...stored, slot: 2 }];
+    const namesOf = vi.fn(() => ({
+      name: "Front Door",
+      deviceName: "Nuki",
+      areaName: "Hall",
+    }));
+    const res = await request(
+      { getAllCredentials },
+      "GET",
+      "",
+      undefined,
+      undefined,
+      {},
+      namesOf,
+    );
+    const { credentials, names } = await res.json();
+    expect(names).toEqual({
+      "lock.front": {
+        name: "Front Door",
+        deviceName: "Nuki",
+        areaName: "Hall",
+      },
+    });
+    expect(namesOf).toHaveBeenCalledTimes(1);
+    for (const credential of credentials) {
+      expect(Object.keys(credential)).not.toContain("deviceName");
+      expect(Object.keys(credential)).not.toContain("areaName");
     }
   });
 

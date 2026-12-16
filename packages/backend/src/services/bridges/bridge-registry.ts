@@ -1,6 +1,8 @@
 import type {
+  BridgeFeatureFlags,
   CleanAreaRoom,
   EntityMappingConfig,
+  EntityNames,
   HomeAssistantDeviceRegistry,
   HomeAssistantEntityRegistry,
   HomeAssistantEntityState,
@@ -10,6 +12,7 @@ import type {
   VacuumRoom,
 } from "@home-assistant-matter-hub/common";
 import {
+  deviceDisplayName,
   HomeAssistantMatcherType,
   SensorDeviceClass,
   VacuumDeviceFeature,
@@ -17,15 +20,18 @@ import {
 import { Logger } from "@matter/general";
 import { keys, pickBy, values } from "lodash-es";
 import { convertPressureToHpa } from "../../utils/converters/pressure.js";
+import { resolveDisplayName } from "../../utils/node-label.js";
 import { sendHaMessage } from "../../utils/send-ha-message.js";
 import { pairingIndex } from "../../utils/trailing-index.js";
 import { diagnosticEventBus } from "../diagnostics/diagnostic-event-bus.js";
 import type { HomeAssistantClient } from "../home-assistant/home-assistant-client.js";
-import type {
-  HomeAssistantDevices,
-  HomeAssistantEntities,
-  HomeAssistantRegistry,
-  HomeAssistantStates,
+import {
+  type HomeAssistantAreas,
+  type HomeAssistantDevices,
+  type HomeAssistantEntities,
+  type HomeAssistantRegistry,
+  type HomeAssistantStates,
+  resolveAreaId,
 } from "../home-assistant/home-assistant-registry.js";
 import type { BridgeDataProvider } from "./bridge-data-provider.js";
 import { resolveBatteryPercent } from "./entity-state-provider.js";
@@ -83,6 +89,29 @@ type CompanionPass = {
   sharingBattery: Set<string>;
   inferredClasses: Map<string, SensorDeviceClass>;
 };
+
+/** The UI, device and area name of an entity (#589, #580), never for Matter. */
+export function entityNamesFrom(
+  entity: HomeAssistantEntityRegistry | undefined,
+  device: HomeAssistantDeviceRegistry | undefined,
+  friendlyName: string | undefined,
+  areas: HomeAssistantAreas,
+  customName: string | undefined,
+  featureFlags: BridgeFeatureFlags | undefined,
+): EntityNames {
+  const areaId = resolveAreaId(entity, device, areas);
+  return {
+    name: resolveDisplayName(
+      customName,
+      entity,
+      device,
+      friendlyName,
+      featureFlags,
+    ),
+    deviceName: deviceDisplayName(device),
+    areaName: areaId && areas.get(areaId),
+  };
+}
 
 export class BridgeRegistry {
   get entityIds() {
@@ -1009,23 +1038,25 @@ export class BridgeRegistry {
   getAreaName(entityId: string): string | undefined {
     const entity = this._entities[entityId];
     if (!entity) return undefined;
+    const areaId = resolveAreaId(
+      entity,
+      this._devices[entity.device_id],
+      this.registry.areas,
+    );
+    return areaId && this.registry.areas.get(areaId);
+  }
 
-    // Entity-level area takes priority
-    const entityAreaId = entity.area_id;
-    if (entityAreaId) {
-      const name = this.registry.areas.get(entityAreaId);
-      if (name) return name;
-    }
-
-    // Fallback to device-level area
-    const device = this._devices[entity.device_id];
-    const deviceAreaId = device?.area_id as string | undefined;
-    if (deviceAreaId) {
-      const name = this.registry.areas.get(deviceAreaId);
-      if (name) return name;
-    }
-
-    return undefined;
+  // Unfiltered, so a failed or excluded entity still shows its names. The
+  // mapping's customName comes from the caller, the registry has none.
+  entityNames(entityId: string, customName?: string): EntityNames {
+    return entityNamesFrom(
+      this.entityIncludingUnfiltered(entityId),
+      this.deviceOfIncludingUnfiltered(entityId),
+      this.initialStateIncludingUnfiltered(entityId)?.attributes?.friendly_name,
+      this.registry.areas,
+      customName,
+      this.dataProvider.featureFlags,
+    );
   }
 
   private filterDeviceClass(

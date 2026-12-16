@@ -6,12 +6,14 @@ import { Handle, type NodeProps, Position } from "@xyflow/react";
 export interface DeviceNodeData {
   label: string;
   deviceType: string;
-  entityId: string;
+  entityId?: string;
+  context?: string;
   [key: string]: unknown;
 }
 
 export const DeviceNode = ({ data }: NodeProps) => {
-  const { label, deviceType } = data as unknown as DeviceNodeData;
+  const { label, deviceType, entityId, context } =
+    data as unknown as DeviceNodeData;
 
   return (
     <Box
@@ -41,12 +43,38 @@ export const DeviceNode = ({ data }: NodeProps) => {
           variant="caption"
           fontWeight={600}
           noWrap
+          title={label}
           sx={{ maxWidth: 160 }}
         >
           {label}
         </Typography>
       </Box>
 
+      {entityId && (
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          display="block"
+          fontFamily="monospace"
+          sx={{ fontSize: "0.6rem" }}
+          noWrap
+          title={entityId}
+        >
+          {entityId}
+        </Typography>
+      )}
+      {context && (
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          display="block"
+          sx={{ fontSize: "0.6rem" }}
+          noWrap
+          title={context}
+        >
+          {context}
+        </Typography>
+      )}
       <Typography
         variant="caption"
         color="text.secondary"

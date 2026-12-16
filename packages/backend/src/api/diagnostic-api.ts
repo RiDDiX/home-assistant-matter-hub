@@ -1,11 +1,16 @@
 import os from "node:os";
 import { isServerModeBridge } from "@home-assistant-matter-hub/common";
 import type { Endpoint } from "@matter/main";
+import { AggregatorEndpoint } from "@matter/main/endpoints";
 import express from "express";
+import { escapeRegExp } from "lodash-es";
 import type { LoggerService } from "../core/app/logger.js";
+import { createEndpointId } from "../matter/endpoints/entity-endpoint.js";
+import { SECURITY_DEVICE_IDS } from "../plugins/builtin/security/security-plugin.js";
 import type { BridgeService } from "../services/bridges/bridge-service.js";
 import type { HomeAssistantClient } from "../services/home-assistant/home-assistant-client.js";
 import type { HomeAssistantRegistry } from "../services/home-assistant/home-assistant-registry.js";
+import type { EntityMappingStorage } from "../services/storage/entity-mapping-storage.js";
 import type {
   FabricSessionSummary,
   IgnoredPeerInfo,
@@ -88,14 +93,84 @@ interface DiagnosticEndpointNode {
   parts: DiagnosticEndpointNode[];
 }
 
-function endpointTreeNode(ep: Endpoint): DiagnosticEndpointNode {
+function endpointTreeNode(
+  ep: Endpoint,
+  maskId: (id: string) => string,
+): DiagnosticEndpointNode {
   return {
-    id: ep.id,
+    id: maskId(ep.id),
     endpoint: ep.number,
     deviceType: `0x${ep.type.deviceType.toString(16).padStart(4, "0")}`,
     deviceTypeName: ep.type.name,
-    parts: [...ep.parts].map((p) => endpointTreeNode(p)),
+    parts: [...ep.parts].map((p) => endpointTreeNode(p, maskId)),
   };
+}
+
+// plugin endpoints with fixed ids, nothing of the user's in them
+const STRUCTURAL_IDS = new Set(SECURITY_DEVICE_IDS.map((id) => `plugin_${id}`));
+
+// Composed children and room switches append these to their parent's id.
+const DERIVED_SUFFIX =
+  "_(?:temp|humidity|pressure|primary|climate|fan|air_purifier|sub_\\d+|roomsw_\\d+)";
+const derivedId = new RegExp(`${DERIVED_SUFFIX}$`);
+
+// An entity and its default endpoint id mask the same.
+function addEntityMask(masks: Map<string, string>, entityId: string): string {
+  const known = masks.get(entityId);
+  if (known) return known;
+  const masked = anonymizeEntityId(entityId);
+  masks.set(entityId, masked);
+  const partId = createEndpointId(entityId);
+  if (!masks.has(partId)) masks.set(partId, masked);
+  return masked;
+}
+
+// Endpoint ids come from entity ids, custom names, the parent's id plus a
+// suffix (composed children, room switches) or a plugin. The root node, the
+// aggregator and fixed plugin ids stay readable.
+function collectIdMasks(ep: Endpoint, masks: Map<string, string>) {
+  for (const part of ep.parts) {
+    const { entityId, mappedEntityIds, vacuumEndpointId } = part as {
+      entityId?: string;
+      mappedEntityIds?: string[];
+      vacuumEndpointId?: string;
+    };
+    const derived = derivedId.exec(part.id);
+    if (entityId) {
+      const masked = addEntityMask(masks, entityId);
+      // a room switch masks as its vacuum's id plus its own suffix
+      const ownId = vacuumEndpointId ?? part.id;
+      if (!masks.has(ownId)) masks.set(ownId, masked);
+    } else if (
+      part.type.deviceType !== AggregatorEndpoint.deviceType &&
+      !STRUCTURAL_IDS.has(part.id) &&
+      !masks.has(part.id) &&
+      !(derived && masks.has(part.id.slice(0, derived.index)))
+    ) {
+      masks.set(part.id, anonymizeEntityId(part.id));
+    }
+    for (const mapped of mappedEntityIds ?? []) addEntityMask(masks, mapped);
+    collectIdMasks(part, masks);
+  }
+}
+
+// Whole ids only, so a plain word id leaves other words alone. One pass,
+// longest first: an id that prefixes another does not cut it, and a masked
+// id is never matched again. A derived suffix stays readable.
+function idMasker(masks: Map<string, string>): (text: string) => string {
+  if (masks.size === 0) return (text) => text;
+  const ids = [...masks.keys()].sort((a, b) => b.length - a.length);
+  const word = "[\\p{L}\\p{M}\\p{N}_]";
+  const pattern = new RegExp(
+    `(?<!${word})(${ids.map(escapeRegExp).join("|")})(${DERIVED_SUFFIX})?(?!${word})`,
+    "gu",
+  );
+  return (text) =>
+    text.replace(
+      pattern,
+      (_, id: string, suffix?: string) =>
+        `${masks.get(id) ?? id}${suffix ?? ""}`,
+    );
 }
 
 function detectEnvironment(): string {
@@ -109,13 +184,14 @@ function detectEnvironment(): string {
 }
 
 function anonymizeEntityId(entityId: string): string {
-  const [domain, ...rest] = entityId.split(".");
-  const name = rest.join(".");
-  if (!name) return entityId;
+  // an id without a dot (an endpoint id) is masked whole
+  const dot = entityId.indexOf(".");
+  const domain = dot > 0 ? entityId.substring(0, dot + 1) : "";
+  const name = entityId.substring(dot + 1);
   // Keep domain and first 4 chars, hash the rest
   const prefix = name.substring(0, 4);
   const hash = simpleHash(name).toString(16).substring(0, 6);
-  return `${domain}.${prefix}***${hash}`;
+  return `${domain}${prefix}***${hash}`;
 }
 
 function simpleHash(str: string): number {
@@ -221,6 +297,7 @@ export function diagnosticApi(
   logger: LoggerService,
   mdnsInterface: string | undefined,
   mdnsIpv4: boolean,
+  mappingStorage: Pick<EntityMappingStorage, "getMappingsForBridge">,
 ): express.Router {
   const router = express.Router();
 
@@ -239,8 +316,39 @@ export function diagnosticApi(
     const haConnected = haClient.connection?.connected ?? false;
     const network = await runDiagnostics(mdnsInterface, mdnsIpv4);
 
-    const bridgeDetails = bridges.map((b) => {
-      const data = b.data;
+    const bridgeData = bridges.map((b) => b.data);
+    const masks = new Map<string, string>();
+    if (anonymize) {
+      // every entity HA knows, logs also name the ones no bridge exposes
+      for (const id of Object.keys(haRegistry.entities)) {
+        addEntityMask(masks, id);
+      }
+      for (const id of Object.keys(haRegistry.states)) addEntityMask(masks, id);
+      bridges.forEach((b, i) => {
+        try {
+          collectIdMasks(b.server, masks);
+        } catch {
+          // a disposed node has no tree, its failed entities still mask
+        }
+        // HA may have forgotten a failed entity already
+        for (const fe of bridgeData[i].failedEntities ?? []) {
+          addEntityMask(masks, fe.entityId);
+        }
+        // a custom name id also shows up in logs when its endpoint is gone
+        for (const m of mappingStorage.getMappingsForBridge(b.id)) {
+          if (!m.customName) continue;
+          const partId = createEndpointId(m.entityId, m.customName);
+          const masked = addEntityMask(masks, m.entityId);
+          if (!masks.has(partId)) masks.set(partId, masked);
+        }
+      });
+    }
+    const maskIds = idMasker(masks);
+    const scrub = (text: string) =>
+      anonymize ? anonymizeLogMessage(maskIds(text)) : text;
+
+    const bridgeDetails = bridges.map((b, i) => {
+      const data = bridgeData[i];
       const fabrics = data.commissioning?.fabrics ?? [];
       const failedEntities = data.failedEntities ?? [];
 
@@ -248,7 +356,7 @@ export function diagnosticApi(
         id: data.id,
         name: anonymize ? `Bridge_${data.id.substring(0, 8)}` : data.name,
         status: data.status,
-        statusReason: data.statusReason,
+        statusReason: data.statusReason && scrub(data.statusReason),
         port: data.port,
         deviceCount: data.deviceCount,
         serverMode: isServerModeBridge(data.featureFlags),
@@ -258,17 +366,19 @@ export function diagnosticApi(
           fabricCount: fabrics.length,
           fabrics: fabrics.map((f) => ({
             fabricIndex: f.fabricIndex,
-            label: f.label,
+            // the controller's user may have typed their name in
+            label: anonymize && f.label ? anonymizeId(f.label) : f.label,
             rootVendorId: f.rootVendorId,
           })),
         },
+        // picked field by field, the HA names never reach the export
         failedEntities: failedEntities.map((fe) => ({
-          entityId: anonymize ? anonymizeEntityId(fe.entityId) : fe.entityId,
-          reason: fe.reason,
+          entityId: maskIds(fe.entityId),
+          reason: scrub(fe.reason),
         })),
         endpointTree: (() => {
           try {
-            return endpointTreeNode(b.server);
+            return endpointTreeNode(b.server, maskIds);
           } catch {
             return undefined;
           }
@@ -285,7 +395,7 @@ export function diagnosticApi(
       .map((entry: LogEntry) => ({
         timestamp: entry.timestamp,
         level: entry.level,
-        message: anonymize ? anonymizeLogMessage(entry.message) : entry.message,
+        message: scrub(entry.message),
       }));
 
     const report: DiagnosticReport = {

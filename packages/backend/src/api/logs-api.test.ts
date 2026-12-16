@@ -62,6 +62,7 @@ async function exportLogs(query: string) {
       { level: "INFO", protocolLevel: "INFO" } as unknown as LoggerService,
       undefined,
       true,
+      { getMappingsForBridge: () => [] },
     ),
   );
   const server = app.listen(0);

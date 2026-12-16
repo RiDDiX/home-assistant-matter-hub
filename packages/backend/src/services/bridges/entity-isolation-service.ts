@@ -13,20 +13,29 @@ class EntityIsolationServiceImpl {
   private isolatedEntities: Map<string, FailedEntity> = new Map();
   private isolationCallbacks: Map<string, (entityId: string) => Promise<void>> =
     new Map();
+  private entityIdResolvers = new Map<
+    string,
+    (entityName: string) => string | undefined
+  >();
 
   /**
    * Register a callback to be called when an entity needs to be isolated.
    * The callback should remove the entity from the bridge's aggregator.
+   * resolveEntityId maps the part id an error names to its HA entity_id.
    */
   registerIsolationCallback(
     bridgeId: string,
     callback: (entityId: string) => Promise<void>,
+    resolveEntityId?: (entityName: string) => string | undefined,
   ) {
     this.isolationCallbacks.set(bridgeId, callback);
+    if (resolveEntityId) this.entityIdResolvers.set(bridgeId, resolveEntityId);
+    else this.entityIdResolvers.delete(bridgeId);
   }
 
   unregisterIsolationCallback(bridgeId: string) {
     this.isolationCallbacks.delete(bridgeId);
+    this.entityIdResolvers.delete(bridgeId);
   }
 
   /**
@@ -117,18 +126,22 @@ class EntityIsolationServiceImpl {
     }
 
     const reason = `${classification}. Entity isolated to protect bridge stability.`;
+    const entityId =
+      this.entityIdResolvers.get(bridgeId)?.(entityName) ?? entityName;
+    // the map key stays the part id, clearIsolatedEntity looks it up by that
     this.isolatedEntities.set(key, {
-      entityId: entityName,
+      entityId,
       reason,
       failedAt: new Date().toISOString(),
     });
 
+    const named = entityId === entityName ? "" : ` (${entityId})`;
     logger.warn(
-      `Isolating entity "${entityName}" from bridge ${bridgeId} due to: ${reason}`,
+      `Isolating entity "${entityName}"${named} from bridge ${bridgeId} due to: ${reason}`,
     );
     diagnosticEventBus.emit("entity_error", `Entity isolated: ${entityName}`, {
       bridgeId,
-      entityId: entityName,
+      entityId,
       details: { reason: classification },
     });
 
@@ -139,6 +152,11 @@ class EntityIsolationServiceImpl {
       logger.error(`Failed to isolate entity ${entityName}:`, e);
       return false;
     }
+  }
+
+  /** Whether a record exists under this part id or entity id. */
+  isIsolated(bridgeId: string, entityName: string): boolean {
+    return this.isolatedEntities.has(`${bridgeId}:${entityName}`);
   }
 
   /**

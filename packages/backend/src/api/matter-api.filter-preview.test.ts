@@ -132,6 +132,47 @@ describe("POST /filter-preview", () => {
     expect(result.domains).toEqual({ light: 121, vacuum: 1 });
   });
 
+  it("names the rows like the cards, with device and area (#580)", async () => {
+    const named = {
+      ...registry,
+      entities: {
+        "sensor.desk_temp": entity("sensor.desk_temp", {
+          device_id: "d4",
+          has_entity_name: true,
+          name: null,
+          original_name: "Temperature",
+          aliases: ["Desk Thermometer"],
+        }),
+      },
+      devices: { d4: { id: "d4", name: "Desk Hub", area_id: "office" } },
+      states: {
+        "sensor.desk_temp": {
+          entity_id: "sensor.desk_temp",
+          attributes: { friendly_name: "Desk Hub Temperature" },
+        },
+      },
+      areas: new Map([["office", "Office"]]),
+    } as unknown as HomeAssistantRegistry;
+    const body = {
+      include: [{ type: "pattern", value: "sensor.desk_temp" }],
+      exclude: [],
+    };
+
+    const result = await preview(body, named);
+    expect(result.entities).toEqual([
+      {
+        entity_id: "sensor.desk_temp",
+        friendly_name: "Desk Hub Temperature",
+        domain: "sensor",
+        name: "Temperature",
+        deviceName: "Desk Hub",
+        areaName: "Office",
+      },
+    ]);
+    const alias = await preview({ ...body, preferEntityAlias: true }, named);
+    expect(alias.entities[0].name).toBe("Desk Thermometer");
+  });
+
   it("rejects a pattern that takes too long to evaluate", async () => {
     const id = `sensor.${"a".repeat(33)}`;
     const slow = {

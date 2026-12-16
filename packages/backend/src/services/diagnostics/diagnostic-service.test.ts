@@ -18,12 +18,21 @@ describe("DiagnosticService", () => {
         {
           data: { id: "b1", name: "Lock", status: "running", deviceCount: 1 },
           server: { parts: [part] },
+          entityNames: (id: string) =>
+            id === "lock.front"
+              ? { name: "Front Door", deviceName: "Nuki", areaName: "Hall" }
+              : {},
         },
       ],
     } as unknown as BridgeService;
     const [bridge] = new DiagnosticService(bridgeService).getSnapshot().bridges;
     expect(bridge.entities.map((e) => e.entityId)).toEqual(["lock.front"]);
     expect(bridge.entities[0].matterClusters).toEqual(["doorLock"]);
+    expect(bridge.entities[0]).toMatchObject({
+      name: "Front Door",
+      deviceName: "Nuki",
+      areaName: "Hall",
+    });
   });
 
   it("reports server mode turned on by appleAdaptiveTemperature", () => {
@@ -38,6 +47,7 @@ describe("DiagnosticService", () => {
             featureFlags: { appleAdaptiveTemperature: true },
           },
           server: { parts: [] },
+          entityNames: () => ({}),
         },
       ],
     } as unknown as BridgeService;

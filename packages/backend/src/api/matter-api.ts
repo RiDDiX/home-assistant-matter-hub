@@ -2,6 +2,7 @@ import {
   bridgeConfigSchema,
   type CreateBridgeRequest,
   createBridgeRequestSchema,
+  deviceDisplayName,
   HomeAssistantDomain,
   type HomeAssistantFilter,
   type UpdateBridgeRequest,
@@ -10,13 +11,17 @@ import {
 import { Ajv } from "ajv";
 import express from "express";
 import { removePluginFiles } from "../plugins/plugin-storage.js";
+import { entityNamesFrom } from "../services/bridges/bridge-registry.js";
 import type { BridgeService } from "../services/bridges/bridge-service.js";
 import {
   FilterTimeoutError,
   testMatchers,
   withinFilterBudget,
 } from "../services/bridges/matcher/matches-entity-filter.js";
-import type { HomeAssistantRegistry } from "../services/home-assistant/home-assistant-registry.js";
+import {
+  type HomeAssistantRegistry,
+  resolveAreaId,
+} from "../services/home-assistant/home-assistant-registry.js";
 import type { EntityIdentityStorage } from "../services/storage/entity-identity-storage.js";
 import type { EntityMappingStorage } from "../services/storage/entity-mapping-storage.js";
 import {
@@ -273,7 +278,13 @@ export function matterApi(
       return;
     }
     try {
-      res.status(200).json(endpointToJson(bridge.server));
+      res
+        .status(200)
+        .json(
+          endpointToJson(bridge.server, undefined, (entityId) =>
+            bridge.entityNames(entityId),
+          ),
+        );
     } catch (e) {
       res.status(500).json({
         error: e instanceof Error ? e.message : "Unknown error",
@@ -517,18 +528,11 @@ export function matterApi(
       const state = states[entity.entity_id];
       if (!state || state.state === "unavailable") continue;
 
-      let areaId: string | undefined;
-      const entityAreaId = entity.area_id;
-      if (entityAreaId && haRegistry.areas.has(entityAreaId)) {
-        areaId = entityAreaId;
-      } else {
-        const device = entity.device_id ? devices[entity.device_id] : undefined;
-        const deviceAreaId = device?.area_id as string | undefined;
-        if (deviceAreaId && haRegistry.areas.has(deviceAreaId)) {
-          areaId = deviceAreaId;
-        }
-      }
-
+      const areaId = resolveAreaId(
+        entity,
+        entity.device_id ? devices[entity.device_id] : undefined,
+        haRegistry.areas,
+      );
       if (!areaId) continue;
 
       const summary = areaSummary.get(areaId);
@@ -587,7 +591,7 @@ export function matterApi(
 
       const device = entity.device_id ? devices[entity.device_id] : undefined;
       if (device) {
-        const name = device.name_by_user || device.name;
+        const name = deviceDisplayName(device);
         if (name) deviceNames.add(name);
         if (device.model) productNames.add(device.model);
       }
@@ -612,6 +616,8 @@ export function matterApi(
     }
     const filter = req.body as HomeAssistantFilter & {
       includeHiddenEntities?: boolean;
+      preferEntityAlias?: boolean;
+      bridgeId?: string;
     };
     if (!filter?.include || !filter?.exclude) {
       res.status(400).json({ error: "Invalid filter configuration" });
@@ -688,10 +694,29 @@ export function matterApi(
       domains[e.domain] = (domains[e.domain] ?? 0) + 1;
     }
 
+    // names like the cards, only for the rows sent back
+    const shown = matchingEntities.slice(0, 100).map((e) => {
+      const entity = haRegistry.entities[e.entity_id];
+      return {
+        ...e,
+        ...entityNamesFrom(
+          entity,
+          entity?.device_id ? devices[entity.device_id] : undefined,
+          e.friendly_name,
+          haRegistry.areas,
+          filter.bridgeId
+            ? mappingStorage?.getMapping(filter.bridgeId, e.entity_id)
+                ?.customName
+            : undefined,
+          { preferEntityAlias: filter.preferEntityAlias },
+        ),
+      };
+    });
+
     res.status(200).json({
       total: matchingEntities.length,
       domains,
-      entities: matchingEntities.slice(0, 100),
+      entities: shown,
       truncated: matchingEntities.length > 100,
     });
   });

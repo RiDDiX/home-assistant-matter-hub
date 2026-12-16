@@ -141,6 +141,7 @@ function makeHarness(
     fullEntities,
     snapshotGeneration: 1,
     markRefreshIncomplete: vi.fn(),
+    entityNames: vi.fn(() => ({})),
   };
   const mappingStorage = {
     getMapping: vi.fn(() => undefined),

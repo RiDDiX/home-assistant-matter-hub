@@ -1,3 +1,4 @@
+import { deviceDisplayName } from "@home-assistant-matter-hub/common";
 import express from "express";
 import type { HomeAssistantClient } from "../services/home-assistant/home-assistant-client.js";
 import type { HomeAssistantRegistry } from "../services/home-assistant/home-assistant-registry.js";
@@ -116,7 +117,7 @@ export function homeAssistantApi(
         friendly_name: state?.attributes?.friendly_name as string | undefined,
         domain: entity.entity_id.split(".")[0],
         device_id: entity.device_id,
-        device_name: device?.name,
+        device_name: deviceDisplayName(device),
         state: state?.state ?? "unknown",
         attributes: safeClone(state?.attributes ?? {}) as Record<
           string,
@@ -159,7 +160,7 @@ export function homeAssistantApi(
       friendly_name: state?.attributes?.friendly_name as string | undefined,
       domain: entityId.split(".")[0],
       device_id: entity?.device_id,
-      device_name: device?.name,
+      device_name: deviceDisplayName(device),
       state: state?.state ?? "unknown",
       attributes: safeClone(state?.attributes ?? {}) as Record<string, unknown>,
       last_changed: state?.last_changed,
@@ -184,6 +185,7 @@ export function homeAssistantApi(
       const searchLower = search.toLowerCase();
       devices = devices.filter((d) => {
         return (
+          deviceDisplayName(d)?.toLowerCase().includes(searchLower) ||
           d.name?.toLowerCase().includes(searchLower) ||
           d.manufacturer?.toLowerCase().includes(searchLower) ||
           d.model?.toLowerCase().includes(searchLower)
@@ -193,7 +195,11 @@ export function homeAssistantApi(
 
     const total = devices.length;
     devices = devices
-      .sort((a, b) => (a.name ?? a.id).localeCompare(b.name ?? b.id))
+      .sort((a, b) =>
+        (deviceDisplayName(a) ?? a.id).localeCompare(
+          deviceDisplayName(b) ?? b.id,
+        ),
+      )
       .slice(offsetNum, offsetNum + limitNum);
 
     const result: HomeAssistantDeviceInfo[] = devices.map((device) => {
@@ -202,7 +208,7 @@ export function homeAssistantApi(
       ).length;
       return {
         id: device.id,
-        name: device.name,
+        name: deviceDisplayName(device),
         manufacturer: device.manufacturer,
         model: device.model,
         sw_version: device.sw_version,
@@ -243,7 +249,7 @@ export function homeAssistantApi(
         friendly_name: state?.attributes?.friendly_name as string | undefined,
         domain: entity.entity_id.split(".")[0],
         device_id: entity.device_id,
-        device_name: device.name,
+        device_name: deviceDisplayName(device),
         state: state?.state ?? "unknown",
         attributes: safeClone(state?.attributes ?? {}) as Record<
           string,
@@ -258,7 +264,7 @@ export function homeAssistantApi(
       entities: HomeAssistantEntityInfo[];
     } = {
       id: device.id,
-      name: device.name,
+      name: deviceDisplayName(device),
       manufacturer: device.manufacturer,
       model: device.model,
       sw_version: device.sw_version,

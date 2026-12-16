@@ -7,7 +7,12 @@ import { TreeItem } from "@mui/x-tree-view/TreeItem";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { EndpointIcon } from "./EndpointIcon.tsx";
-import { EndpointName, getEndpointName } from "./EndpointName.tsx";
+import {
+  EndpointName,
+  EntityContext,
+  getEndpointDeviceName,
+  getEndpointDisplayName,
+} from "./EndpointName.tsx";
 
 export type SortOption = "name" | "endpoint" | "type";
 
@@ -51,8 +56,8 @@ const EndpointTreeItem = (props: EndpointTreeItemProps) => {
     switch (props.sortBy) {
       case "name":
         return sorted.sort((a, b) => {
-          const nameA = getEndpointName(a.state) ?? a.id.local;
-          const nameB = getEndpointName(b.state) ?? b.id.local;
+          const nameA = getEndpointDisplayName(a);
+          const nameB = getEndpointDisplayName(b);
           return nameA.localeCompare(nameB);
         });
       case "type":
@@ -97,15 +102,23 @@ const EndpointTreeItemLabel = (props: EndpointTreeItemProps) => {
   return (
     <Box display="flex" alignItems="center">
       <EndpointIcon endpoint={props.endpoint} />
-      <Box
-        marginLeft={1}
-        component="span"
-        whiteSpace="nowrap"
-        textOverflow="ellipsis"
-        overflow="hidden"
-        sx={isUnavailable ? { opacity: 0.6 } : undefined}
-      >
-        <EndpointName endpoint={props.endpoint} />
+      {/* the context goes under the title, so it never squeezes the title */}
+      <Box marginLeft={1} minWidth={0}>
+        <Box
+          component="span"
+          display="block"
+          whiteSpace="nowrap"
+          textOverflow="ellipsis"
+          overflow="hidden"
+          sx={isUnavailable ? { opacity: 0.6 } : undefined}
+        >
+          <EndpointName endpoint={props.endpoint} />
+        </Box>
+        <EntityContext
+          name={getEndpointDisplayName(props.endpoint)}
+          deviceName={getEndpointDeviceName(props.endpoint)}
+          areaName={props.endpoint.areaName}
+        />
       </Box>
       {isUnavailable && (
         <Tooltip title={t("endpoints.entityUnavailable")}>

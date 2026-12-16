@@ -231,6 +231,10 @@ export const BridgeConfigEditor = (props: BridgeConfigEditorProps) => {
             includeHiddenEntities={
               (config as BridgeConfig).featureFlags?.includeHiddenEntities
             }
+            preferEntityAlias={
+              (config as BridgeConfig).featureFlags?.preferEntityAlias
+            }
+            bridgeId={props.bridgeId}
           />
         )}
 

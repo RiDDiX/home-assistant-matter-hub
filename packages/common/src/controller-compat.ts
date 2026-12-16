@@ -1,3 +1,4 @@
+import type { EntityNames } from "./bridge-data.js";
 import type { ControllerSupport } from "./entity-mapping.js";
 
 export type ControllerKey =
@@ -257,7 +258,7 @@ const controllerLabels: Record<ControllerKey, string> = {
   smartthings: "SmartThings",
 };
 
-export interface ControllerWarning {
+export interface ControllerWarning extends EntityNames {
   entityId: string;
   deviceTypeId: number;
   controller: ControllerKey;

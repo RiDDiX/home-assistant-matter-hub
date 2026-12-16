@@ -1,4 +1,4 @@
-import type { FailedEntity } from "./bridge-data.js";
+import type { EntityNames, FailedEntity } from "./bridge-data.js";
 import type {
   ControllerKey,
   ControllerWarning,
@@ -13,7 +13,7 @@ export interface EntityControllerIssue {
   note?: string;
 }
 
-export interface EntityDiagnostic {
+export interface EntityDiagnostic extends EntityNames {
   entityId: string;
   deviceTypeId?: number;
   status: EntityDiagnosticStatus;

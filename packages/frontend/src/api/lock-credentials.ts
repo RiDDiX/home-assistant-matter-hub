@@ -1,20 +1,19 @@
 import type {
   LockCredentialRequest,
+  LockCredentialsResponse,
   SanitizedLockCredential,
 } from "@home-assistant-matter-hub/common";
 import { assertOk, parseJsonResponse } from "./fetch-utils.js";
 
-export async function fetchLockCredentials(): Promise<{
-  credentials: SanitizedLockCredential[];
-}> {
+export async function fetchLockCredentials(): Promise<LockCredentialsResponse> {
   const response = await fetch("api/lock-credentials");
   await assertOk(response, "Failed to fetch lock credentials");
-  const { credentials } = await parseJsonResponse<{
-    credentials: SanitizedLockCredential[];
-  }>(response);
+  const { credentials, names } =
+    await parseJsonResponse<LockCredentialsResponse>(response);
   // an older backend sends no slot, it only knows slot 1
   return {
     credentials: credentials.map((c) => ({ ...c, slot: c.slot ?? 1 })),
+    names,
   };
 }
 

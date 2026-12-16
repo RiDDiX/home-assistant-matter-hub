@@ -109,6 +109,51 @@ describe("entity mapping writes refresh the bridge (#580)", () => {
   });
 });
 
+// #589: the table shows HA names next to the entity_id, the mapping stays as stored
+it("GET lists each mapping with the names of its entity", async () => {
+  const stored = { bridgeId: "b1", entityId: "light.desk", customName: "Desk" };
+  const app = express();
+  app.use(
+    "/mappings",
+    entityMappingApi(
+      {
+        getMappingsForBridge: () => [stored],
+      } as unknown as EntityMappingStorage,
+      {
+        get: (id: string) =>
+          id === "b1"
+            ? {
+                entityNames: () => ({
+                  name: "Desk",
+                  deviceName: "Desk Hub",
+                  areaName: "Office",
+                }),
+              }
+            : undefined,
+      } as unknown as BridgeService,
+    ),
+  );
+  const server = app.listen(0);
+  try {
+    await new Promise<void>((resolve) => server.once("listening", resolve));
+    const { port } = server.address() as AddressInfo;
+    const res = await fetch(`http://127.0.0.1:${port}/mappings/b1`);
+    expect(await res.json()).toEqual({
+      bridgeId: "b1",
+      mappings: [stored],
+      names: {
+        "light.desk": {
+          name: "Desk",
+          deviceName: "Desk Hub",
+          areaName: "Office",
+        },
+      },
+    });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 describe("refreshAfterMappingChange", () => {
   afterEach(() => {
     vi.useRealTimers();

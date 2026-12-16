@@ -46,6 +46,35 @@ describe("LockCredentialsPage", () => {
     vi.clearAllMocks();
   });
 
+  // #589: each lock shows its HA name, device and area next to the entity_id
+  it("names the lock behind each credential", async () => {
+    api.fetchLockCredentials.mockResolvedValue({
+      credentials: [
+        {
+          entityId: "lock.front",
+          slot: 1,
+          enabled: true,
+          createdAt: 1,
+          updatedAt: 1,
+          hasPinCode: true,
+        },
+      ],
+      names: {
+        "lock.front": {
+          name: "Front Door",
+          deviceName: "Nuki",
+          areaName: "Hall",
+        },
+      },
+    });
+    renderWithProviders(<LockCredentialsPage />);
+
+    expect(
+      await screen.findByText("Front Door (lock.front)"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Nuki · Hall")).toBeInTheDocument();
+  });
+
   it("shows the server's reason when a change is refused", async () => {
     api.toggleLockCredentialEnabled.mockRejectedValue(
       new Error("Cannot switch a keypad PIN"),

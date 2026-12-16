@@ -20,6 +20,7 @@ import {
 } from "../../../../services/home-assistant/home-assistant-actions.js";
 import type { EntityIdentityStorage } from "../../../../services/storage/entity-identity-storage.js";
 import type { EntityMappingStorage } from "../../../../services/storage/entity-mapping-storage.js";
+import { endpointToJson } from "../../../../utils/json/endpoint-to-json.js";
 import type { EntityEndpoint } from "../../entity-endpoint.js";
 import { VacuumAreaSwitchEndpoint } from "./vacuum-area-switch.js";
 
@@ -569,6 +570,10 @@ describe("vacuum room switches (#355)", () => {
       new Error(`Error initializing part ${BID}.aggregator.vacuum_robot`),
     );
     expect(ok).toBe(true);
+    // the record names the HA entity, not the part id the error carried (#589)
+    expect(manager.failedEntities).toMatchObject([
+      { entityId: VACUUM, name: "Robot" },
+    ]);
 
     // Same pass: the vacuum is gone and so are its switches.
     expect(
@@ -581,6 +586,41 @@ describe("vacuum room switches (#355)", () => {
     await manager.refreshDevices();
     expect(switchEndpoints(manager)).toHaveLength(2);
     expect(manager.failedEntities).toHaveLength(0);
+  });
+
+  it("room switches keep their label in the devices JSON (#580)", async () => {
+    const mapping = new FakeMappingStorage();
+    mapping.put("bridge-355", { entityId: VACUUM, vacuumRoomSwitches: true });
+    const manager = await buildManager(makeHa(), mapping);
+    await manager.refreshDevices();
+
+    const json = endpointToJson(manager.root, undefined, (entityId) => ({
+      name: `${entityId} name`,
+      areaName: "Hall",
+    }));
+    const vacuum = json.parts.find((p) => p.id.local === "vacuum_robot");
+    expect(vacuum).toMatchObject({
+      entityName: "vacuum.robot name",
+      areaName: "Hall",
+    });
+    const switches = json.parts.filter((p) => p.id.local.includes("_roomsw_"));
+    expect(switches).toHaveLength(2);
+    for (const sw of switches) {
+      expect(sw.entityName).toBeUndefined();
+      expect(sw.areaName).toBeUndefined();
+    }
+    expect(
+      switches
+        .map(
+          (sw) =>
+            (
+              sw.state as {
+                bridgedDeviceBasicInformation: { nodeLabel: string };
+              }
+            ).bridgedDeviceBasicInformation.nodeLabel,
+        )
+        .sort(),
+    ).toEqual(["Bedroom", "Kitchen"]);
   });
 
   it("switches advertise their own serial, never the vacuum's", async () => {

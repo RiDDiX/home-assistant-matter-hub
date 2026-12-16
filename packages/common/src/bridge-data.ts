@@ -283,7 +283,14 @@ export interface BridgeData extends BridgeConfig {
   readonly basicInformation: BridgeBasicInformation;
 }
 
-export interface FailedEntity {
+// How HA names an entity, so the UI can trace a device back to it (#589)
+export interface EntityNames {
+  readonly name?: string;
+  readonly deviceName?: string;
+  readonly areaName?: string;
+}
+
+export interface FailedEntity extends EntityNames {
   readonly entityId: string;
   readonly reason: string;
   // ISO time the entity failed, so the UI can tell fresh from old failures.

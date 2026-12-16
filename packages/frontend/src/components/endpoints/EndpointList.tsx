@@ -38,7 +38,13 @@ import { navigation } from "../../routes.tsx";
 import { EntityMappingDialog } from "../entity-mapping/EntityMappingDialog.tsx";
 import { collectLeafEndpoints } from "./collect-leaf-endpoints.ts";
 import { EndpointCard } from "./EndpointCard.tsx";
-import { getEndpointName } from "./EndpointName.tsx";
+import {
+  EntityContext,
+  endpointMatchesSearch,
+  getEndpointDeviceName,
+  getEndpointDisplayName,
+  getEndpointEntityId,
+} from "./EndpointName.tsx";
 import { EndpointState } from "./EndpointState.tsx";
 import {
   EndpointTreeView,
@@ -88,10 +94,7 @@ export const EndpointList = (props: EndpointListProps) => {
   const entityIdsKey = useMemo(() => {
     const ids: string[] = [];
     for (const ep of leaves) {
-      const state = ep.state as {
-        homeAssistantEntity?: { entity?: { entity_id?: string } };
-      };
-      const eid = state.homeAssistantEntity?.entity?.entity_id;
+      const eid = getEndpointEntityId(ep);
       if (eid) ids.push(eid);
     }
     return ids.join(",");
@@ -180,18 +183,12 @@ export const EndpointList = (props: EndpointListProps) => {
       if (showOnlyUnavailable && !getEntityAvailability(ep)) {
         return false;
       }
-      const name = getEndpointName(ep.state) ?? ep.id.local;
-      const type = ep.type.name;
-      const search = searchTerm.toLowerCase();
-      return (
-        name.toLowerCase().includes(search) ||
-        type.toLowerCase().includes(search)
-      );
+      return endpointMatchesSearch(ep, searchTerm);
     });
 
     return [...filtered].sort((a, b) => {
-      const nameA = getEndpointName(a.state) ?? a.id.local;
-      const nameB = getEndpointName(b.state) ?? b.id.local;
+      const nameA = getEndpointDisplayName(a);
+      const nameB = getEndpointDisplayName(b);
 
       switch (sortBy) {
         case "name":
@@ -353,17 +350,7 @@ export const EndpointList = (props: EndpointListProps) => {
                 bridgeId={props.bridgeId}
                 onClick={() => handleCardClick(ep)}
                 onEditMapping={props.bridgeId ? handleEditMapping : undefined}
-                imageInfo={
-                  imageInfoMap[
-                    (
-                      ep.state as {
-                        homeAssistantEntity?: {
-                          entity?: { entity_id?: string };
-                        };
-                      }
-                    ).homeAssistantEntity?.entity?.entity_id ?? ""
-                  ]
-                }
+                imageInfo={imageInfoMap[getEndpointEntityId(ep) ?? ""]}
                 onImageChanged={handleImageChanged}
               />
             </Grid>
@@ -391,8 +378,14 @@ export const EndpointList = (props: EndpointListProps) => {
         fullWidth
       >
         <DialogTitle>
-          {selectedItem &&
-            (getEndpointName(selectedItem.state) ?? selectedItem.id.local)}
+          {selectedItem && getEndpointDisplayName(selectedItem)}
+          {selectedItem && (
+            <EntityContext
+              name={getEndpointDisplayName(selectedItem)}
+              deviceName={getEndpointDeviceName(selectedItem)}
+              areaName={selectedItem.areaName}
+            />
+          )}
         </DialogTitle>
         <DialogContent>
           {selectedItem && <EndpointState endpoint={selectedItem} />}

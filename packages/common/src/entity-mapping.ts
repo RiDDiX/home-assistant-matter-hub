@@ -1,3 +1,4 @@
+import type { EntityNames } from "./bridge-data.js";
 import type { HomeAssistantDomain } from "./home-assistant-domain.js";
 
 export type MatterDeviceType =
@@ -603,6 +604,8 @@ export interface EntityMappingRequest {
 export interface EntityMappingResponse {
   readonly bridgeId: string;
   readonly mappings: EntityMappingConfig[];
+  // UI names per entity_id, never part of a stored or exported mapping
+  readonly names?: Record<string, EntityNames>;
 }
 
 export const matterDeviceTypeLabels: Record<MatterDeviceType, string> = {

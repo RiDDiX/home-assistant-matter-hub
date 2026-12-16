@@ -41,6 +41,7 @@ import { useNavigate } from "react-router";
 import { forceSyncBridge, openCommissioningWindow } from "../../api/bridges.ts";
 import { navigation } from "../../routes.tsx";
 import { timeAgo } from "../../time.ts";
+import { EntityContext, entityLabel } from "../endpoints/EndpointName.tsx";
 import { FabricList } from "../fabric/FabricList.tsx";
 import { copyText } from "../misc/copy-text.ts";
 import { useNotifications } from "../notifications/use-notifications.ts";
@@ -617,7 +618,7 @@ const ControllerWarnings = ({ bridge }: { bridge: BridgeDataWithMetadata }) => {
                 sx={{ mb: 0.5 }}
               >
                 <Typography variant="body2" component="span" fontWeight="bold">
-                  {w.entityId}
+                  {entityLabel(w.entityId, w.name)}
                 </Typography>
                 <Typography
                   variant="body2"
@@ -630,6 +631,11 @@ const ControllerWarnings = ({ bridge }: { bridge: BridgeDataWithMetadata }) => {
                   })}
                   {w.note ? ` (${w.note})` : ""}
                 </Typography>
+                <EntityContext
+                  name={w.name}
+                  deviceName={w.deviceName}
+                  areaName={w.areaName}
+                />
               </Box>
             ))}
           </Box>
@@ -639,7 +645,11 @@ const ControllerWarnings = ({ bridge }: { bridge: BridgeDataWithMetadata }) => {
   );
 };
 
-const FailedEntities = ({ bridge }: { bridge: BridgeDataWithMetadata }) => {
+export const FailedEntities = ({
+  bridge,
+}: {
+  bridge: BridgeDataWithMetadata;
+}) => {
   const { t } = useTranslation();
   const failedEntities = bridge.failedEntities;
   if (!failedEntities || failedEntities.length === 0) {
@@ -658,9 +668,12 @@ const FailedEntities = ({ bridge }: { bridge: BridgeDataWithMetadata }) => {
           </Typography>
           <Box sx={{ mt: 1, maxHeight: 200, overflow: "auto" }}>
             {failedEntities.map((entity) => (
-              <Box key={entity.entityId} sx={{ mb: 0.5 }}>
+              <Box
+                key={entity.entityId}
+                sx={{ mb: 0.5, overflowWrap: "anywhere" }}
+              >
                 <Typography variant="body2" component="span" fontWeight="bold">
-                  {entity.entityId}
+                  {entityLabel(entity.entityId, entity.name)}
                 </Typography>
                 <Typography
                   variant="body2"
@@ -671,6 +684,11 @@ const FailedEntities = ({ bridge }: { bridge: BridgeDataWithMetadata }) => {
                   {entity.reason}
                   {entity.failedAt ? ` (${timeAgo(entity.failedAt)})` : ""}
                 </Typography>
+                <EntityContext
+                  name={entity.name}
+                  deviceName={entity.deviceName}
+                  areaName={entity.areaName}
+                />
               </Box>
             ))}
           </Box>

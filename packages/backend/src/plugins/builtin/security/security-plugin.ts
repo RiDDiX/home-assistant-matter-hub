@@ -85,6 +85,11 @@ const MODE_DEVICE_IDS: Record<ArmMode, string> = {
   night: "mode_night",
   vacation: "mode_vacation",
 };
+// fixed ids without user data, diagnostics keep them readable
+export const SECURITY_DEVICE_IDS = [
+  ...Object.values(MODE_DEVICE_IDS),
+  ALARM_DEVICE_ID,
+];
 const MODE_NAMES: Record<ArmMode, string> = {
   home: "Home",
   away: "Away",
@@ -249,7 +254,7 @@ export class SecurityPlugin implements MatterHubPlugin {
     this.tasks = [];
     this.effectGeneration++;
     await this.stopConnection();
-    for (const id of [...Object.values(MODE_DEVICE_IDS), ALARM_DEVICE_ID]) {
+    for (const id of SECURITY_DEVICE_IDS) {
       await this.context?.unregisterDevice(id).catch(() => {});
     }
   }

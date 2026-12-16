@@ -48,7 +48,11 @@ export function entityMappingApi(
   router.get("/:bridgeId", (req, res) => {
     const { bridgeId } = req.params;
     const mappings = mappingStorage.getMappingsForBridge(bridgeId);
-    res.status(200).json({ bridgeId, mappings });
+    const bridge = bridgeService.get(bridgeId);
+    const names = Object.fromEntries(
+      mappings.map((m) => [m.entityId, bridge?.entityNames(m.entityId) ?? {}]),
+    );
+    res.status(200).json({ bridgeId, mappings, names });
   });
 
   router.get("/:bridgeId/:entityId", (req, res) => {
