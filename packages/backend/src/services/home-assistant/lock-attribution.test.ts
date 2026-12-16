@@ -8,6 +8,7 @@ function setup(entities = ["lock.example"]) {
       ? { version: 1, entities }
       : { accepted: true },
   );
+  const debug = vi.fn();
   const client = {
     connection: { sendMessagePromise: send },
     runningSince: 1,
@@ -15,8 +16,12 @@ function setup(entities = ["lock.example"]) {
   };
   return {
     send,
+    debug,
     client,
-    handoff: new LockAttribution(client as unknown as HomeAssistantClient),
+    handoff: new LockAttribution(
+      client as unknown as HomeAssistantClient,
+      debug,
+    ),
   };
 }
 
@@ -121,5 +126,32 @@ describe("generic lock attribution", () => {
       await handoff.report("lock.example", "lock.unlock", "b", "bad\nlabel"),
     ).toBe(false);
     expect(send).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("lock attribution support diagnostics", () => {
+  it("logs missing capabilities without credential data", async () => {
+    const { handoff, send, debug } = setup();
+    send.mockRejectedValue({ code: "unknown_command" });
+    expect(
+      await handoff.report("lock.example", "lock.unlock", "ctx", "Controller"),
+    ).toBe(false);
+    expect(debug).toHaveBeenCalledWith(
+      "Lock attribution capabilities unavailable",
+    );
+  });
+  it("logs an unaccepted report", async () => {
+    const { handoff, send, debug } = setup();
+    send.mockImplementation(async (message) =>
+      message.type === "lock_attribution/capabilities"
+        ? { version: 1, entities: ["lock.example"] }
+        : { accepted: false },
+    );
+    expect(
+      await handoff.report("lock.example", "lock.unlock", "ctx", "Controller"),
+    ).toBe(false);
+    expect(debug).toHaveBeenCalledWith(
+      "Lock attribution report not accepted for lock.example",
+    );
   });
 });

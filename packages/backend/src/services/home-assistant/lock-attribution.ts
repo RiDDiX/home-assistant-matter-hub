@@ -7,7 +7,10 @@ export class LockAttribution {
   private capabilities?: Promise<Set<string>>;
   private checkedAt = 0;
 
-  constructor(private readonly client: HomeAssistantClient) {}
+  constructor(
+    private readonly client: HomeAssistantClient,
+    private readonly debug: (message: string) => void = () => {},
+  ) {}
 
   private discover(): Promise<Set<string>> {
     const now = Date.now();
@@ -29,15 +32,20 @@ export class LockAttribution {
         Math.min(this.client.messageTimeoutMs, 5000),
       )
         .then((result) => {
-          if (result?.version !== 1 || !Array.isArray(result.entities))
+          if (result?.version !== 1 || !Array.isArray(result.entities)) {
+            this.debug("Lock attribution capabilities missing or incompatible");
             return new Set<string>();
+          }
           return new Set(
             result.entities.filter(
               (id) => typeof id === "string" && id.startsWith("lock."),
             ),
           );
         })
-        .catch(() => new Set<string>());
+        .catch(() => {
+          this.debug("Lock attribution capabilities unavailable");
+          return new Set<string>();
+        });
     }
     return this.capabilities;
   }
@@ -62,7 +70,10 @@ export class LockAttribution {
       )
     )
       return false;
-    if (!(await this.discover()).has(entityId)) return false;
+    if (!(await this.discover()).has(entityId)) {
+      this.debug(`Lock attribution capability not advertised for ${entityId}`);
+      return false;
+    }
     // Never deliver an old operation through a replacement HA session.
     if (
       !available() ||
@@ -82,6 +93,9 @@ export class LockAttribution {
       },
       Math.min(this.client.messageTimeoutMs, 5000),
     );
-    return response?.accepted === true;
+    const accepted = response?.accepted === true;
+    if (!accepted)
+      this.debug(`Lock attribution report not accepted for ${entityId}`);
+    return accepted;
   }
 }

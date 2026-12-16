@@ -73,7 +73,7 @@ attempted after a failed service call or for commands rejected by the Matter PIN
 
 The Matter Hub side is implemented locally. Receiver support and live end-to-end
 verification are still required. Version 1 forwards source only; it does not
-forward Matter Hub's credential names. The previous last-unlock storage and API have been removed.
+forward Matter Hub's credential names.
 
 ## Safety and setup review
 
