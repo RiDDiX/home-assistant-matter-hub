@@ -862,3 +862,75 @@ describe("automatic source handoff", () => {
     }
   });
 });
+
+describe("sourced lock debounce", () => {
+  it("merges double taps using one retained key and the final complete payload", async () => {
+    vi.useFakeTimers();
+    const sent: Record<string, unknown>[] = [];
+    const { actions } = makeActions(async (message) => {
+      sent.push(message);
+      if (message.type === "call_service") return { context: { id: "merged" } };
+      if (message.type === "lock_attribution/capabilities")
+        return { version: 1, entities: ["lock.front"] };
+      return { accepted: true };
+    });
+    try {
+      for (let n = 0; n < 20; n++) {
+        actions.call(
+          { action: "lock.unlock", source: "Earlier", data: { code: "1111" } },
+          "lock.front",
+        );
+        actions.call(
+          { action: "lock.unlock", source: "Final", data: { code: "2222" } },
+          "lock.front",
+        );
+        await vi.advanceTimersByTimeAsync(150);
+      }
+      const calls = sent.filter((m) => m.type === "call_service");
+      expect(calls).toHaveLength(20);
+      expect(
+        calls.every(
+          (m) =>
+            JSON.stringify(m.service_data) === JSON.stringify({ code: "2222" }),
+        ),
+      ).toBe(true);
+      expect(
+        sent
+          .filter((m) => m.type === "lock_attribution/report")
+          .every((m) => m.source === "Final"),
+      ).toBe(true);
+      const context = (
+        actions as unknown as {
+          debounceContext: { debouncers: Map<string, unknown> };
+        }
+      ).debounceContext;
+      expect(context.debouncers.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("does not inherit a previous PIN for a later caller", async () => {
+    vi.useFakeTimers();
+    const sent: Record<string, unknown>[] = [];
+    const { actions } = makeActions(async (message) => {
+      sent.push(message);
+      return {};
+    });
+    try {
+      actions.call(
+        { action: "lock.unlock", source: "First", data: { code: "1111" } },
+        "lock.front",
+      );
+      actions.call(
+        { action: "lock.unlock", source: "Second", data: { other: true } },
+        "lock.front",
+      );
+      await vi.advanceTimersByTimeAsync(150);
+      expect(sent.find((m) => m.type === "call_service")?.service_data).toEqual(
+        { other: true },
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
