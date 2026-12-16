@@ -177,6 +177,11 @@ interface CoverOptimisticAxis {
   // the check resolves through the CURRENT flag conversion on every tick and a
   // mid-move bridge flag edit cannot split the comparison across spaces.
   expectedRestEnd: "open" | "close" | null;
+  // The HA action behind the move, so a failed call drops only its own axis.
+  action: string;
+  // An action for this axis already went to HA, so the cover may be moving
+  // even while a newer target still waits in the debounce.
+  sent: boolean;
 }
 
 interface CoverOptimisticState {
@@ -252,6 +257,11 @@ function clearOptimisticAxis(st: CoverOptimisticState, axis: "lift" | "tilt") {
   st[axis] = null;
 }
 
+function markSent(endpoint: object, axis: "lift" | "tilt") {
+  const entry = coverOptimistic.get(endpoint)?.[axis];
+  if (entry) entry.sent = true;
+}
+
 export class WindowCoveringServerBase extends FeaturedBase {
   declare state: WindowCoveringServerBase.State;
 
@@ -259,6 +269,7 @@ export class WindowCoveringServerBase extends FeaturedBase {
   // tilt on the same instance), so these stay as instance fields (#246).
   private lastLiftMovementMs = 0;
   private lastLiftMovementDirection: MovementDirection | null = null;
+  private lastLiftActionWasTilt = false;
   // Two-phase debounce: longer for first command (quick swipe sends initial step value),
   // shorter for subsequent commands during drag
   private static readonly DEBOUNCE_INITIAL_MS = 400;
@@ -362,17 +373,12 @@ export class WindowCoveringServerBase extends FeaturedBase {
     this.reactTo(homeAssistant.events.actionFailed, this.dropOptimistic);
   }
 
+  // The cover endpoint always advertises Lift, so tilt means TiltBlindLift.
   private defaultShape() {
-    if (this.features.lift && this.features.tilt) {
+    if (this.features.tilt) {
       return {
         type: WindowCovering.WindowCoveringType.TiltBlindLift,
         endProductType: WindowCovering.EndProductType.SheerShade,
-      };
-    }
-    if (this.features.tilt) {
-      return {
-        type: WindowCovering.WindowCoveringType.TiltBlindTiltOnly,
-        endProductType: WindowCovering.EndProductType.TiltOnlyInteriorBlind,
       };
     }
     return {
@@ -383,11 +389,14 @@ export class WindowCoveringServerBase extends FeaturedBase {
 
   // The HA call failed, so the move never started. Without this the re-applied
   // HA state would keep the optimistic Opening/Closing until the timeout (#446).
-  private dropOptimistic() {
+  private dropOptimistic(action: string) {
     const optimistic = coverOptimistic.get(this.endpoint);
     if (!optimistic) return;
-    clearOptimisticAxis(optimistic, "lift");
-    clearOptimisticAxis(optimistic, "tilt");
+    for (const axis of ["lift", "tilt"] as const) {
+      if (optimistic[axis]?.action === action) {
+        clearOptimisticAxis(optimistic, axis);
+      }
+    }
   }
 
   private update(entity: HomeAssistantEntityInformation) {
@@ -397,6 +406,8 @@ export class WindowCoveringServerBase extends FeaturedBase {
     const config = this.state.config;
     const state = entity.state as HomeAssistantEntityState;
     const movementStatus = config.getMovementStatus(state, this.agent);
+    // Not isAvailable: assumed_state covers can sit at "unknown" for good
+    const unavailable = state.state === "unavailable";
 
     const normalize = (value: number | null) => {
       if (value == null) {
@@ -408,14 +419,21 @@ export class WindowCoveringServerBase extends FeaturedBase {
     const currentLift = normalize(
       config.getCurrentLiftPosition(state, this.agent),
     );
+    // HA drops the positions of an unavailable entity, keep the last known
+    const held = (last: number | null | undefined) =>
+      unavailable ? (last ?? null) : null;
     // HA can report fractions (66.7), the 100ths attributes are uint16
     const currentLift100ths =
-      currentLift != null ? Math.round(currentLift * 100) : null;
+      currentLift != null
+        ? Math.round(currentLift * 100)
+        : held(this.state.currentPositionLiftPercent100ths);
     const currentTilt = normalize(
       config.getCurrentTiltPosition(state, this.agent),
     );
     const currentTilt100ths =
-      currentTilt != null ? Math.round(currentTilt * 100) : null;
+      currentTilt != null
+        ? Math.round(currentTilt * 100)
+        : held(this.state.currentPositionTiltPercent100ths);
 
     // Overlay optimistic movement (#429). A Matter command may have written an
     // Opening/Closing that HA cannot confirm with a transitional state (SONOFF
@@ -429,6 +447,11 @@ export class WindowCoveringServerBase extends FeaturedBase {
       current100ths: number | null,
       existingTarget: number | null | undefined,
     ): MovementStatus => {
+      // Nothing can confirm a move while the entity is unavailable
+      if (unavailable) {
+        clearOptimisticAxis(optimistic, axis);
+        return MovementStatus.Stopped;
+      }
       if (movementStatus !== MovementStatus.Stopped) {
         clearOptimisticAxis(optimistic, axis);
         return movementStatus;
@@ -682,6 +705,16 @@ export class WindowCoveringServerBase extends FeaturedBase {
     return isExactPosition(current, expected * 100);
   }
 
+  // Really at rest: HA reports no movement and nothing sent for this axis is
+  // still unconfirmed. A target that only waits in the debounce moved nothing.
+  private isAxisAtRest(axis: "lift" | "tilt"): boolean {
+    const { entity } = this.agent.get(HomeAssistantEntityBehavior);
+    return (
+      this.state.config.getMovementStatus(entity.state, this.agent) ===
+        MovementStatus.Stopped && !getCoverOptimistic(this.endpoint)[axis]?.sent
+    );
+  }
+
   // The action moves nothing, so HA reports no state change and an optimistic
   // Opening/Closing would sit there until the safety timeout. Just line the
   // attributes up with the rest the axis is provably already at.
@@ -699,9 +732,12 @@ export class WindowCoveringServerBase extends FeaturedBase {
   private startOptimisticMovement(
     axis: "lift" | "tilt",
     status: MovementStatus,
-    expectedRestEnd: "open" | "close" | null,
+    action: HomeAssistantAction,
+    sent: boolean,
   ) {
     const optimistic = getCoverOptimistic(this.endpoint);
+    // A newer target does not stop what an already sent one set moving.
+    const alreadySent = optimistic[axis]?.sent === true;
     // A fresh movement on this axis supersedes any pending safety timer.
     clearOptimisticAxis(optimistic, axis);
 
@@ -782,7 +818,14 @@ export class WindowCoveringServerBase extends FeaturedBase {
     // A safety net must not keep the event loop alive by itself.
     (timer as { unref?: () => void }).unref?.();
 
-    optimistic[axis] = { status, startedAt, timer, expectedRestEnd };
+    optimistic[axis] = {
+      status,
+      startedAt,
+      timer,
+      expectedRestEnd: haRestEnd(action),
+      action: action.action,
+      sent: sent || alreadySent,
+    };
     this.writeOperationalStatus({ [axis]: status });
   }
 
@@ -855,17 +898,20 @@ export class WindowCoveringServerBase extends FeaturedBase {
       }
     } else if (type === MovementType.Tilt) {
       // When lift was just triggered in the same direction (within the same
-      // downOrClose / upOrOpen call) and tilt has no specific target, skip
-      // the redundant tilt action. KNX and similar actuators interpret the
-      // rapid close_cover + close_cover_tilt as a stop command (#246).
+      // downOrClose / upOrOpen call) and tilt has no specific target, or the
+      // lift already went to the tilt services of a tilt-only cover (#350),
+      // skip the redundant tilt action. KNX and similar actuators interpret
+      // the rapid close_cover + close_cover_tilt as a stop command (#246).
       if (
-        targetPercent100ths == null &&
+        (targetPercent100ths == null || this.lastLiftActionWasTilt) &&
         this.lastLiftMovementDirection === direction &&
         Date.now() - this.lastLiftMovementMs < 50
       ) {
         logger.info(
           `Skipping tilt ${MovementDirection[direction]}, lift already moving in same direction`,
         );
+        // matter.js pre-wrote the tilt target, the lift entry tracks the move
+        if (this.lastLiftActionWasTilt) this.settleAtRest("tilt");
         return;
       }
       if (targetPercent100ths === 0) {
@@ -916,6 +962,7 @@ export class WindowCoveringServerBase extends FeaturedBase {
     const action = this.state.config.openCoverLift(void 0, this.agent);
     const end = haRestEnd(action);
     const atRest = this.isAtExpectedRest("lift", end);
+    this.lastLiftActionWasTilt = action.action.includes("tilt");
 
     // Matter open intent = moving towards 0 = Opening, independent of the HA
     // swap flag (swap only picks which HA service fires, not the Matter-side
@@ -925,7 +972,12 @@ export class WindowCoveringServerBase extends FeaturedBase {
     if (atRest) {
       this.settleAtRest("lift");
     } else {
-      this.startOptimisticMovement("lift", MovementStatus.Opening, end);
+      this.startOptimisticMovement(
+        "lift",
+        MovementStatus.Opening,
+        action,
+        true,
+      );
     }
 
     logger.info(
@@ -941,12 +993,18 @@ export class WindowCoveringServerBase extends FeaturedBase {
     const action = this.state.config.closeCoverLift(void 0, this.agent);
     const end = haRestEnd(action);
     const atRest = this.isAtExpectedRest("lift", end);
+    this.lastLiftActionWasTilt = action.action.includes("tilt");
 
     // Matter close intent = moving towards 10000 = Closing (swap-independent).
     if (atRest) {
       this.settleAtRest("lift");
     } else {
-      this.startOptimisticMovement("lift", MovementStatus.Closing, end);
+      this.startOptimisticMovement(
+        "lift",
+        MovementStatus.Closing,
+        action,
+        true,
+      );
     }
 
     logger.info(
@@ -959,15 +1017,16 @@ export class WindowCoveringServerBase extends FeaturedBase {
     const config = this.state.config;
     // Compare in Matter space (both values should be in same coordinate system)
     const currentPositionMatter = this.state.currentPositionLiftPercent100ths;
-    // Skip only a target the axis is already at. Strict on purpose: the
-    // completion check tolerates one percent, this must not, or a one percent
-    // slider step is dropped instead of dispatched (#429). A slider moved back
-    // to where the cover is still must cancel the earlier pending target.
+    // Skip only a target the axis is already at and resting on. Strict on
+    // purpose: the completion check tolerates one percent, this must not, or a
+    // one percent slider step is dropped instead of dispatched (#429). A slider
+    // moved back to where the cover still sits cancels the pending target; a
+    // moving cover gets the position, or it runs on to the old target.
     if (
       currentPositionMatter != null &&
-      isExactPosition(targetPercent100ths, currentPositionMatter)
+      isExactPosition(targetPercent100ths, currentPositionMatter) &&
+      this.isAxisAtRest("lift")
     ) {
-      // An already dispatched target is moving the cover, keep its optimistic status.
       const st = getCoverDebounce(this.endpoint);
       if (st.pendingLift) {
         clearPendingLift(st);
@@ -998,10 +1057,12 @@ export class WindowCoveringServerBase extends FeaturedBase {
         targetPercent100ths < currentPositionMatter
         ? MovementStatus.Opening
         : MovementStatus.Closing,
-      haRestEnd(action),
+      action,
+      false,
     );
     const actions = this.env.get(HomeAssistantActions);
-    const st = getCoverDebounce(this.endpoint);
+    const endpoint = this.endpoint;
+    const st = getCoverDebounce(endpoint);
     st.pendingLift = { action, entityId, actions };
 
     // Two-phase debounce for GH quick swipes; coverSliderDebounceMs collapses
@@ -1039,6 +1100,7 @@ export class WindowCoveringServerBase extends FeaturedBase {
           actions: act,
         } = st.pendingLift;
         st.pendingLift = null;
+        markSent(endpoint, "lift");
         act.call(pendingAction, eid);
       }
     }, debounceMs);
@@ -1056,7 +1118,12 @@ export class WindowCoveringServerBase extends FeaturedBase {
     if (atRest) {
       this.settleAtRest("tilt");
     } else {
-      this.startOptimisticMovement("tilt", MovementStatus.Opening, end);
+      this.startOptimisticMovement(
+        "tilt",
+        MovementStatus.Opening,
+        action,
+        true,
+      );
     }
 
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
@@ -1078,7 +1145,12 @@ export class WindowCoveringServerBase extends FeaturedBase {
     if (atRest) {
       this.settleAtRest("tilt");
     } else {
-      this.startOptimisticMovement("tilt", MovementStatus.Closing, end);
+      this.startOptimisticMovement(
+        "tilt",
+        MovementStatus.Closing,
+        action,
+        true,
+      );
     }
 
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
@@ -1092,10 +1164,11 @@ export class WindowCoveringServerBase extends FeaturedBase {
     const config = this.state.config;
     // Compare in Matter space (both values should be in same coordinate system)
     const currentPositionMatter = this.state.currentPositionTiltPercent100ths;
-    // Strict, same reason as lift: one percent is a real move (#429).
+    // Strict and only at rest, same reasons as lift (#429).
     if (
       currentPositionMatter != null &&
-      isExactPosition(targetPercent100ths, currentPositionMatter)
+      isExactPosition(targetPercent100ths, currentPositionMatter) &&
+      this.isAxisAtRest("tilt")
     ) {
       const st = getCoverDebounce(this.endpoint);
       // tilt-only covers park tilt actions in the lift slot, #350
@@ -1124,10 +1197,12 @@ export class WindowCoveringServerBase extends FeaturedBase {
         targetPercent100ths < currentPositionMatter
         ? MovementStatus.Opening
         : MovementStatus.Closing,
-      haRestEnd(action),
+      action,
+      false,
     );
     const actions = this.env.get(HomeAssistantActions);
-    const st = getCoverDebounce(this.endpoint);
+    const endpoint = this.endpoint;
+    const st = getCoverDebounce(endpoint);
     st.pendingTilt = { action, entityId, actions };
 
     // Same two-phase / override logic as lift.
@@ -1164,6 +1239,7 @@ export class WindowCoveringServerBase extends FeaturedBase {
           actions: act,
         } = st.pendingTilt;
         st.pendingTilt = null;
+        markSent(endpoint, "tilt");
         act.call(pendingAction, eid);
       }
     }, debounceMs);

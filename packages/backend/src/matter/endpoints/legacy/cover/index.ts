@@ -36,18 +36,15 @@ const CoverDeviceType = (
   // Without it, Apple Home may show the device as "clima" (thermostat) instead (#78).
   // For binary covers (gates, garage doors), we report 0% (open) or 100% (closed)
   // based on the cover state - see cover-window-covering-server.ts getCurrentLiftPosition.
-  if (testBit(supportedFeatures, CoverSupportedFeatures.support_open)) {
-    features.add("Lift");
-    features.add("PositionAwareLift");
-  } else {
-    // Fallback: add features even if support_open is not set so the
-    // WindowCovering device comes up with a valid descriptor.
+  // Without support_open Lift still goes in, so the WindowCovering device
+  // comes up with a valid descriptor.
+  if (!testBit(supportedFeatures, CoverSupportedFeatures.support_open)) {
     logger.warn(
       `[${entityId}] Cover has no support_open feature (supported_features=${supportedFeatures}), adding Lift anyway`,
     );
-    features.add("Lift");
-    features.add("PositionAwareLift");
   }
+  features.add("Lift");
+  features.add("PositionAwareLift");
 
   // Tilt on open_tilt or set_tilt_position; PA_TL still needs set_tilt_position (#405).
   if (coverHasTilt(supportedFeatures)) {
