@@ -393,7 +393,13 @@ export class FanControlServerBase extends FeaturedBase {
 
     if (supportsPercentage) {
       // Fan supports percentage control - use percentage-based logic
-      percentage = config.getPercentage(entity.state, this.agent) ?? 0;
+      // matter.js rejects a percent outside 0..100 per attribute, so the speed
+      // moved while percentSetting kept its old value. A fraction goes out
+      // truncated on the wire, out of step with the speed.
+      const reading = config.getPercentage(entity.state, this.agent);
+      percentage = Number.isFinite(reading)
+        ? Math.min(100, Math.max(0, Math.round(reading as number)))
+        : 0;
       const stepSize = config.getStepSize(entity.state, this.agent);
       const effectiveStepSize =
         stepSize != null && stepSize > 0 ? stepSize : defaultStepSize;
