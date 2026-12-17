@@ -713,6 +713,11 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1045:**
+- **Covers with an unknown position**: a position outside 0 to 100, like the `-1` that Shelly Gen1 covers report until they are calibrated, now counts as unknown. The cover shows fully open or fully closed from its state instead of closed. Covers exposed as a light read the same axis they move ([#591](https://github.com/RiDDiX/home-assistant-matter-hub/pull/591), thanks @teemow).
+- **Apple Adaptive Temperature presets**: editing a preset in Apple Home now saves on heating-only and cooling-only thermostats ([#592](https://github.com/RiDDiX/home-assistant-matter-hub/pull/592), thanks @grgar).
+- **Fans**: a percentage from Home Assistant outside 0 to 100 or with decimals is rounded and clamped, so the percentage and the speed in your controller stay in step.
+
 **v2.2.0-alpha.1044:**
 - **Device names in the web UI**: cards, lists and the network map show the Home Assistant entity name with the device name and area next to it. A custom name from the entity mapping still comes first. The name sent to Matter stays the same, so nothing is renamed in your controller ([#580](https://github.com/RiDDiX/home-assistant-matter-hub/issues/580), [#589](https://github.com/RiDDiX/home-assistant-matter-hub/issues/589)).
 - **Search** on the devices page also finds entity ID, device name and area.

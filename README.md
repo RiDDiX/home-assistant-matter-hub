@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.1 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1044 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1045 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -710,6 +710,11 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1045:**
+- **Covers with an unknown position**: a position outside 0 to 100, like the `-1` that Shelly Gen1 covers report until they are calibrated, now counts as unknown. The cover shows fully open or fully closed from its state instead of closed. Covers exposed as a light read the same axis they move ([#591](https://github.com/RiDDiX/home-assistant-matter-hub/pull/591), thanks @teemow).
+- **Apple Adaptive Temperature presets**: editing a preset in Apple Home now saves on heating-only and cooling-only thermostats ([#592](https://github.com/RiDDiX/home-assistant-matter-hub/pull/592), thanks @grgar).
+- **Fans**: a percentage from Home Assistant outside 0 to 100 or with decimals is rounded and clamped, so the percentage and the speed in your controller stay in step.
 
 **v2.2.0-alpha.1044:**
 - **Device names in the web UI**: cards, lists and the network map show the Home Assistant entity name with the device name and area next to it. A custom name from the entity mapping still comes first. The name sent to Matter stays the same, so nothing is renamed in your controller ([#580](https://github.com/RiDDiX/home-assistant-matter-hub/issues/580), [#589](https://github.com/RiDDiX/home-assistant-matter-hub/issues/589)).
