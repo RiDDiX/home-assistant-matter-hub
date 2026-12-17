@@ -109,8 +109,67 @@ export const defaultAppleAttr0011: AppleAdaptiveTempStatus = {
   f1: null,
 };
 
+/**
+ * Apple Home writes every preset with a coolingSetpoint, also for thermostats
+ * that do not advertise the Cooling feature. The standard schema makes
+ * PresetStruct.CoolingSetpoint conditional on COOL, so matter.js rejects such a
+ * write with a ConstraintError, the Presets atomic write fails, and preset
+ * edits never save on heating-only thermostats. Give the Presets list its own
+ * copy of PresetStruct in which the field is optional, so the value is accepted
+ * without advertising Cooling. The copy needs its own name: a list entry that
+ * names "PresetStruct" resolves to the standard definition, not to one in this
+ * cloned cluster.
+ *
+ * Presets is the attribute Apple writes. PersistedPresets is the stored copy
+ * that matter.js validates when it loads the node state after a restart.
+ */
+function acceptCoolingSetpointInPresets(cluster: ClusterModel) {
+  const standard = cluster.datatypes.find((d) => d.name === "PresetStruct");
+  if (!standard) {
+    throw new Error("Thermostat PresetStruct not found");
+  }
+  const relaxed = standard.clone();
+  relaxed.name = "AdaptivePresetStruct";
+  const coolingSetpoint = relaxed.children.find(
+    (c) => c.name === "CoolingSetpoint",
+  );
+  if (!coolingSetpoint) {
+    throw new Error("Thermostat PresetStruct.CoolingSetpoint not found");
+  }
+  coolingSetpoint.conformance = "O";
+  cluster.children.push(relaxed);
+
+  for (const name of ["Presets", "PersistedPresets"]) {
+    const original =
+      cluster.attributes.find((a) => a.name === name) ??
+      cluster.children.find((c) => c.name === name);
+    if (!original) {
+      throw new Error(`Thermostat ${name} not found`);
+    }
+    const copy = original.clone();
+    const entry = copy.children.find((c) => c.name === "entry");
+    if (!entry) {
+      throw new Error(`Thermostat ${name} has no list entry`);
+    }
+    copy.children.splice(
+      copy.children.indexOf(entry),
+      1,
+      new FieldModel({ name: "entry", type: relaxed.name }),
+    );
+    // The original may be inherited rather than a direct child; an index of
+    // -1 would make splice() drop the last child instead.
+    const index = cluster.children.indexOf(original);
+    if (index >= 0) {
+      cluster.children.splice(index, 1, copy);
+    } else {
+      cluster.children.push(copy);
+    }
+  }
+}
+
 function buildAppleThermostatSchema(): ClusterModel {
   const cloned = BaseThermostatServer.schema.clone();
+  acceptCoolingSetpointInPresets(cloned);
   cloned.children.push(
     new AttributeModel({
       id: 0x13490002,

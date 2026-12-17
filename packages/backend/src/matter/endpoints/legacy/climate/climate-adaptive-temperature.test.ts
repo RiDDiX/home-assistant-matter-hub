@@ -228,9 +228,14 @@ async function mountStandalone(
   return { endpoint: endpoint!, serverNode };
 }
 
-async function mountStandaloneAndCommission(appleAdaptiveTemperature: boolean) {
+async function mountStandaloneAndCommission(
+  appleAdaptiveTemperature: boolean,
+  haState = makeHaState(),
+) {
   const { endpoint, serverNode } = await mountStandalone(
     appleAdaptiveTemperature,
+    undefined,
+    haState,
   );
 
   const port = (
@@ -841,6 +846,62 @@ describe(
       expect(t.appleAttr000B).toBeNull();
       expect(t.appleAttr000C).toBeNull();
       expect(calls).toEqual([]);
+    });
+
+    it("accepts Apple preset edits that carry a coolingSetpoint on a heat-only thermostat", async () => {
+      const { endpoint, client } = await mountStandaloneAndCommission(
+        true,
+        makeHaState({
+          attributes: {
+            hvac_modes: ["auto", "heat", "off"],
+            supported_features: 1, // TARGET_TEMPERATURE
+          },
+        }),
+      );
+      const t = getThermostatState(endpoint);
+      const occupiedHandle = createPresetHandle(
+        Thermostat.PresetScenario.Occupied,
+      );
+
+      await remoteInvoke(client, endpoint.number, Thermostat, "atomicRequest", {
+        requestType: AtomicRequestType.BeginWrite,
+        attributeRequests: [80],
+        timeout: 3000,
+      });
+      // Apple Home resends every preset with coolingSetpoint 26 °C and an
+      // empty name, even though the thermostat has no Cooling feature.
+      const appleSent = t.persistedPresets.map((p) => ({
+        ...p,
+        name: "",
+        coolingSetpoint: 2600,
+        heatingSetpoint:
+          p.presetHandle !== null &&
+          Bytes.areEqual(p.presetHandle, occupiedHandle)
+            ? 2050
+            : p.heatingSetpoint,
+      }));
+      await remoteWriteAttr(
+        client,
+        endpoint.number,
+        Thermostat,
+        "presets",
+        appleSent,
+      );
+      await remoteInvoke(client, endpoint.number, Thermostat, "atomicRequest", {
+        requestType: AtomicRequestType.CommitWrite,
+        attributeRequests: [80],
+      });
+      const stored = t.persistedPresets.find(
+        (p) =>
+          p.presetHandle !== null &&
+          Bytes.areEqual(p.presetHandle, occupiedHandle),
+      );
+      expect(stored?.heatingSetpoint).toBe(2050);
+      // Cooling must not be advertised just to accept Apple's cooling value.
+      expect(
+        (t as unknown as { featureMap: Record<string, boolean> }).featureMap
+          .cooling,
+      ).toBe(false);
     });
 
     it("omits Presets and 0x1349 MEI from ServerMode thermostats when appleAdaptiveTemperature is false", async () => {
