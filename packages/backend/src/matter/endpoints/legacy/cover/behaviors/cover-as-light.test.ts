@@ -24,25 +24,69 @@ function state(
 }
 
 describe("coverOpenness", () => {
+  const TILT_ONLY =
+    CoverSupportedFeatures.support_open_tilt |
+    CoverSupportedFeatures.support_close_tilt |
+    CoverSupportedFeatures.support_set_tilt_position;
+
   it("uses current_position as the openness fraction", () => {
     expect(coverOpenness(state("open", { current_position: 50 }))).toBe(0.5);
     expect(coverOpenness(state("open", { current_position: 100 }))).toBe(1);
     expect(coverOpenness(state("closed", { current_position: 0 }))).toBe(0);
   });
 
-  it("falls back to current_tilt_position for tilt-only covers", () => {
-    expect(coverOpenness(state("open", { current_tilt_position: 100 }))).toBe(
-      1,
-    );
-    expect(coverOpenness(state("closed", { current_tilt_position: 0 }))).toBe(
-      0,
-    );
+  it("reads current_tilt_position for tilt-only covers", () => {
+    const tiltOnly = { supported_features: TILT_ONLY };
+    expect(
+      coverOpenness(state("open", { ...tiltOnly, current_tilt_position: 30 })),
+    ).toBe(0.3);
+    expect(
+      coverOpenness(
+        state("closed", {
+          ...tiltOnly,
+          current_position: 80,
+          current_tilt_position: 0,
+        }),
+      ),
+    ).toBe(0);
+  });
+
+  it("reads the lift axis on lift covers, the one level writes drive", () => {
+    // Lift + tilt cover with a Shelly -1 lift: the closed state wins, not tilt
+    expect(
+      coverOpenness(
+        state("closed", {
+          supported_features: 255,
+          current_position: -1,
+          current_tilt_position: 100,
+        }),
+      ),
+    ).toBe(0);
   });
 
   it("falls back to the open/closed state when there is no position", () => {
     expect(coverOpenness(state("open"))).toBe(1);
     expect(coverOpenness(state("closed"))).toBe(0);
     expect(coverOpenness(state("opening"))).toBeNull();
+  });
+
+  it("treats a position outside 0..100 as missing (Shelly Gen1 reports -1)", () => {
+    expect(coverOpenness(state("open", { current_position: -1 }))).toBe(1);
+    expect(coverOpenness(state("closed", { current_position: 101 }))).toBe(0);
+    expect(coverOpenness(state("open", { current_position: null }))).toBe(1);
+    expect(
+      coverOpenness(
+        state("open", {
+          supported_features: TILT_ONLY,
+          current_position: -1,
+          current_tilt_position: 30,
+        }),
+      ),
+    ).toBe(0.3);
+    expect(coverOpenness(state("open", { current_tilt_position: -1 }))).toBe(1);
+    expect(
+      coverOpenness(state("opening", { current_position: -1 })),
+    ).toBeNull();
   });
 });
 

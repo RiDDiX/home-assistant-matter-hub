@@ -409,12 +409,11 @@ export class WindowCoveringServerBase extends FeaturedBase {
     // Not isAvailable: assumed_state covers can sit at "unknown" for good
     const unavailable = state.state === "unavailable";
 
-    const normalize = (value: number | null) => {
-      if (value == null) {
-        return value;
-      }
-      return Math.min(100, Math.abs(value));
-    };
+    // NaN would break the uint16 encoding of every later read, keep it unknown
+    const normalize = (value: number | null) =>
+      value != null && Number.isFinite(value)
+        ? Math.min(100, Math.max(0, value))
+        : null;
 
     const currentLift = normalize(
       config.getCurrentLiftPosition(state, this.agent),
