@@ -745,6 +745,9 @@ export function createStandardPresets(
   }));
 }
 
+const MATTER_TEMP_MIN = -27315;
+const MATTER_TEMP_MAX = 32767;
+
 export function repairPreset(
   preset: Thermostat.Preset,
   hasHeating: boolean,
@@ -1117,18 +1120,16 @@ export function thermostatPreInitialize(self: any): void {
       // full Matter temperature bounds (-273.15°C..327.67°C); limit clamping happens
       // exclusively in update() once isAvailable is true so consecutive unavailable boots
       // on °F (or sub-zero) thermostats cannot clamp against raw limits.
-      const matterTempMin = -27315;
-      const matterTempMax = 32767;
       self.state.persistedPresets = self.state.persistedPresets.map(
         (preset: Thermostat.Preset) =>
           repairPreset(
             preset,
             self.features.heating,
             self.features.cooling,
-            matterTempMin,
-            matterTempMax,
-            matterTempMin,
-            matterTempMax,
+            MATTER_TEMP_MIN,
+            MATTER_TEMP_MAX,
+            MATTER_TEMP_MIN,
+            MATTER_TEMP_MAX,
           ),
       );
     }
@@ -1961,6 +1962,30 @@ export class ThermostatServerBase extends AdaptiveFullFeaturedBase {
       const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
       const runtime = getRuntimeState(this, homeAssistant.entityId);
       const config = this.state.config;
+
+      // Apple sends both setpoints in every preset. Drop the one without its
+      // feature; the rewrite runs this once more with nothing left to drop.
+      const { heating, cooling } = this.features;
+      if (
+        newPresets.some(
+          (p) =>
+            (!heating && p.heatingSetpoint !== undefined) ||
+            (!cooling && p.coolingSetpoint !== undefined),
+        )
+      ) {
+        newPresets = newPresets.map((preset) =>
+          repairPreset(
+            preset,
+            heating,
+            cooling,
+            MATTER_TEMP_MIN,
+            MATTER_TEMP_MAX,
+            MATTER_TEMP_MIN,
+            MATTER_TEMP_MAX,
+          ),
+        );
+        this.state.persistedPresets = newPresets;
+      }
 
       const prev = runtime.prevPersistedPresets ?? oldPresets;
       runtime.prevPersistedPresets = clonePresets(newPresets);
