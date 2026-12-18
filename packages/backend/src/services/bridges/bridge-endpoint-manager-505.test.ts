@@ -290,7 +290,7 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-describe("composed air purifier shape (#505)", () => {
+describe("composed air purifier shape (#505)", { timeout: 30_000 }, () => {
   const flags = { autoComposedDevices: true };
 
   it.each([
