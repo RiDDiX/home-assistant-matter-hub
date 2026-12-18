@@ -34,13 +34,9 @@
   "pnpm": {
     "overrides": {
       "path-to-regexp@<8.4.0": "^8.4.0",
-      "minimatch@<5.1.8": "5.1.8",
-      "minimatch@<9.0.7": "9.0.7",
-      "minimatch@>=10.0.0 <10.2.3": "10.2.3",
       "archiver-utils>glob": "^14.0.9",
       "readdir-glob>minimatch": "^11.0.12",
       "cross-spawn@>=7.0.0 <7.1.2": "^7.1.2",
-      "rollup@<4.59.0": "^4.59.0",
       "undici@<6.29.1": "^6.29.1",
       "undici@>=7.0.0 <7.30.1": "^7.30.1",
       "handlebars@<4.7.10": "^4.7.10",
@@ -62,7 +58,9 @@
       "fast-copy@>=3.0.0 <3.1.0": "^3.1.0",
       "source-map-js@<1.2.2": "^1.2.2",
       "proxy-addr@<2.0.8": "^2.0.8",
-      "body-parser@>=2.0.0 <2.4.0": "^2.4.0"
+      "body-parser@>=2.0.0 <2.4.0": "^2.4.0",
+      "semver@>=6.0.0 <6.3.2": "^6.3.2",
+      "semver@>=7.0.0 <7.8.6": "^7.8.6"
     }
   },
   "devDependencies": {
@@ -81,7 +79,7 @@
     "semantic-release": "^25.0.3",
     "tsx": "^4.21.0",
     "typescript": "^6.0.3",
-    "vite": "^8.1.6",
+    "vite": "^8.3.7",
     "vitest": "^4.1.12"
   }
 }
