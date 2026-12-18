@@ -27,7 +27,7 @@ import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   type FilterValues,
@@ -126,6 +126,7 @@ export const LabelsPage = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -150,6 +151,8 @@ export const LabelsPage = () => {
     load();
   }, [load]);
 
+  useEffect(() => () => clearTimeout(copiedTimer.current), []);
+
   const copyToClipboard = async (text: string) => {
     if (!(await copyText(text))) {
       notifications.show({
@@ -160,7 +163,8 @@ export const LabelsPage = () => {
     }
     notifications.show({ message: t("common.copied"), severity: "success" });
     setCopiedId(text);
-    setTimeout(() => setCopiedId(null), 2000);
+    clearTimeout(copiedTimer.current);
+    copiedTimer.current = setTimeout(() => setCopiedId(null), 2000);
   };
 
   if (loading) {
