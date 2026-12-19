@@ -255,6 +255,9 @@ describe("root endpoint composition (#465)", () => {
     expect(String(warnings()[0][0])).toContain(
       `Bridge ${server.id}: The controller stopped`,
     );
+    expect(String(warnings()[0][0])).toContain(
+      "/guides/connectivity-issues#controllers-that-only-pair-with-csa-certified-products",
+    );
   });
 
   it("stays quiet on a disarm after the CSR went through the override", async () => {

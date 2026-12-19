@@ -34,6 +34,8 @@ export const MATTER_TRAFFIC_FACILITIES = new Set([
   "CaseServer",
   "PaseServer",
   "FailsafeContext",
+  // Our own warning, so the export shows why pairing stopped (#593).
+  "AttestationWarning",
   // Camera plugin, so the export shows WebRTC offers and stream setup (#539).
   "CameraPlugin",
   "CameraWebRtc",

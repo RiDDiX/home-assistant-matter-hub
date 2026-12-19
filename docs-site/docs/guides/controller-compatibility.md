@@ -154,6 +154,7 @@ A controller that only accepts CSA certified devices rejects HAMH during the att
 | Controller | State | Note |
 |---|---|---|
 | **Philips Ambiscape** (Ambilight TVs) | ❌ | Pairing fails with "Failed", the TV aborts right after `attestationRequest`. Its compatible list is CSA certified bulbs and hubs only ([#465](https://github.com/RiDDiX/home-assistant-matter-hub/issues/465), [#575](https://github.com/RiDDiX/home-assistant-matter-hub/issues/575)) |
+| **UniFi Network** (Matter monitoring, seen on 11.1.61 with a UCG-Fiber) | ❌ | Setup ends with "The device didn't accept the pairing code". The code itself is accepted, UniFi stops right after `attestationRequest`. Suspected to take certified devices only, this is one report and not confirmed on the UniFi side ([#593](https://github.com/RiDDiX/home-assistant-matter-hub/issues/593)) |
 
 See [Connectivity Issues](./connectivity-issues.md#controllers-that-only-pair-with-csa-certified-products) for how to recognise this in the log.
 
