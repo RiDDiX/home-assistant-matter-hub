@@ -713,6 +713,9 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1047:**
+- **Pairing refused by a controller**: the warning about a controller that stops at the device attestation now also shows up on the log page and in the diagnostics export, and links to the docs section that explains it. UniFi Network is listed there as a suspected case ([#593](https://github.com/RiDDiX/home-assistant-matter-hub/issues/593)).
+
 **v2.2.0-alpha.1046:**
 - **Security updates**: vite and the packages behind the documentation site are updated to close the open security alerts. They are build tools only, the add-on and the Docker images did not ship the affected versions.
 - **Labels page**: when you copy a second value right after the first, its checkmark now stays visible for the full two seconds.
