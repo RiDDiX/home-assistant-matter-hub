@@ -38,8 +38,8 @@ of port forwarding etc.
 
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
-| **Stable** | `main` | v2.1.1 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1047 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Stable** | `main` | v2.1.2 | Production-ready, recommended for most users |
+| **Alpha** | `alpha` | v2.2.0-alpha.1048 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -81,7 +81,10 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 ## 🎉 What's New
 
 <details>
-<summary><strong>📦 Stable Features (v2.1.1)</strong> - Click to expand</summary>
+<summary><strong>📦 Stable Features (v2.1.2)</strong> - Click to expand</summary>
+
+**New in v2.1.2:**
+- **Login set under Settings** ([#585](https://github.com/RiDDiX/home-assistant-matter-hub/issues/585)): the add-on page in the Home Assistant sidebar no longer asks for it. Before, the page asked for that login as well and could fail to load. Access by address and port still needs the login.
 
 **New in v2.1.1:**
 - **Login handled by the proxy** ([#558](https://github.com/RiDDiX/home-assistant-matter-hub/issues/558)): the reverse proxy guide has a new section for a proxy that asks for its own login, such as Cloudflare Access, Authelia or Authentik. Leave the HAMH login unset, put the proxy's address in `--http-ip-whitelist` and the public name in `--http-allowed-hosts`, and there is no second HAMH login. See [Login handled by the proxy](https://riddix.github.io/home-assistant-matter-hub/guides/reverse-proxy#login-handled-by-the-proxy).
@@ -713,6 +716,10 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1048:**
+- **Update notes for v2.1.1** ([#560](https://github.com/RiDDiX/home-assistant-matter-hub/discussions/560)): the notes now say who is affected, add-on users first. The new FAQ section [Do I need a login?](https://riddix.github.io/home-assistant-matter-hub/faq#do-i-need-a-login) lists when a login is needed and what happens when a Home Assistant backup is restored.
+- **Actions that need a login**: the `403` text now says where to set the login and that the Home Assistant sidebar does not need one. The plugins page shows why a request was refused, before it showed only `403 Forbidden`.
 
 **v2.2.0-alpha.1047:**
 - **Pairing refused by a controller**: the warning about a controller that stops at the device attestation now also shows up on the log page and in the diagnostics export, and links to the docs section that explains it. UniFi Network is listed there as a suspected case ([#593](https://github.com/RiDDiX/home-assistant-matter-hub/issues/593)).

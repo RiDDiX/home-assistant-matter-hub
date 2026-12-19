@@ -53,7 +53,7 @@ For a lock without a keypad, turn on **Lock has no keypad** in the entity mappin
 
 ### Several PINs
 
-New in v2.2.0-alpha.1036. Earlier versions, including Stable up to v2.1.1, keep one PIN per lock.
+New in v2.2.0-alpha.1036. Earlier versions, including Stable up to v2.1.2, keep one PIN per lock.
 
 Controllers that support it can set up to ten users on a lock whose PINs are kept by HAMH, each user with one PIN. A PIN that already exists stays user 1. Any of the enabled PINs unlocks the lock.
 
@@ -80,7 +80,7 @@ The physical program runs before the stored credential changes: a code the lock 
 
 A code on the keypad cannot be disabled, and HAMH keeps only a hash of the PIN, so it could not program the code again later. A controller that tries to disable that user, or to give a disabled user a PIN, gets an error.
 
-Since v2.2.0-alpha.1043 the Lock Credentials page follows the same rules for user 1. Earlier versions, including Stable up to v2.1.1, change only the PIN in HAMH there and leave the keypad as it is. Saving a PIN programs the slot first and deleting the PIN clears the slot first. Switching the PIN off is refused, switching it on works: a PIN switched off by an earlier version was never removed from the keypad. To give a switched off user a new PIN, switch it on first. When several bridges map the lock with different slots, each slot is programmed and cleared. If a Home Assistant call fails, the stored PIN stays as it was and the page shows the error. A failed save takes its new code back off the slots it already programmed. A call that timed out may still have run in Home Assistant, so check the lock after a timeout.
+Since v2.2.0-alpha.1043 the Lock Credentials page follows the same rules for user 1. Earlier versions, including Stable up to v2.1.2, change only the PIN in HAMH there and leave the keypad as it is. Saving a PIN programs the slot first and deleting the PIN clears the slot first. Switching the PIN off is refused, switching it on works: a PIN switched off by an earlier version was never removed from the keypad. To give a switched off user a new PIN, switch it on first. When several bridges map the lock with different slots, each slot is programmed and cleared. If a Home Assistant call fails, the stored PIN stays as it was and the page shows the error. A failed save takes its new code back off the slots it already programmed. A call that timed out may still have run in Home Assistant, so check the lock after a timeout.
 
 ## Unlatch (Unbolting)
 
