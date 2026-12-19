@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.1 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1046 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1047 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -710,6 +710,9 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1047:**
+- **Pairing refused by a controller**: the warning about a controller that stops at the device attestation now also shows up on the log page and in the diagnostics export, and links to the docs section that explains it. UniFi Network is listed there as a suspected case ([#593](https://github.com/RiDDiX/home-assistant-matter-hub/issues/593)).
 
 **v2.2.0-alpha.1046:**
 - **Security updates**: vite and the packages behind the documentation site are updated to close the open security alerts. They are build tools only, the add-on and the Docker images did not ship the affected versions.
