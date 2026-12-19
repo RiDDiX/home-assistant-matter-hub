@@ -719,6 +719,11 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1049:**
+- **Login limits** ([#594](https://github.com/RiDDiX/home-assistant-matter-hub/issues/594)): Settings now refuses a username or password with more than 256 characters, line breaks or control characters. Before, a far too long login or one with such characters could be saved and lock you out of the web UI. A login that is already saved keeps working as before.
+- **Failed loads**: the dashboard and the health page now show why loading failed. The bridge pages show that the bridges could not be loaded, before they said that the bridge was not found or opened an empty form.
+- **API**: requests without a JSON body now get a `400`, before some routes answered with a `500`.
+
 **v2.2.0-alpha.1048:**
 - **Update notes for v2.1.1** ([#560](https://github.com/RiDDiX/home-assistant-matter-hub/discussions/560)): the notes now say who is affected, add-on users first. The new FAQ section [Do I need a login?](./faq.md#do-i-need-a-login) lists when a login is needed and what happens when a Home Assistant backup is restored.
 - **Actions that need a login**: the `403` text now says where to set the login and that the Home Assistant sidebar does not need one. The plugins page shows why a request was refused, before it showed only `403 Forbidden`.
