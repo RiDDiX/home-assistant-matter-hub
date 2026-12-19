@@ -35,6 +35,7 @@ import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { assertOk } from "../../api/fetch-utils.ts";
 import {
   addIgnoredController,
   fetchIgnoredControllers,
@@ -193,7 +194,9 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
         setHealth(data);
         setError(null);
       } else {
-        setError(t("health.fetchFailed"));
+        await assertOk(res, "Request failed").catch((e: Error) =>
+          setError(`${t("health.fetchFailed")}: ${e.message}`),
+        );
       }
     } catch {
       setError(t("health.connectionError"));

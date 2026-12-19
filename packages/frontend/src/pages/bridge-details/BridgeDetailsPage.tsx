@@ -28,7 +28,7 @@ import { DiagnosticsCard } from "../../components/bridge/DiagnosticsCard.tsx";
 import { EndpointList } from "../../components/endpoints/EndpointList.tsx";
 import { EntityMappingSection } from "../../components/entity-mapping/EntityMappingSection.js";
 import { useNotifications } from "../../components/notifications/use-notifications.ts";
-import { useBridge } from "../../hooks/data/bridges.ts";
+import { useBridge, useBridges } from "../../hooks/data/bridges.ts";
 import { useDevices } from "../../hooks/data/devices.ts";
 import { useTimer } from "../../hooks/timer.ts";
 import { navigation } from "../../routes.tsx";
@@ -64,6 +64,7 @@ export const BridgeDetailsPage = () => {
     isLoading: bridgeLoading,
     error: bridgeError,
   } = useBridge(bridgeId);
+  const { content: bridges } = useBridges();
   const { content: devices, error: devicesError } = useDevices(bridgeId);
 
   useEffect(() => {
@@ -82,6 +83,15 @@ export const BridgeDetailsPage = () => {
       notifications.show({ message: devicesError.message, severity: "error" });
     }
   }, [hasBridge, devicesError, notifications]);
+
+  if (!bridges && bridgeError) {
+    return (
+      <Alert severity="error">
+        {t("bridge.couldNotLoad")}
+        {bridgeError.message ? `: ${bridgeError.message}` : ""}
+      </Alert>
+    );
+  }
 
   if (!bridge && (!bridgeInitialized || bridgeLoading)) {
     return (
