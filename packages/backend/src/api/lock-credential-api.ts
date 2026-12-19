@@ -188,7 +188,7 @@ export function lockCredentialApi(
     ) => {
       const { entityId } = req.params;
       const decodedEntityId = decodeURIComponent(entityId);
-      const { pinCode, name, enabled } = req.body;
+      const { pinCode, name, enabled } = req.body ?? {};
 
       if (typeof pinCode !== "string" || !/^\d+$/.test(pinCode)) {
         res.status(400).json({ error: "PIN code must contain only digits" });

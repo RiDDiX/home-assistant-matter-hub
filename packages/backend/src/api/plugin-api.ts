@@ -213,7 +213,7 @@ export function pluginApi(
   router.post("/:bridgeId/:pluginName/config", async (req, res) => {
     const bridge = pluginBridge(req.params.bridgeId, res);
     if (!bridge) return;
-    const { config } = req.body as { config?: Record<string, unknown> };
+    const { config } = (req.body ?? {}) as { config?: Record<string, unknown> };
     if (!config || typeof config !== "object") {
       res.status(400).json({ error: "config object is required" });
       return;
@@ -275,7 +275,7 @@ export function pluginApi(
    * Body: { packageName: string, config?: object }
    */
   router.post("/install", async (req, res) => {
-    const { packageName, config } = req.body as {
+    const { packageName, config } = (req.body ?? {}) as {
       packageName?: string;
       config?: Record<string, unknown>;
     };
@@ -332,7 +332,7 @@ export function pluginApi(
    * Body: { packageName: string }
    */
   router.post("/uninstall", async (req, res) => {
-    const { packageName } = req.body as { packageName?: string };
+    const { packageName } = (req.body ?? {}) as { packageName?: string };
 
     if (!packageName || typeof packageName !== "string") {
       res.status(400).json({ error: "packageName is required" });
@@ -432,7 +432,7 @@ export function pluginApi(
    * Body: { path: string }
    */
   router.post("/install-local", (req, res) => {
-    const { path: localPath } = req.body as { path?: string };
+    const { path: localPath } = (req.body ?? {}) as { path?: string };
 
     if (!localPath || typeof localPath !== "string") {
       res.status(400).json({ error: "path is required" });

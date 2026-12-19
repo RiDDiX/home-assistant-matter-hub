@@ -29,6 +29,7 @@ const basic = (decoded: string) =>
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   ingress.forced = false;
+  vi.unstubAllEnvs();
   while (cleanup.length) await cleanup.pop()?.();
 });
 
@@ -204,6 +205,50 @@ describe("WebApi auth change", () => {
     expect(login.status).toBe(200);
   });
 
+  it("refuses a login a Basic header cannot carry and keeps the stored one", async () => {
+    // Saved before the limit existed, so it has to keep working.
+    const stored = { username: "user", password: "a".repeat(300) };
+    const api = await webApi(settingsStorage(stored));
+    await api.start();
+    cleanup.push(() => api.dispose());
+    const server = (api as unknown as { server: http.Server }).server;
+    const host = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const authorization = basic(`user:${stored.password}`);
+    const put = (username: string, password: string) =>
+      fetch(`http://${host}/api/settings/auth`, {
+        method: "PUT",
+        headers: { authorization, "content-type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+
+    const unprintable =
+      "The username and password cannot contain line breaks or control characters";
+    const tooLong =
+      "The username and password can have at most 256 characters each";
+    for (const [username, password, error] of [
+      ["us\ner", "pass", unprintable],
+      ["us\0er", "pass", unprintable],
+      ["user", "pa\x7fss", unprintable],
+      ["user", "pa\u2028ss", unprintable],
+      ["us\ud800er", "pass", unprintable],
+      ["a".repeat(257), "pass", tooLong],
+      ["user", "a".repeat(20_000), tooLong],
+    ]) {
+      const res = await put(username, password);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error });
+    }
+    const login = (header: string) =>
+      fetch(`http://${host}/api/settings/auth`, {
+        headers: { authorization: header },
+      }).then((res) => res.status);
+    expect(await login(authorization)).toBe(200);
+
+    const longest = "\u65e5".repeat(256);
+    expect((await put(longest, longest)).status).toBe(200);
+    expect(await login(basic(`${longest}:${longest}`))).toBe(200);
+  });
+
   it("keeps the login when a remote client asks to remove it", async () => {
     const storage = settingsStorage({ username: "user", password: "pass" });
     const api = await webApi(storage);
@@ -243,6 +288,55 @@ describe("WebApi auth change", () => {
     await closed;
 
     expect(await upgrade(new WebSocket(`ws://${host}/api/ws`))).toBe(401);
+  });
+});
+
+describe("WebApi ingress with a stored login (#585)", () => {
+  const ingressPath = { "x-ingress-path": "/hamh" };
+  const lan = { "x-forwarded-for": "192.0.2.1" };
+
+  async function serve() {
+    const storage = settingsStorage({ username: "user", password: "pass" });
+    const api = await webApi(storage);
+    await api.start();
+    cleanup.push(() => api.dispose());
+    const server = (api as unknown as { server: http.Server }).server;
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const status = (
+      method: string,
+      path: string,
+      headers: Record<string, string>,
+    ) => fetch(`${base}${path}`, { method, headers }).then((res) => res.status);
+    return { storage, status };
+  }
+
+  it("removes the login, so other clients are refused instead of challenged", async () => {
+    const { storage, status } = await serve();
+    expect(await status("GET", "/api/settings/auth", lan)).toBe(401);
+    ingress.forced = true;
+    expect(await status("DELETE", "/api/settings/auth", ingressPath)).toBe(200);
+    expect(storage.auth).toBeUndefined();
+    ingress.forced = false;
+    expect(await status("GET", "/api/settings/auth", lan)).toBe(403);
+  });
+
+  it("reaches the backup and plugin routes", async () => {
+    const { status } = await serve();
+    ingress.forced = true;
+    expect(await status("GET", "/api/backup/settings", ingressPath)).toBe(200);
+    expect(await status("GET", "/api/plugins", ingressPath)).toBe(200);
+    // The risky ones answer for the missing input, not for a missing login.
+    expect(await status("POST", "/api/backup/restore", ingressPath)).toBe(400);
+    expect(await status("POST", "/api/plugins/install", ingressPath)).toBe(400);
+  });
+
+  it("keeps the login when a LAN client fakes the ingress header", async () => {
+    vi.stubEnv("SUPERVISOR_TOKEN", "token");
+    const { storage, status } = await serve();
+    expect(
+      await status("DELETE", "/api/settings/auth", { ...lan, ...ingressPath }),
+    ).toBe(401);
+    expect(storage.auth).toEqual({ username: "user" });
   });
 });
 

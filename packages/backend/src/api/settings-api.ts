@@ -14,6 +14,9 @@ import {
   type RecoverySettings,
 } from "../services/storage/app-settings-storage.js";
 
+// Both travel base64 encoded in one header, and Node refuses over 16 KB.
+const MAX_LOGIN_LENGTH = 256;
+
 export interface SettingsAuthResponse {
   enabled: boolean;
   username?: string;
@@ -68,6 +71,22 @@ export function settingsApi(
         !password.trim()
       ) {
         res.status(400).json({ error: "Username and password are required" });
+        return;
+      }
+      if (
+        username.length > MAX_LOGIN_LENGTH ||
+        password.length > MAX_LOGIN_LENGTH
+      ) {
+        res.status(400).json({
+          error: `The username and password can have at most ${MAX_LOGIN_LENGTH} characters each`,
+        });
+        return;
+      }
+      if (/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(username + password)) {
+        res.status(400).json({
+          error:
+            "The username and password cannot contain line breaks or control characters",
+        });
         return;
       }
       if (username.includes(":")) {
@@ -131,6 +150,10 @@ export function settingsApi(
       req: Request<unknown, unknown, Partial<RecoverySettings>>,
       res: Response<RecoverySettings | { error: string }>,
     ) => {
+      if (!req.body) {
+        res.status(400).json({ error: "Expected a settings object" });
+        return;
+      }
       const next = { ...settingsStorage.recoverySettings };
       const { autoRecoveryEnabled, recoveryIntervalMs } = req.body;
       if (typeof autoRecoveryEnabled === "boolean") {

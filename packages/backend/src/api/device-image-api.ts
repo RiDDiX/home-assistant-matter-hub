@@ -105,7 +105,7 @@ export function deviceImageApi(
   // Batch resolve image availability for multiple entities.
   // Returns { [entityId]: { source: "custom" | "z2m" | "none", z2mUrl?: string } }
   router.post("/resolve", (req: express.Request, res: express.Response) => {
-    const { entityIds } = req.body as { entityIds?: string[] };
+    const { entityIds } = (req.body ?? {}) as { entityIds?: string[] };
     if (!entityIds || !Array.isArray(entityIds)) {
       res.status(400).json({ error: "entityIds array required" });
       return;

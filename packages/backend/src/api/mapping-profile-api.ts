@@ -97,7 +97,7 @@ export function mappingProfileApi(
 
   router.post("/import/preview/:bridgeId", (req, res) => {
     const { bridgeId } = req.params;
-    const { profile, availableEntityIds } = req.body as {
+    const { profile, availableEntityIds } = (req.body ?? {}) as {
       profile: MappingProfile;
       availableEntityIds: string[];
     };
@@ -135,7 +135,7 @@ export function mappingProfileApi(
 
   router.post("/import/apply/:bridgeId", async (req, res) => {
     const { bridgeId } = req.params;
-    const { profile, selectedEntityIds } = req.body as {
+    const { profile, selectedEntityIds } = (req.body ?? {}) as {
       profile: MappingProfile;
       selectedEntityIds: string[];
     };

@@ -348,6 +348,26 @@ describe("WebApi auth", () => {
     expect(await malformed.json()).toHaveProperty("error");
   });
 
+  it.each([
+    ["PUT", "settings/recovery"],
+    ["PUT", "lock-credentials/lock.front"],
+    ["POST", "device-images/resolve"],
+    ["POST", "mapping-profiles/import/preview/b1"],
+    ["POST", "mapping-profiles/import/apply/b1"],
+    ["POST", "plugins/install"],
+    ["POST", "plugins/uninstall"],
+    ["POST", "plugins/install-local"],
+  ])("answers %s %s without a JSON body with 400", async (method, path) => {
+    const host = await serve();
+    const res = await fetch(`http://${host}/api/${path}`, {
+      method,
+      headers: { authorization: basic("admin", "secret") },
+      body: "{}",
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toHaveProperty("error");
+  });
+
   it("lets only loopback probes skip the whitelist", () => {
     expect(isLoopback("127.0.0.1")).toBe(true);
     expect(isLoopback("127.0.0.11")).toBe(true);
