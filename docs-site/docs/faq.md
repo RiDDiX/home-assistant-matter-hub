@@ -135,7 +135,7 @@ It depends on how you open HAMH:
 
 | How you open HAMH | Login needed? |
 |-------------------|---------------|
-| Add-on, from the Home Assistant sidebar | No, Home Assistant has already checked who you are. Since v2.1.2 and v2.2.0-alpha.1037 a login set under **Settings** is skipped there. v2.1.1 and older ask for it and the page may not load. |
+| Add-on, from the Home Assistant sidebar | No, Home Assistant has already checked who you are. Since v2.1.2 and v2.2.0-alpha.1037 a login set under **Settings** is skipped there. v2.1.1 and older ask for it and the page may not load. After an update to v2.1.2 the page opens again, and you can keep the login or remove it. |
 | Add-on, through `allow_local_access` | Only when `local_api_password` or a login under **Settings** is set, see [the next section](#how-can-an-integration-on-the-same-host-reach-the-add-on-api). |
 | Docker or standalone, in a browser on the same machine | Only for installing, uploading or removing plugins, restoring a backup, restarting the app and downloading a backup with the Matter identity. |
 | Docker or standalone, from another device | Yes, or list the address of the device in `--http-ip-whitelist`. |
