@@ -34,9 +34,9 @@ const dir = mkdtempSync(join(tmpdir(), "hamh-backup-api-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 // A restore that brings back app files sends a real SIGTERM 500 ms later,
-// which kills the test worker when the file runs slow.
+// which kills the test worker when the file runs slow. Not restored at the end,
+// a timer from the last tests can still be pending then.
 const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
-afterAll(() => kill.mockRestore());
 
 const ID = "0123456789abcdef0123456789abcdef";
 const testBridge = {
