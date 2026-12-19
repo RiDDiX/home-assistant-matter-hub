@@ -798,3 +798,139 @@ it.each([
   for (let i = 0; i < 3; i++) actions.call({ action }, "example.target");
   await vi.waitFor(() => expect(calls).toHaveLength(3));
 });
+describe("automatic source handoff", () => {
+  it("uses the exact successful service context without changing the lock payload", async () => {
+    vi.useFakeTimers();
+    const sent: Record<string, unknown>[] = [];
+    const { actions } = makeActions(async (message) => {
+      sent.push(message);
+      if (message.type === "call_service")
+        return { context: { id: "exact-operation" } };
+      if (message.type === "lock_attribution/capabilities")
+        return { version: 1, entities: ["lock.front"] };
+      return { accepted: true };
+    });
+    try {
+      actions.call(
+        {
+          action: "lock.unlock",
+          source: "Arbitrary Controller",
+          data: { code: "123456" },
+        },
+        "lock.front",
+      );
+      await vi.advanceTimersByTimeAsync(150);
+      expect(sent.find((m) => m.type === "call_service")?.service_data).toEqual(
+        { code: "123456" },
+      );
+      expect(sent.find((m) => m.type === "lock_attribution/report")).toEqual({
+        type: "lock_attribution/report",
+        version: 1,
+        entity_id: "lock.front",
+        action: "lock.unlock",
+        context_id: "exact-operation",
+        source: "Arbitrary Controller",
+      });
+      actions.call({ action: "lock.lock" }, "lock.front");
+      await vi.advanceTimersByTimeAsync(150);
+      expect(
+        sent.filter((m) => m.type === "lock_attribution/report"),
+      ).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("does not send attribution after a rejected service call", async () => {
+    vi.useFakeTimers();
+    const sent: string[] = [];
+    const { actions } = makeActions(async (message) => {
+      sent.push(message.type);
+      if (message.type === "call_service")
+        throw { code: "service_validation_error" };
+      return {};
+    });
+    try {
+      actions.call(
+        { action: "lock.unlock", source: "Controller" },
+        "lock.front",
+      );
+      await vi.advanceTimersByTimeAsync(150);
+      expect(sent).not.toContain("lock_attribution/report");
+      expect(sent).not.toContain("lock_attribution/capabilities");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("sourced lock debounce", () => {
+  it("merges double taps using one retained key and the final complete payload", async () => {
+    vi.useFakeTimers();
+    const sent: Record<string, unknown>[] = [];
+    const { actions } = makeActions(async (message) => {
+      sent.push(message);
+      if (message.type === "call_service") return { context: { id: "merged" } };
+      if (message.type === "lock_attribution/capabilities")
+        return { version: 1, entities: ["lock.front"] };
+      return { accepted: true };
+    });
+    try {
+      for (let n = 0; n < 20; n++) {
+        actions.call(
+          { action: "lock.unlock", source: "Earlier", data: { code: "1111" } },
+          "lock.front",
+        );
+        actions.call(
+          { action: "lock.unlock", source: "Final", data: { code: "2222" } },
+          "lock.front",
+        );
+        await vi.advanceTimersByTimeAsync(150);
+      }
+      const calls = sent.filter((m) => m.type === "call_service");
+      expect(calls).toHaveLength(20);
+      expect(
+        calls.every(
+          (m) =>
+            JSON.stringify(m.service_data) === JSON.stringify({ code: "2222" }),
+        ),
+      ).toBe(true);
+      expect(
+        sent
+          .filter((m) => m.type === "lock_attribution/report")
+          .every((m) => m.source === "Final"),
+      ).toBe(true);
+      const context = (
+        actions as unknown as {
+          debounceContext: { debouncers: Map<string, unknown> };
+        }
+      ).debounceContext;
+      expect(context.debouncers.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("does not inherit a previous PIN for a later caller", async () => {
+    vi.useFakeTimers();
+    const sent: Record<string, unknown>[] = [];
+    const { actions } = makeActions(async (message) => {
+      sent.push(message);
+      return {};
+    });
+    try {
+      actions.call(
+        { action: "lock.unlock", source: "First", data: { code: "1111" } },
+        "lock.front",
+      );
+      actions.call(
+        { action: "lock.unlock", source: "Second", data: { other: true } },
+        "lock.front",
+      );
+      await vi.advanceTimersByTimeAsync(150);
+      expect(sent.find((m) => m.type === "call_service")?.service_data).toEqual(
+        { other: true },
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
