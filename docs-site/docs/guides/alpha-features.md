@@ -31,7 +31,7 @@ docker run -d \
 
 ## Current Alpha Features
 
-Alpha is ahead of Stable (v2.1.1). Controllers that support it can set up to ten PIN users on a lock, and the Lock Credentials page lists, disables and deletes them and can give each one a display name, see [Several PINs](../devices/lock.md#several-pins). Standalone Devices graduated to Stable in v2.0.47, see [Standalone Devices](../getting-started/standalone-devices.md).
+Alpha is ahead of Stable (v2.1.2). Controllers that support it can set up to ten PIN users on a lock, and the Lock Credentials page lists, disables and deletes them and can give each one a display name, see [Several PINs](../devices/lock.md#several-pins). Standalone Devices graduated to Stable in v2.0.47, see [Standalone Devices](../getting-started/standalone-devices.md).
 
 Since v2.2.0-alpha.1040, **Force Sync** works with automatic syncing off, and repeated button presses and volume steps reach Home Assistant individually. [Importing a bridge](../getting-started/bridge-configuration.md#importing-and-copying-bridges) also keeps filters that require all include rules to match.
 
