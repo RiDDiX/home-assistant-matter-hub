@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.1 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1045 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1046 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -710,6 +710,10 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1046:**
+- **Security updates**: vite and the packages behind the documentation site are updated to close the open security alerts. They are build tools only, the add-on and the Docker images did not ship the affected versions.
+- **Labels page**: when you copy a second value right after the first, its checkmark now stays visible for the full two seconds.
 
 **v2.2.0-alpha.1045:**
 - **Covers with an unknown position**: a position outside 0 to 100, like the `-1` that Shelly Gen1 covers report until they are calibrated, now counts as unknown. The cover shows fully open or fully closed from its state instead of closed. Covers exposed as a light read the same axis they move ([#591](https://github.com/RiDDiX/home-assistant-matter-hub/pull/591), thanks @teemow).

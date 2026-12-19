@@ -713,6 +713,10 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1046:**
+- **Security updates**: vite and the packages behind the documentation site are updated to close the open security alerts. They are build tools only, the add-on and the Docker images did not ship the affected versions.
+- **Labels page**: when you copy a second value right after the first, its checkmark now stays visible for the full two seconds.
+
 **v2.2.0-alpha.1045:**
 - **Covers with an unknown position**: a position outside 0 to 100, like the `-1` that Shelly Gen1 covers report until they are calibrated, now counts as unknown. The cover shows fully open or fully closed from its state instead of closed. Covers exposed as a light read the same axis they move ([#591](https://github.com/RiDDiX/home-assistant-matter-hub/pull/591), thanks @teemow).
 - **Apple Adaptive Temperature presets**: editing a preset in Apple Home now saves on heating-only and cooling-only thermostats ([#592](https://github.com/RiDDiX/home-assistant-matter-hub/pull/592), thanks @grgar).
