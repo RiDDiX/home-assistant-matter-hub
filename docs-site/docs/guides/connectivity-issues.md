@@ -208,9 +208,11 @@ Invoke « 0.operationalCredentials.attestationRequest attestationNonce: ...
 Invoke « 0.generalCommissioning.armFailSafe expiryLengthSeconds: 0 breadcrumb: 0
 ```
 
-`armFailSafe` with `expiryLengthSeconds: 0` is the controller cancelling. Since v2.0.57 HAMH also writes a plain warning when this happens, so you do not have to read the protocol trace. Up to v2.1.0 the warning shows up 30 seconds after the attestation step. Since v2.1.1 HAMH writes it at once when the controller cancels with `armFailSafe` like this, and after 30 seconds if the controller just goes quiet.
+`armFailSafe` with `expiryLengthSeconds: 0` is the controller cancelling. Since v2.0.57 HAMH also writes a plain warning when this happens, so you do not have to read the protocol trace. Up to v2.1.0 the warning shows up 30 seconds after the attestation step. Since v2.1.1 HAMH writes it at once when the controller cancels with `armFailSafe` like this, and after 30 seconds if the controller just goes quiet. Search the log for `stopped after the attestation step`, or for `No CSRRequest arrived` up to v2.1.0.
 
-Known cases: the **Philips Ambiscape** feature on Ambilight TVs ([#465](https://github.com/RiDDiX/home-assistant-matter-hub/issues/465), [#575](https://github.com/RiDDiX/home-assistant-matter-hub/issues/575) with a 55PQS8501/12), which only lists CSA certified bulbs and hubs as compatible. There is no workaround. Pair such a controller with real Matter hardware, for example a Hue bridge, and control the rest through Home Assistant.
+Known cases: the **Philips Ambiscape** feature on Ambilight TVs ([#465](https://github.com/RiDDiX/home-assistant-matter-hub/issues/465), [#575](https://github.com/RiDDiX/home-assistant-matter-hub/issues/575) with a 55PQS8501/12), which only lists CSA certified bulbs and hubs as compatible. There is no workaround. Pair the TV with real Matter hardware, for example a Hue bridge, and control the rest through Home Assistant.
+
+Suspected case: **UniFi Network** 11.1.61 on a UCG-Fiber ([#593](https://github.com/RiDDiX/home-assistant-matter-hub/issues/593)). The log shows the same sequence, while UniFi says "The device didn't accept the pairing code". That message is misleading: the log shows that the code was accepted and that setup stops at the attestation. This is one report, and the reason is not confirmed on the UniFi side. Google Home kept working on the same bridge.
 
 ### Duplicate / ghost mDNS records after re-pairing
 
