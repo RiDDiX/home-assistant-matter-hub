@@ -313,18 +313,7 @@ export function BackupRestore() {
         body: formData,
       });
 
-      if (!response.ok) {
-        const text = await response.text();
-        let msg = "Failed to parse backup";
-        try {
-          const data = JSON.parse(text);
-          if (data.error) msg = data.error;
-        } catch {
-          if (text)
-            msg = `${msg} (HTTP ${response.status}: ${text.slice(0, 120)})`;
-        }
-        throw new Error(msg);
-      }
+      await assertOk(response, "Failed to parse backup");
 
       const previewData = (await response.json()) as BackupPreview;
       setPreview(previewData);
@@ -369,18 +358,7 @@ export function BackupRestore() {
         body: formData,
       });
 
-      if (!response.ok) {
-        const text = await response.text();
-        let msg = "Failed to restore backup";
-        try {
-          const data = JSON.parse(text);
-          if (data.error) msg = data.error;
-        } catch {
-          if (text)
-            msg = `${msg} (HTTP ${response.status}: ${text.slice(0, 120)})`;
-        }
-        throw new Error(msg);
-      }
+      await assertOk(response, "Failed to restore backup");
 
       const result = (await response.json()) as RestoreResult;
 

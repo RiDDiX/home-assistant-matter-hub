@@ -266,7 +266,8 @@ describe("WebApi login gate for risky routes", () => {
     const res = await install(base);
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({
-      error: "Set a login to use this from this connection",
+      error:
+        "Set a login under Settings to use this from this address. The Home Assistant sidebar does not need one.",
     });
     expect(
       (await fetch(`${base}/api/backup/download?includeIdentity=true`)).status,
@@ -277,6 +278,8 @@ describe("WebApi login gate for risky routes", () => {
       ["GET", "/api/backup/download/?includeIdentity=true"],
       ["POST", "/api/backup/RESTART"],
       ["POST", "/api/backup/Restore"],
+      ["GET", "/api/backup/snapshots/x.zip/download"],
+      ["POST", "/api/backup/snapshots/x.zip/restore"],
     ]) {
       expect((await fetch(`${base}${path}`, { method })).status).toBe(403);
     }

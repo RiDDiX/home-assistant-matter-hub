@@ -375,9 +375,10 @@ export class WebApi extends Service {
       this.allowsAnonymousAdminRemotely(req) ||
       !guarded(req)
         ? next()
-        : res
-            .status(403)
-            .json({ error: "Set a login to use this from this connection" });
+        : res.status(403).json({
+            error:
+              "Set a login under Settings to use this from this address. The Home Assistant sidebar does not need one.",
+          });
   }
 
   private allowsAnonymousAdminRemotely(req: http.IncomingMessage): boolean {

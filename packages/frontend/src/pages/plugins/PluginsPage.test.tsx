@@ -194,8 +194,8 @@ describe("PluginsPage config dialog", () => {
           return {
             ok: configResponse?.ok ?? true,
             status: 500,
-            statusText: "Internal Server Error",
             json: async () => configResponse?.body ?? { success: true },
+            text: async () => JSON.stringify(configResponse?.body),
           };
         }
         return { ok: true, json: async () => [] };
@@ -388,8 +388,7 @@ describe("PluginsPage config dialog hardening", () => {
         return {
           ok: false,
           status: 500,
-          statusText: "Internal Server Error",
-          json: async () => ({ error: "bridge is stopped" }),
+          text: async () => JSON.stringify({ error: "bridge is stopped" }),
         };
       }
       return { ok: true, json: async () => [] };
@@ -615,5 +614,48 @@ describe("PluginsPage install notification", () => {
     expect((await install({ success: true })).message).toMatch(
       /restart the bridge to load the plugin/,
     );
+  });
+});
+
+// The login check answers in plain text, the plugin routes in JSON.
+describe("PluginsPage refused requests", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    store.dispatch(setBridgesFromWebSocket([]));
+  });
+
+  function renderRefusing(refusedUrl: string, refusal: Response) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input) === refusedUrl ? refusal : Response.json([]),
+      ),
+    );
+    renderWithProviders(<PluginsPage />);
+  }
+
+  it("shows a plain text 403", async () => {
+    const text = "Configure HTTP authentication to access HAMH remotely.";
+    renderRefusing("api/plugins", new Response(text, { status: 403 }));
+    expect(
+      await screen.findByText(`Request failed (HTTP 403: ${text})`),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the JSON error of a refused upload", async () => {
+    const error = "Set a login under Settings to use this from this address.";
+    renderRefusing(
+      "api/plugins/upload",
+      Response.json({ error }, { status: 403 }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Install Plugin" }),
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "Upload .tgz" }));
+    fireEvent.change(document.querySelector('input[type="file"]')!, {
+      target: { files: [new File(["x"], "plugin.tgz")] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Upload" }));
+    expect(await screen.findByText(error)).toBeInTheDocument();
   });
 });

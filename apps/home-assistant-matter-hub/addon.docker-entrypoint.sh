@@ -43,7 +43,7 @@ elif [ -f /sys/fs/cgroup/memory/memory.limit_in_bytes ]; then
   fi
 fi
 
-# Use the most constrained value as the effective memory base
+# The container limit wins when there is one, then available, then total memory
 if [ -n "$cgroup_limit_mb" ] && [ "$cgroup_limit_mb" -gt 0 ]; then
   effective_mem=$cgroup_limit_mb
   mem_source="cgroup"

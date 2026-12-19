@@ -43,15 +43,16 @@ describe.skipIf(process.platform === "win32")(
       const bin = join(dir, "home-assistant-matter-hub");
       writeFileSync(
         bin,
-        '#!/bin/sh\nfor a in "$@"; do echo "$a"; done\necho "TOKEN=$HAMH_HOME_ASSISTANT_ACCESS_TOKEN"\necho "AUTH=$HAMH_HTTP_AUTH_USERNAME:$HAMH_HTTP_AUTH_PASSWORD"\n',
+        '#!/bin/sh\nfor a in "$@"; do echo "$a"; done\necho "TOKEN=$HAMH_HOME_ASSISTANT_ACCESS_TOKEN"\necho "AUTH=$HAMH_HTTP_AUTH_USERNAME:$HAMH_HTTP_AUTH_PASSWORD"\necho "NODE=$NODE_OPTIONS"\n',
       );
       chmodSync(bin, 0o755);
     });
 
     afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-    function run(options: Record<string, string>) {
+    function run(options: Record<string, string>, nodeOptions?: string) {
       const env: Record<string, string> = {
+        ...(nodeOptions === undefined ? {} : { NODE_OPTIONS: nodeOptions }),
         PATH: `${dir}:${process.env.PATH}`,
         SUPERVISOR_TOKEN: "supervisor-secret",
       };
@@ -72,15 +73,14 @@ describe.skipIf(process.platform === "win32")(
       );
       expect(result.status, result.stderr).toBe(0);
       const lines = result.stdout.split("\n");
-      const args = lines.filter(
-        (a) => !a.startsWith("TOKEN=") && !a.startsWith("AUTH="),
-      );
+      const args = lines.filter((a) => !/^(TOKEN|AUTH|NODE)=/.test(a));
       const arg = (name: string) =>
         args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
       return {
         url: arg("home-assistant-url"),
         token: lines.find((a) => a.startsWith("TOKEN="))?.slice(6),
         auth: lines.find((a) => a.startsWith("AUTH="))?.slice(5),
+        nodeOptions: lines.find((a) => a.startsWith("NODE="))?.slice(5),
         whitelist: args
           .filter((a) => a.startsWith("--http-ip-whitelist="))
           .map((a) => a.slice(20)),
@@ -170,6 +170,39 @@ describe.skipIf(process.platform === "win32")(
         "LOG: Home Assistant: using the configured access token at http://ha:1",
       );
       expect(r.stderr).not.toContain("user-token");
+    });
+
+    it("uses a valid heap_size_mb", () => {
+      const r = run({ heap_size_mb: "3072" });
+      expect(r.nodeOptions).toBe("--max-old-space-size=3072");
+      expect(r.stderr).toContain("heap_size_mb option set, using 3072MB");
+    });
+
+    it.each([
+      "",
+      "0",
+      "abc",
+      "-512",
+      "1.5",
+      "12345678",
+    ])("computes the heap with heap_size_mb %j", (heap_size_mb) => {
+      const r = run({ heap_size_mb });
+      const heap = Number(
+        r.nodeOptions?.match(/^--max-old-space-size=(\d+)$/)?.[1],
+      );
+      expect(heap).toBeGreaterThanOrEqual(256);
+      expect(heap).toBeLessThanOrEqual(2048);
+      expect(r.stderr).toContain(`heap: ${heap}MB`);
+      expect(r.stderr).not.toContain("heap_size_mb option set");
+    });
+
+    it("lets a heap size in NODE_OPTIONS win", () => {
+      const r = run({ heap_size_mb: "3072" }, "--max-old-space-size=1234");
+      // node takes the last one
+      expect(r.nodeOptions).toBe(
+        "--max-old-space-size=3072 --max-old-space-size=1234",
+      );
+      expect(r.stderr).toContain("NODE_OPTIONS already sets a heap size");
     });
 
     const closedWarning =
