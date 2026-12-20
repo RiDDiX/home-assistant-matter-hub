@@ -8,6 +8,17 @@
 export const WEDGE_WARMUP_MS = 15 * 60 * 1000;
 export const WEDGE_IM_SILENCE_MS = 45 * 60 * 1000;
 export const WEDGE_MIN_ROTATE_INTERVAL_MS = 60 * 60 * 1000;
+export const WEDGE_MAX_ROTATE_INTERVAL_MS = 4 * 60 * 60 * 1000;
+
+// A healthy idle hub only acks reports too, the rule cannot tell it from a
+// stuck one. A rotation that brought no command since doubles the wait, so the
+// hub no longer loses its session every hour (#595).
+export function wedgeRotateIntervalMs(silentRotations: number): number {
+  return Math.min(
+    WEDGE_MIN_ROTATE_INTERVAL_MS * 2 ** Math.max(0, silentRotations - 1),
+    WEDGE_MAX_ROTATE_INTERVAL_MS,
+  );
+}
 
 export interface WedgeInput {
   subscriptionCount: number;
@@ -17,6 +28,8 @@ export interface WedgeInput {
   lastImRequestMsAgo: number | null;
   // ms since this session was last rotated by the watchdog, or null if never.
   lastRotatedMsAgo: number | null;
+  // Rotations of the peer since its last command-class request.
+  silentRotations: number;
 }
 
 // Pure decision: is this session wedged enough to rotate right now?
@@ -29,6 +42,7 @@ export function decideWedgeRotation(input: WedgeInput): boolean {
     sessionAgeMs,
     lastImRequestMsAgo,
     lastRotatedMsAgo,
+    silentRotations,
   } = input;
   const imSilenceMs =
     lastImRequestMsAgo == null ? sessionAgeMs : lastImRequestMsAgo;
@@ -37,7 +51,7 @@ export function decideWedgeRotation(input: WedgeInput): boolean {
     sessionAgeMs > WEDGE_WARMUP_MS &&
     imSilenceMs > WEDGE_IM_SILENCE_MS &&
     (lastRotatedMsAgo == null ||
-      lastRotatedMsAgo > WEDGE_MIN_ROTATE_INTERVAL_MS)
+      lastRotatedMsAgo > wedgeRotateIntervalMs(silentRotations))
   );
 }
 

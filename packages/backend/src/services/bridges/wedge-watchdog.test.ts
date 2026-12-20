@@ -3,12 +3,14 @@ import {
   decideWedgeRotation,
   decideWedgeRotationV2,
   WEDGE_IM_SILENCE_MS,
+  WEDGE_MAX_ROTATE_INTERVAL_MS,
   WEDGE_MIN_ROTATE_INTERVAL_MS,
   WEDGE_V2_COMMAND_SILENCE_MS,
   WEDGE_V2_MIN_GIVE_UPS,
   WEDGE_V2_MIN_SUBSCRIBES,
   WEDGE_V2_WINDOW_MS,
   WEDGE_WARMUP_MS,
+  wedgeRotateIntervalMs,
 } from "./wedge-watchdog.js";
 
 // Baseline input that would trigger a rotation; each case overrides one field
@@ -18,6 +20,7 @@ const wedged = {
   sessionAgeMs: WEDGE_WARMUP_MS + WEDGE_IM_SILENCE_MS + 1,
   lastImRequestMsAgo: WEDGE_IM_SILENCE_MS + 1,
   lastRotatedMsAgo: null as number | null,
+  silentRotations: 0,
 };
 
 describe("decideWedgeRotation", () => {
@@ -104,6 +107,34 @@ describe("decideWedgeRotation", () => {
         sessionAgeMs: WEDGE_WARMUP_MS + 1,
       }),
     ).toBe(false);
+  });
+});
+
+describe("rotation back-off (#595)", () => {
+  const hour = 60 * 60_000;
+
+  it("doubles from one hour up to four", () => {
+    expect([0, 1, 2, 3, 4, 5000].map(wedgeRotateIntervalMs)).toEqual([
+      hour,
+      hour,
+      2 * hour,
+      4 * hour,
+      4 * hour,
+      4 * hour,
+    ]);
+    expect(WEDGE_MAX_ROTATE_INTERVAL_MS).toBe(4 * hour);
+  });
+
+  it.each([
+    [1, hour],
+    [2, 2 * hour],
+    [3, 4 * hour],
+    [4, 4 * hour],
+  ])("after %s silent rotations waits %s ms", (silentRotations, interval) => {
+    const at = (lastRotatedMsAgo: number) =>
+      decideWedgeRotation({ ...wedged, silentRotations, lastRotatedMsAgo });
+    expect(at(interval)).toBe(false);
+    expect(at(interval + 1)).toBe(true);
   });
 });
 

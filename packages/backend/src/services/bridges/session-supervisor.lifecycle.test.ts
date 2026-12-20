@@ -399,6 +399,180 @@ describe("wedge watchdog per peer", () => {
     expect(newer.initiateClose).toHaveBeenCalled();
   });
 
+  // The log from #595: each rotated hub was back within a minute, subscribed
+  // and went on acknowledging reports.
+  describe("back-off (#595)", () => {
+    const minutes = (n: number) => vi.advanceTimersByTimeAsync(n * 60_000);
+
+    function watchdog(featureFlags = { wedgeWatchdog: true }) {
+      const ctx = makeSupervisor([], featureFlags);
+      const start = Date.now();
+      ctx.internals.startWedgeWatchdog();
+      let nextId = 1;
+
+      function quietHub(peerNodeId: bigint) {
+        const rotations: number[] = [];
+        const hub = {
+          rotations,
+          session: undefined as FakeSession | undefined,
+          awayMin: 1,
+          connect() {
+            const s = fakeSession(nextId++, 1);
+            s.peerNodeId = peerNodeId;
+            s.initiateClose.mockImplementation(async () => {
+              rotations.push((Date.now() - start) / 60_000);
+              hub.disconnect(s);
+              setTimeout(() => hub.connect(), hub.awayMin * 60_000);
+            });
+            ctx.list.push(s);
+            ctx.handlers.added?.(s as never);
+            ctx.imRequest(s, MessageType.SubscribeRequest);
+            hub.session = s;
+          },
+          disconnect(s: FakeSession) {
+            ctx.list.splice(ctx.list.indexOf(s), 1);
+            ctx.handlers.deleted?.(s as never);
+          },
+          request: (type: number) => ctx.imRequest(hub.session!, type),
+        };
+        hub.connect();
+        return hub;
+      }
+      return { ...ctx, quietHub };
+    }
+
+    it("waits 1 h, 2 h, then 4 h between rotations", async () => {
+      const hub = watchdog().quietHub(99n);
+      await minutes(13 * 60);
+      // the first check past the interval, the checks run every 5 min
+      expect(hub.rotations).toEqual([50, 115, 240, 485, 730]);
+    });
+
+    it("is not reset by a subscribe", async () => {
+      const hub = watchdog().quietHub(99n);
+      await minutes(170);
+      hub.request(MessageType.SubscribeRequest);
+      await minutes(5 * 60);
+      expect(hub.rotations).toEqual([50, 115, 240]);
+    });
+
+    it.each([
+      MessageType.ReadRequest,
+      MessageType.InvokeRequest,
+    ])("starts over after a command, type %s", async (type) => {
+      const hub = watchdog().quietHub(99n);
+      await minutes(242);
+      hub.request(type);
+      // the controller reconnects by itself before the next check
+      hub.disconnect(hub.session!);
+      hub.connect();
+      await minutes(5 * 60);
+      expect(hub.rotations).toEqual([50, 115, 240, 305, 370, 495]);
+    });
+
+    it("keeps two controllers apart", async () => {
+      const { quietHub } = watchdog();
+      const quiet = quietHub(99n);
+      const talking = quietHub(98n);
+      await minutes(120);
+      talking.request(MessageType.ReadRequest);
+      await minutes(130);
+      expect(quiet.rotations).toEqual([50, 115, 240]);
+      expect(talking.rotations).toEqual([50, 115, 180, 245]);
+    });
+
+    it("counts sessions of one controller closed together once", async () => {
+      const { quietHub, list, handlers } = watchdog();
+      const hub = quietHub(99n);
+      const second = fakeSession(50, 1);
+      list.push(second);
+      handlers.added?.(second as never);
+      second.initiateClose.mockImplementation(async () =>
+        hub.disconnect(second),
+      );
+      await minutes(120);
+      expect(second.initiateClose).toHaveBeenCalledTimes(1);
+      expect(hub.rotations).toEqual([50, 115]);
+    });
+
+    it("remembers a controller that stays away for hours", async () => {
+      const hub = watchdog().quietHub(99n);
+      await minutes(60);
+      hub.awayMin = 3 * 60;
+      await minutes(60);
+      hub.awayMin = 1;
+      // rotated at 115, back at 295, quiet for 45 min at 345, then 4 h
+      await minutes(10 * 60);
+      expect(hub.rotations).toEqual([50, 115, 345, 590]);
+    });
+
+    it("logs the shadow rule only when that one fires", async () => {
+      const { quietHub, internals, list, handlers, log } = watchdog();
+      const shadowLines = () =>
+        log.info.mock.calls.map(String).filter((l) => l.includes("wedge v2"));
+      quietHub(99n);
+      await minutes(50);
+      expect(log.info).toHaveBeenCalledWith(
+        expect.stringContaining("Wedge watchdog: rotating session 1"),
+      );
+      expect(shadowLines()).toEqual([]);
+
+      // churning, so no session the silence rule would touch
+      const churning = fakeSession(60, 1);
+      churning.peerNodeId = 98n;
+      list.push(churning);
+      handlers.added?.(churning as never);
+      await minutes(44);
+      const { lastImRequestAt, subscribeTimesMs, giveUpTimesMs } =
+        internals as unknown as Record<string, WeakMap<object, unknown>>;
+      const now = Date.now();
+      lastImRequestAt.set(churning, now);
+      subscribeTimesMs.set(churning, [now - 20, now - 15, now]);
+      giveUpTimesMs.set(churning, [now - 12, now - 5]);
+      await minutes(6);
+      expect(shadowLines()).toEqual([
+        expect.stringContaining("would rotate session 60"),
+      ]);
+      expect(churning.initiateClose).not.toHaveBeenCalled();
+    });
+
+    it("starts over when the setting is switched off and on", async () => {
+      const featureFlags = { wedgeWatchdog: true };
+      const { quietHub, sup } = watchdog(featureFlags);
+      sup.start();
+      const hub = quietHub(99n);
+      await minutes(115);
+      // any other setting keeps the back-off
+      sup.reconfigure();
+      await minutes(125);
+      expect(hub.rotations).toEqual([50, 115, 240]);
+
+      featureFlags.wedgeWatchdog = false;
+      sup.reconfigure();
+      await minutes(60);
+      featureFlags.wedgeWatchdog = true;
+      sup.reconfigure();
+      // quiet since 241, so the first check rotates, then 1 h again
+      await minutes(75);
+      expect(hub.rotations).toEqual([50, 115, 240, 305, 370]);
+      sup.stop();
+    });
+
+    it("forgets a controller that is gone for good", async () => {
+      const { quietHub, internals } = watchdog();
+      const hub = quietHub(99n);
+      const { wedgeRotations } = internals as unknown as {
+        wedgeRotations: Map<string, unknown>;
+      };
+      await minutes(45);
+      hub.awayMin = 24 * 60;
+      await minutes(5);
+      expect(wedgeRotations.size).toBe(1);
+      await minutes(4 * 60 + 5);
+      expect(wedgeRotations.size).toBe(0);
+    });
+  });
+
   // older carries the full v2 churn signature, the peer invokes on newer
   async function olderV2Flagged(request: boolean) {
     const older = fakeSession(1, 1);
