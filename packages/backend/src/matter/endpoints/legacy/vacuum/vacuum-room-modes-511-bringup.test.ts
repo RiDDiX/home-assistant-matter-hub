@@ -6,10 +6,17 @@ import type {
   HomeAssistantEntityInformation,
 } from "@home-assistant-matter-hub/common";
 import { Environment, VariableService } from "@matter/general";
-import { Endpoint, type EndpointType, VendorId } from "@matter/main";
-import { ModeBase } from "@matter/main/clusters";
+import {
+  Endpoint,
+  type EndpointType,
+  FabricIndex,
+  LocalActorContext,
+  VendorId,
+} from "@matter/main";
+import { ModeBase, ServiceArea } from "@matter/main/clusters";
 import { ServerNode } from "@matter/main/node";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { FabricManager } from "@matter/main/protocol";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeDataProvider } from "../../../../services/bridges/bridge-data-provider.js";
 import { EntityStateProvider } from "../../../../services/bridges/entity-state-provider.js";
 import {
@@ -18,6 +25,7 @@ import {
 } from "../../../../services/home-assistant/home-assistant-actions.js";
 import { HomeAssistantConfig } from "../../../../services/home-assistant/home-assistant-config.js";
 import { HomeAssistantEntityBehavior } from "../../../behaviors/home-assistant-entity-behavior.js";
+import { getSession } from "../../../behaviors/rvc-run-mode-server.js";
 import { AggregatorEndpoint } from "../../aggregator-endpoint.js";
 import { createLegacyEndpointType } from "../create-legacy-endpoint-type.js";
 import { ServerModeVacuumDevice } from "./server-mode-vacuum-device.js";
@@ -41,8 +49,20 @@ const cleanAreaRooms = AREAS.map((name, i) => ({
   haAreaId: name.toLowerCase().replace(" ", "_"),
   name,
 }));
+const { Operating, Completed, Pending } = ServiceArea.OperationalStatus;
 const DIELE = 3;
 const BAD = 2;
+
+// fabric index per controller, the last one is not known to the node
+enum Sender {
+  Apple = 1,
+  Alexa = 2,
+  Unknown = 3,
+}
+const rootVendorIds: Record<number, number> = {
+  [Sender.Apple]: 4937,
+  [Sender.Alexa]: 4631,
+};
 
 let dir: string;
 let env: Environment;
@@ -118,6 +138,12 @@ async function newServer() {
     commissioning: { passcode: 20202021, discriminator: 3840 },
     basicInformation: { vendorId: VendorId(0xfff1), productId: 0x8000 },
   });
+  vi.spyOn(server.env.get(FabricManager), "maybeFor").mockImplementation(
+    (index) => {
+      const rootVendorId = rootVendorIds[index as number];
+      return rootVendorId ? ({ rootVendorId } as never) : undefined;
+    },
+  );
   return server;
 }
 
@@ -177,14 +203,20 @@ async function selectAreas(endpoint: Endpoint, newAreas: number[]) {
   });
 }
 
-async function changeToMode(endpoint: Endpoint, newMode: number) {
-  let status: number | undefined;
-  await endpoint.act(async (agent) => {
-    // biome-ignore lint/suspicious/noExplicitAny: drive the controller command
-    const res = await (agent as any).rvcRunMode.changeToMode({ newMode });
-    status = res.status;
-  });
-  return status;
+async function changeToMode(
+  endpoint: Endpoint,
+  newMode: number,
+  sender?: Sender,
+) {
+  const res = await LocalActorContext.act(
+    "changeToMode",
+    (context) =>
+      // biome-ignore lint/suspicious/noExplicitAny: drive the controller command
+      (endpoint.agentFor(context) as any).rvcRunMode.changeToMode({ newMode }),
+    // a controller command carries its fabric
+    (sender ? { fabric: FabricIndex(sender) } : {}) as never,
+  );
+  return res.status as number;
 }
 
 const sorted = [...AREAS].sort((a, b) => a.localeCompare(b));
@@ -290,5 +322,205 @@ describe("attribute room modes (#511)", () => {
     await haState(off, "cleaning", { rooms });
     expect(currentMode(off)).toBe(1);
     expect(modeLabels(off)).toEqual(["Idle", "Cleaning"]);
+  });
+});
+
+// Alexa has no Service Area support (#497): it neither sees nor sets the
+// selection Apple left behind, so its start must not clean those rooms.
+describe("a start from Alexa with an old Apple selection (#595)", () => {
+  const clean = (room: string) => ({
+    action: "vacuum.clean_area",
+    data: { cleaning_area_id: [room] },
+  });
+  const serviceArea = (endpoint: Endpoint) => {
+    // biome-ignore lint/suspicious/noExplicitAny: behavior state
+    const { selectedAreas, progress } = (endpoint.state as any).serviceArea;
+    return { selectedAreas, progress };
+  };
+
+  // Apple cleaned the bathroom, its selection stays (#317)
+  async function afterAppleJob() {
+    const endpoint = await mountServerMode({
+      entityId: VACUUM,
+      cleanAreaRooms,
+    });
+    await selectAreas(endpoint, [BAD]);
+    await changeToMode(endpoint, 1, Sender.Apple);
+    await job(endpoint);
+    expect(serviceArea(endpoint).selectedAreas).toEqual([BAD]);
+    calls = [];
+    return endpoint;
+  }
+
+  async function job(endpoint: Endpoint) {
+    await haState(endpoint, "cleaning");
+    await haState(endpoint, "docked");
+  }
+
+  it("cleans the room of the mode", async () => {
+    const endpoint = await afterAppleJob();
+
+    expect(await changeToMode(endpoint, 103, Sender.Alexa)).toBe(0);
+    expect(calls).toEqual([clean("diele_og")]);
+    expect(serviceArea(endpoint).selectedAreas).toEqual([]);
+    expect(getSession(endpoint).activeAreas).toEqual([DIELE]);
+  });
+
+  it("cleans the whole home on a plain start", async () => {
+    const endpoint = await afterAppleJob();
+
+    expect(await changeToMode(endpoint, 1, Sender.Alexa)).toBe(0);
+    expect(calls).toEqual([{ action: "vacuum.start" }]);
+  });
+
+  it("gives Apple its selection back after the job", async () => {
+    const endpoint = await afterAppleJob();
+
+    await changeToMode(endpoint, 103, Sender.Alexa);
+    await job(endpoint);
+    expect(serviceArea(endpoint).selectedAreas).toEqual([BAD]);
+
+    // Apple's room mode is random, its selection wins (#367)
+    await changeToMode(endpoint, 104, Sender.Apple);
+    expect(calls).toEqual([clean("diele_og"), clean("bad")]);
+  });
+
+  it("keeps the selection over a second start and a stop", async () => {
+    const endpoint = await afterAppleJob();
+
+    await changeToMode(endpoint, 103, Sender.Alexa);
+    await changeToMode(endpoint, 102, Sender.Alexa);
+    expect(calls).toEqual([clean("diele_og"), clean("buero")]);
+    await changeToMode(endpoint, 0, Sender.Alexa);
+    expect(serviceArea(endpoint).selectedAreas).toEqual([BAD]);
+  });
+
+  describe("while a job runs", () => {
+    const room = (name: string) => ({
+      action: "script.clean_room",
+      data: { room: name },
+    });
+    const statuses = (endpoint: Endpoint) =>
+      serviceArea(endpoint).progress.map((p: ServiceArea.Progress) => p.status);
+
+    // Apple starts both rooms, sent one after the other unless batched
+    async function appleStart(batchDispatch = false) {
+      const endpoint = await mountServerMode({
+        entityId: VACUUM,
+        customServiceAreas: ["Kitchen", "Living Room"].map((name) => ({
+          name,
+          service: "script.clean_room",
+          data: { room: name },
+          batchDispatch,
+        })),
+      });
+      await selectAreas(endpoint, [1, 2]);
+      await changeToMode(endpoint, 1, Sender.Apple);
+      return endpoint;
+    }
+
+    it.each([
+      ["before HA confirms it", []],
+      ["in the first room", ["cleaning"]],
+      ["while it is paused", ["cleaning", "paused"]],
+      ["between two rooms", ["cleaning", "docked"]],
+    ])("a plain start keeps the rooms, %s", async (_, states) => {
+      const endpoint = await appleStart();
+      for (const state of states) await haState(endpoint, state);
+      calls = [];
+
+      expect(await changeToMode(endpoint, 1, Sender.Alexa)).toBe(0);
+      expect(calls).toEqual([room("Kitchen")]);
+      expect(serviceArea(endpoint).selectedAreas).toEqual([1, 2]);
+      expect(statuses(endpoint)).toEqual([Operating, Pending]);
+
+      await job(endpoint);
+      expect(calls).toEqual([room("Kitchen"), room("Living Room")]);
+      expect(statuses(endpoint)).toEqual([Completed, Operating]);
+    });
+
+    it("a room mode still cleans that room only", async () => {
+      const endpoint = await appleStart();
+      await haState(endpoint, "cleaning");
+      calls = [];
+
+      await changeToMode(endpoint, 102, Sender.Alexa);
+      expect(serviceArea(endpoint)).toEqual({
+        selectedAreas: [],
+        progress: [{ areaId: 2, status: Operating }],
+      });
+      await job(endpoint);
+      expect(calls).toEqual([room("Living Room")]);
+      expect(serviceArea(endpoint).selectedAreas).toEqual([1, 2]);
+    });
+
+    it("a plain start does not bring parked rooms back", async () => {
+      const endpoint = await afterAppleJob();
+      // started in HA
+      await haState(endpoint, "cleaning");
+      expect(serviceArea(endpoint).selectedAreas).toEqual([]);
+
+      await changeToMode(endpoint, 1, Sender.Alexa);
+      expect(calls).toEqual([{ action: "vacuum.start" }]);
+      expect(serviceArea(endpoint).selectedAreas).toEqual([]);
+      await haState(endpoint, "docked");
+      expect(serviceArea(endpoint).selectedAreas).toEqual([BAD]);
+    });
+
+    it.each([
+      ["finished without a room sensor", job],
+      [
+        "stopped while it was paused",
+        async (endpoint: Endpoint) => {
+          await haState(endpoint, "cleaning");
+          await haState(endpoint, "paused");
+          await changeToMode(endpoint, 0, Sender.Alexa);
+        },
+      ],
+    ])("a job that %s is over", async (_, end) => {
+      const endpoint = await appleStart(true);
+      await end(endpoint);
+      expect(serviceArea(endpoint).selectedAreas).toEqual([1, 2]);
+      calls = [];
+
+      await changeToMode(endpoint, 1, Sender.Alexa);
+      expect(calls).toEqual([{ action: "vacuum.start" }]);
+    });
+  });
+
+  it("leaves everything as it was when the start is refused", async () => {
+    // Dreame with two maps and no select to switch them
+    const rooms = {
+      Ground: [{ id: 1, name: "Kitchen" }],
+      Upper: [{ id: 1, name: "Bedroom" }],
+    };
+    const endpoint = await mountServerMode({ entityId: VACUUM }, { rooms });
+    await selectAreas(endpoint, [1]);
+    const before = serviceArea(endpoint);
+    expect(before.progress).toHaveLength(1);
+    const { mode } =
+      // biome-ignore lint/suspicious/noExplicitAny: behavior state
+      (endpoint.state as any).rvcRunMode.supportedModes.find(
+        (m: { label: string }) => m.label === "Bedroom",
+      );
+
+    expect(await changeToMode(endpoint, mode, Sender.Alexa)).toBe(
+      ModeBase.ModeChangeStatus.GenericFailure,
+    );
+    expect(calls).toEqual([]);
+    expect(serviceArea(endpoint)).toEqual(before);
+    expect(getSession(endpoint).parkedAreas).toEqual([]);
+  });
+
+  it.each([
+    ["Apple", Sender.Apple],
+    ["an unknown fabric", Sender.Unknown],
+    ["a local write", undefined],
+  ])("still cleans the selection for %s", async (_, sender) => {
+    const endpoint = await afterAppleJob();
+
+    await changeToMode(endpoint, 103, sender);
+    expect(calls).toEqual([clean("bad")]);
+    expect(serviceArea(endpoint).selectedAreas).toEqual([BAD]);
   });
 });

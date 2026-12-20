@@ -27,6 +27,7 @@ import {
   createDefaultServiceAreaServer,
   createVacuumServiceAreaServer,
 } from "./behaviors/vacuum-service-area-server.js";
+import type { ServerModeVacuumEndpointType } from "./server-mode-vacuum-device.js";
 import { parseVacuumRooms } from "./utils/parse-vacuum-rooms.js";
 
 const VacuumEndpointType = RoboticVacuumCleanerDevice.with(
@@ -40,6 +41,21 @@ export function VacuumDevice(
   homeAssistantEntity: HomeAssistantEntityBehavior.State,
   includeOnOff = false,
   cleaningModeOptions?: string[],
+): EndpointType | undefined {
+  return buildVacuumDevice(
+    VacuumEndpointType,
+    homeAssistantEntity,
+    includeOnOff,
+    cleaningModeOptions,
+  );
+}
+
+/** Everything the bridged and the Server Mode vacuum have in common. */
+export function buildVacuumDevice(
+  endpointType: typeof ServerModeVacuumEndpointType,
+  homeAssistantEntity: HomeAssistantEntityBehavior.State,
+  includeOnOff: boolean,
+  cleaningModeOptions: string[] | undefined,
 ): EndpointType | undefined {
   if (homeAssistantEntity.entity.state === undefined) {
     return undefined;
@@ -59,19 +75,21 @@ export function VacuumDevice(
   // Custom service areas are passed so they get registered as room modes.
   // Room modes are a fallback; Apple Home also uses ServiceArea.selectAreas (#317).
   const cleanAreaRooms = homeAssistantEntity.mapping?.cleanAreaRooms;
-  let device = VacuumEndpointType.with(
-    cleanAreaRooms && cleanAreaRooms.length > 0
-      ? createCleanAreaRvcRunModeServer(
-          cleanAreaRooms,
-          homeAssistantEntity.mapping?.disableCustomAreaRoomModes,
-        )
-      : createVacuumRvcRunModeServer(
-          attributes,
-          false,
-          customAreas && customAreas.length > 0 ? customAreas : undefined,
-          homeAssistantEntity.mapping?.disableCustomAreaRoomModes,
-        ),
-  ).set({ homeAssistantEntity });
+  let device = endpointType
+    .with(
+      cleanAreaRooms && cleanAreaRooms.length > 0
+        ? createCleanAreaRvcRunModeServer(
+            cleanAreaRooms,
+            homeAssistantEntity.mapping?.disableCustomAreaRoomModes,
+          )
+        : createVacuumRvcRunModeServer(
+            attributes,
+            false,
+            customAreas && customAreas.length > 0 ? customAreas : undefined,
+            homeAssistantEntity.mapping?.disableCustomAreaRoomModes,
+          ),
+    )
+    .set({ homeAssistantEntity });
 
   // OnOff is NOT part of the RoboticVacuumCleaner device type spec.
   // Adding it makes the device non-conformant and causes Amazon Alexa

@@ -5,7 +5,12 @@ import { RvcOperationalState } from "@matter/main/clusters/rvc-operational-state
 import { applyPatchState } from "../../utils/apply-patch-state.js";
 import { trimToLength } from "../../utils/trim-to-length.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
-import { endCleaningSession } from "./rvc-run-mode-server.js";
+import {
+  endCleaningSession,
+  endStartHold,
+  idleOperationalStates,
+  pendingStartMs,
+} from "./rvc-run-mode-server.js";
 import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
 
 import OperationalState = RvcOperationalState.OperationalState;
@@ -204,16 +209,25 @@ class RvcOperationalStateServerBase extends Base.enable({
     const operationalError =
       this.state.config.getOperationalError?.(entity.state, this.agent) ??
       makeRvcOperationalError(errorStateId);
+    // A controller start stays Running until HA confirms it (#595)
+    const startPending = pendingStartMs(this.endpoint, entity.state.state) > 0;
+    const startHeld =
+      startPending &&
+      idleOperationalStates.has(newState) &&
+      this.state.operationalState === OperationalState.Running;
 
     applyPatchState(
       this.state,
       {
         ...(this.state.config.getPhase?.(entity.state, this.agent) ?? {}),
-        operationalState: newState,
+        operationalState: startHeld ? OperationalState.Running : newState,
         operationalError,
       },
       { force: true },
     );
+    // Readiness can block a robot HA still calls docked. The run mode decided
+    // on this update without knowing that, so let it follow.
+    if (startPending && !startHeld) endStartHold(this.endpoint);
 
     // Emit OperationCompletion event when transitioning from an active state
     // (Running, SeekingCharger, Paused) to Docked, Stopped or Error.
@@ -290,16 +304,18 @@ class RvcOperationalStateServerBase extends Base.enable({
 
   override goHome(): RvcOperationalState.OperationalCommandResponse {
     // Already docked or charging - command is valid but no-op. A job paused
-    // at the dock for a recharge reports Paused while HA says docked.
+    // at the dock for a recharge reports Paused while HA says docked. A start
+    // HA has not confirmed yet still has to be called back (#595).
     const current = this.state.operationalState;
     const haState = this.agent.get(HomeAssistantEntityBehavior).entity.state;
     if (
-      current === OperationalState.Docked ||
-      current === OperationalState.Charging ||
-      haState.state === "docked" ||
-      ((current === OperationalState.UpdatingMaps ||
-        current === OperationalState.Error) &&
-        this.state.config.isAtBase?.(haState, this.agent))
+      pendingStartMs(this.endpoint, haState.state) === 0 &&
+      (current === OperationalState.Docked ||
+        current === OperationalState.Charging ||
+        haState.state === "docked" ||
+        ((current === OperationalState.UpdatingMaps ||
+          current === OperationalState.Error) &&
+          this.state.config.isAtBase?.(haState, this.agent)))
     ) {
       return {
         commandResponseState: {
@@ -308,8 +324,6 @@ class RvcOperationalStateServerBase extends Base.enable({
       };
     }
 
-    // Else docking reads as a between-rooms gap and fires the next room
-    endCleaningSession(this.agent);
     const goHomeAction = this.state.config.goHome;
     if (goHomeAction) {
       const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
@@ -317,6 +331,9 @@ class RvcOperationalStateServerBase extends Base.enable({
     } else {
       logger.warn("GoHome command received but no goHome action configured");
     }
+    // Else docking reads as a between-rooms gap and fires the next room. After
+    // the call, it throws while HA is unreachable and the job goes on.
+    endCleaningSession(this.agent);
 
     return {
       commandResponseState: {

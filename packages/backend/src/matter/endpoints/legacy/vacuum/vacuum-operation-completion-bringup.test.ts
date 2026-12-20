@@ -200,7 +200,8 @@ describe("vacuum controller start", () => {
     await controllerStart(endpoint);
     await haState(endpoint, "docked");
 
-    expect(operationalState(endpoint)).toBe(OperationalState.Docked);
+    // held until HA confirms the start (#595)
+    expect(operationalState(endpoint)).toBe(OperationalState.Running);
     expect(seen).toEqual([]);
   });
 });

@@ -134,6 +134,13 @@ async function writeRegistry(
   }
 }
 
+// setStateOf drops equal values, also when both came in one millisecond
+function freshTimestamp(previous: string): string {
+  const now = Date.now();
+  const stamp = new Date(now).toISOString();
+  return stamp === previous ? new Date(now + 1).toISOString() : stamp;
+}
+
 async function writeState(
   endpoint: Endpoint,
   state?: HomeAssistantEntityState,
@@ -149,10 +156,9 @@ async function writeState(
     await endpoint.setStateOf(HomeAssistantEntityBehavior, {
       entity: {
         ...current,
-        // a re-push needs a new last_updated, setStateOf drops equal values
         state: state ?? {
           ...current.state,
-          last_updated: new Date().toISOString(),
+          last_updated: freshTimestamp(current.state.last_updated),
         },
       },
     });

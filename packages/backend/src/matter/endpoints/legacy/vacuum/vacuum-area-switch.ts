@@ -12,6 +12,7 @@ import { IdentifyServer } from "../../../behaviors/identify-server.js";
 import { PlugOnOffServer } from "../../../behaviors/on-off-server.js";
 import { EntityEndpoint } from "../../entity-endpoint.js";
 import { updateEntityState } from "../../update-entity-state.js";
+import { getVacuumStartError } from "./behaviors/vacuum-readiness.js";
 import {
   dispatchRoomClean,
   getEntityState,
@@ -69,6 +70,10 @@ export class VacuumAreaSwitchEndpoint extends EntityEndpoint {
         momentary: true,
         turnOn: (_value, agent) => {
           const ha = agent.get(HomeAssistantEntityBehavior);
+          const reason = getVacuumStartError(ha.entity.state, agent);
+          if (reason) {
+            throw new StatusResponseError(reason, StatusCode.Failure);
+          }
           // Dispatch from the creation-time snapshot: live state gets
           // overwritten with raw HA attributes, which lack injected rooms.
           const { action } = dispatchRoomClean(

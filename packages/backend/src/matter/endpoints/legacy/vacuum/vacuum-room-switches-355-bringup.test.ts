@@ -242,6 +242,8 @@ function fakeLogger(): Logger {
 let dir: string;
 let seq = 0;
 let calls: HomeAssistantAction[];
+// entities behind the mapping, none unless a test sets them
+let mappedStates: Record<string, unknown>;
 const servers: ServerNode[] = [];
 const managers: BridgeEndpointManager[] = [];
 
@@ -257,7 +259,7 @@ function makeEnv(provider: BridgeDataProvider): Environment {
     // biome-ignore lint/suspicious/noExplicitAny: test stub
   } as any);
   env.set(EntityStateProvider, {
-    getState: () => undefined,
+    getState: (id: string) => mappedStates[id],
     getNumericState: () => null,
     getBatteryPercent: () => null,
     // biome-ignore lint/suspicious/noExplicitAny: test stub
@@ -352,6 +354,7 @@ const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "hamh-rs355-"));
   calls = [];
+  mappedStates = {};
 });
 
 afterEach(async () => {
@@ -478,6 +481,68 @@ describe("vacuum room switches (#355)", () => {
       onOff = (agent as any).onOff.state.onOff;
     });
     expect(onOff).toBe(false);
+  });
+
+  describe("readiness (#595)", () => {
+    const READY = "sensor.robot_ready";
+
+    async function kitchenSwitch(readiness: string, mapped: boolean) {
+      mappedStates[READY] = {
+        entity_id: READY,
+        state: readiness,
+        attributes: {},
+        last_changed: "2026-01-01T00:00:00",
+      };
+      const ha = makeHa();
+      const mapping = new FakeMappingStorage();
+      mapping.put("bridge-355", {
+        entityId: VACUUM,
+        vacuumRoomSwitches: true,
+        ...(mapped ? { readinessEntity: READY } : {}),
+      });
+      const manager = await buildManager(ha, mapping);
+      await manager.refreshDevices();
+      const kitchen = switchEndpoints(manager).find((s) => s.areaId === 16)!;
+      await kitchen.construction.ready;
+      return {
+        turnOn: async () =>
+          kitchen.act((agent) => {
+            // biome-ignore lint/suspicious/noExplicitAny: drive the cluster
+            (agent as any).onOff.on();
+          }),
+        // biome-ignore lint/suspicious/noExplicitAny: read cluster state
+        isOn: () => (kitchen.state as any).onOff.onOff,
+        vacuumState: (state: string) =>
+          kitchen.updateStates({
+            [VACUUM]: { ...ha.states[VACUUM], state },
+          }),
+      };
+    }
+
+    it("fails with the reason while the robot cannot start", async () => {
+      const kitchen = await kitchenSwitch("bin_full", true);
+      await expect(kitchen.turnOn()).rejects.toThrow("bin full");
+      expect(calls).toEqual([]);
+      expect(kitchen.isOn()).toBe(false);
+    });
+
+    it("goes by what the vacuum does now", async () => {
+      const kitchen = await kitchenSwitch("ready", true);
+      await kitchen.vacuumState("returning");
+      await expect(kitchen.turnOn()).rejects.toThrow("Vacuum is returning");
+      expect(calls).toEqual([]);
+
+      await kitchen.vacuumState("docked");
+      await kitchen.turnOn();
+      expect(calls).toHaveLength(1);
+    });
+
+    it("starts as before without a readiness sensor", async () => {
+      const kitchen = await kitchenSwitch("bin_full", false);
+      await kitchen.vacuumState("returning");
+      await kitchen.turnOn();
+      expect(calls).toHaveLength(1);
+    });
   });
 
   it("without the flag: only the vacuum mounts, no switches", async () => {

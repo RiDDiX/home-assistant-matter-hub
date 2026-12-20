@@ -1,6 +1,6 @@
 import type { HomeAssistantEntityInformation } from "@home-assistant-matter-hub/common";
-import { Logger } from "@matter/general";
-import type { Agent } from "@matter/main";
+import { Logger, Seconds, type Timer } from "@matter/general";
+import type { Agent, Endpoint } from "@matter/main";
 import {
   RvcRunModeServer as Base,
   RvcOperationalStateBehavior,
@@ -13,8 +13,10 @@ import { EntityStateProvider } from "../../services/bridges/entity-state-provide
 import type { HomeAssistantAction } from "../../services/home-assistant/home-assistant-actions.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
 import { trimToLength } from "../../utils/trim-to-length.js";
+import { updateEntityState } from "../endpoints/update-entity-state.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import { inferCleanedAreaProgress } from "./infer-cleaned-area-progress.js";
+import { commandFromAlexa } from "./level-control-server.js";
 import { clampCurrentMode } from "./utils/clamp-current-mode.js";
 import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
 
@@ -102,14 +104,17 @@ export interface CleaningSession {
   /** Cumulative cleaned area (m2) at clean start, so a lifetime sensor maps
    *  to per-clean progress (#368). null when no cleanedAreaEntity is set. */
   cleanedAreaBaseline: number | null;
-  /** Controller selection hidden while a clean started outside Matter runs,
-   *  put back when it ends (#492). */
+  /** Controller selection hidden while a clean started outside Matter or by
+   *  Alexa runs, put back when it ends (#492). */
   parkedAreas: number[];
   /** HA reported cleaning last, or a controller start is on its way. A
    *  late cleaning update after a controller stop is not a new clean. */
   haCleaning: boolean;
   /** The call of a controller start HA has not reported cleaning for yet. */
   startAction?: HomeAssistantAction;
+  /** When startAction went out, only while that start is held against an HA
+   *  that still says idle or docked (#595). */
+  startedAt?: number;
   /** Run mode before HA reported unavailable or unknown, so the update
    *  after the blip compares against it instead of the offline Idle. */
   modeBeforeOffline?: number;
@@ -132,7 +137,36 @@ function resetSession(s: CleaningSession, activeAreas: number[] = []) {
   s.wholeHome = false;
 }
 
-const idleOperationalStates = new Set<number>([
+/** HA can take 15 s to report cleaning, mop washing robots even longer. */
+const startHold = Seconds(30);
+
+/**
+ * How much longer a controller start counts as running while HA still says
+ * idle or docked, 0 when HA decides. HA pushes the old state again whenever
+ * a mapped entity changes, for example the clean mode Apple sets right
+ * before its start (#595).
+ */
+export function pendingStartMs(endpoint: object, haState: string): number {
+  const s = getSession(endpoint);
+  if (!s.startAction || s.observedCleaning || s.startedAt === undefined) {
+    return 0;
+  }
+  if (haState !== "idle" && haState !== "docked") return 0;
+  return Math.max(0, s.startedAt + startHold - Date.now());
+}
+
+/**
+ * HA may have nothing new to send, so push its state again for the run mode
+ * and the operational state server. The session stays, a robot that washes its
+ * mop first reports cleaning later.
+ */
+export function endStartHold(endpoint: Endpoint) {
+  const s = getSession(endpoint);
+  s.startedAt = undefined;
+  if (!s.observedCleaning) updateEntityState(endpoint).catch(() => {});
+}
+
+export const idleOperationalStates = new Set<number>([
   RvcOperationalState.OperationalState.Stopped,
   RvcOperationalState.OperationalState.Charging,
   RvcOperationalState.OperationalState.Docked,
@@ -214,6 +248,7 @@ function saveStartState(s: CleaningSession, agent: Agent): () => void {
 // biome-ignore lint/correctness/noUnusedVariables: Biome thinks this is unused, but it's used by the function below
 class RvcRunModeServerBase extends Base {
   declare state: RvcRunModeServerBase.State;
+  declare internal: RvcRunModeServerBase.Internal;
 
   override async initialize() {
     // supportedModes and currentMode are set via .set() before initialize,
@@ -255,11 +290,13 @@ class RvcRunModeServerBase extends Base {
     if (target === startTarget) this.abandonStart();
   }
 
-  /** A start that never ran: nothing was cleaned, show no rooms. */
+  /** A start that never ran: show no rooms, or the queue's cleaned ones. */
   private abandonStart() {
     const s = getSession(this.endpoint);
-    resetSession(s);
+    // Clears the current area first, that room never ran and is Skipped
     this.clearAreaProgress();
+    if (s.completedAreas.size > 0) this.finalizeProgressOnStop();
+    resetSession(s);
     s.haCleaning = false;
     s.startAction = undefined;
     this.restoreParkedAreas();
@@ -268,7 +305,30 @@ class RvcRunModeServerBase extends Base {
   /** Dispatch a start and remember its call for dropFailedStart. */
   private dispatchStart(action: HomeAssistantAction) {
     this.agent.get(HomeAssistantEntityBehavior).callAction(action);
-    getSession(this.endpoint).startAction = action;
+    const s = getSession(this.endpoint);
+    s.startAction = action;
+    s.startedAt = undefined;
+  }
+
+  /**
+   * Hold a controller start, see pendingStartMs. Only while the robot shows
+   * Running, a returning one keeps its own state and the run mode must match.
+   * A job HA confirmed before this start ends when HA says so.
+   */
+  private holdStart(running: boolean) {
+    const s = getSession(this.endpoint);
+    if (running && !s.observedCleaning) s.startedAt = Date.now();
+    this.internal.startHold ??= this.reactorTimer(
+      "rvc-start-hold",
+      startHold,
+      this.startHoldExpired,
+      { offline: true },
+    );
+    this.internal.startHold.start();
+  }
+
+  private startHoldExpired() {
+    endStartHold(this.endpoint);
   }
 
   /**
@@ -308,12 +368,16 @@ class RvcRunModeServerBase extends Base {
     const previousMode = s.modeBeforeOffline ?? this.state.currentMode;
     const newMode = this.state.config.getCurrentMode(entity.state, this.agent);
     const offline = ["unavailable", "unknown"].includes(entity.state.state);
+    const startHeld =
+      newMode === RvcSupportedRunMode.Idle &&
+      this.state.currentMode !== RvcSupportedRunMode.Idle &&
+      pendingStartMs(this.endpoint, entity.state.state) > 0;
 
     applyPatchState(
       this.state,
       {
-        currentMode: newMode,
         // undefined skips the write, the room modes stay while offline
+        currentMode: startHeld ? undefined : newMode,
         supportedModes: offline
           ? undefined
           : this.state.config.getSupportedModes(entity.state, this.agent),
@@ -328,6 +392,7 @@ class RvcRunModeServerBase extends Base {
     }
     s.modeBeforeOffline = undefined;
     this.renameAreas(entity.state);
+    if (startHeld) return;
 
     // An error before HA ever reported cleaning: the start never ran
     if (
@@ -374,8 +439,9 @@ class RvcRunModeServerBase extends Base {
             }
             const next = s.pendingDispatches.shift();
             if (next) {
-              const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
-              homeAssistant.callAction(next.action);
+              // Not held, the dock between two rooms shows as before
+              this.dispatchStart(next.action);
+              s.observedCleaning = false;
               this.trySetCurrentArea(next.areaId);
             }
           } catch {
@@ -877,8 +943,8 @@ class RvcRunModeServerBase extends Base {
   }
 
   /**
-   * A clean started from HA, the vendor app, Alexa on/off or a room switch
-   * is not the last controller job. Keeping that job's rooms made
+   * A clean started from HA, the vendor app, Alexa or a room switch is not
+   * the last job with a selection. Keeping that job's rooms made
    * Apple Home show "cleaning 3 rooms" for a one room clean (#492).
    */
   private parkSelectedAreas() {
@@ -920,18 +986,24 @@ class RvcRunModeServerBase extends Base {
   /**
    * HA can take 15 s to report cleaning after a start. Apple Home drops its
    * own "Vacuuming" after about 10 s and shows Cleaning + Docked as "Ready,
-   * Resume Cleaning Later" until then (#496). The next HA update corrects it.
+   * Resume Cleaning Later" until then (#496). holdStart keeps it until HA
+   * confirms the start or the hold ends (#595).
    */
   private showRunning() {
+    let running = false;
     try {
       const opState = this.agent.get(RvcOperationalStateBehavior);
       if (idleOperationalStates.has(opState.state.operationalState)) {
         opState.state.operationalState =
           RvcOperationalState.OperationalState.Running;
       }
+      running =
+        opState.state.operationalState ===
+        RvcOperationalState.OperationalState.Running;
     } catch {
       // RvcOperationalState not available
     }
+    this.holdStart(running);
   }
 
   /**
@@ -1000,9 +1072,19 @@ class RvcRunModeServerBase extends Base {
     }
 
     const restore = saveStartState(s, this.agent);
-    // Apple starts its unchanged selection without re-sending it (#317)
     if (newMode !== RvcSupportedRunMode.Idle) {
-      this.restoreParkedAreas();
+      if (!commandFromAlexa(this.context, this.env)) {
+        // Apple starts its unchanged selection without re-sending it (#317)
+        this.restoreParkedAreas();
+      } else if (
+        isRoomMode(newMode) ||
+        !(s.observedCleaning || s.startAction)
+      ) {
+        // Alexa neither sees nor sets a selection (#497), an old one from Apple
+        // must not replace what it asked for. A plain start during a job starts
+        // that job's rooms again, HA paused counts as cleaning here.
+        this.parkSelectedAreas();
+      }
       s.haCleaning = true;
     }
 
@@ -1017,7 +1099,7 @@ class RvcRunModeServerBase extends Base {
         // ServiceArea not available, fall through to mode-based room cleaning
       }
       if (serviceArea && serviceArea.state.selectedAreas?.length > 0) {
-        // Snapshot selected areas before the start handler clears them
+        // Snapshot, the controller may change its selection during the job
         resetSession(
           s,
           this.orderSelectedAreas(serviceArea.state.selectedAreas),
@@ -1090,10 +1172,11 @@ class RvcRunModeServerBase extends Base {
         break;
       }
       case RvcSupportedRunMode.Idle:
-        this.endSession();
+        // Throws while HA is unreachable, the robot keeps its job then
         homeAssistant.callAction(
           this.state.config.returnToBase(void 0, this.agent),
         );
+        this.endSession();
         break;
       default:
         homeAssistant.callAction(this.state.config.pause(void 0, this.agent));
@@ -1108,6 +1191,9 @@ class RvcRunModeServerBase extends Base {
 }
 
 namespace RvcRunModeServerBase {
+  export class Internal extends Base.Internal {
+    startHold?: Timer;
+  }
   export class State extends Base.State {
     config!: RvcRunModeServerConfig;
   }
