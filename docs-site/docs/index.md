@@ -719,6 +719,12 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1050:**
+- **Vacuum start** ([#595](https://github.com/RiDDiX/home-assistant-matter-hub/issues/595)): a start from a controller stays on cleaning for up to 30 seconds until Home Assistant confirms it. Before, an update that still said docked put the tile back to docked while the robot was starting. Sending the robot home during that time now works too.
+- **Vacuum jobs**: stop and go home keep the running job when Home Assistant cannot be reached. A queued room that fails to start shows as skipped, and rooms that are already done stay done. Room switches refuse a start with the reason when the readiness sensor says no.
+- **Alexa and room selections**: a start from Alexa no longer cleans the rooms that were selected in Apple Home before. The Apple selection comes back after the job.
+- **Wedge Watchdog**: a controller that stays quiet is reconnected after 1 hour, then 2, then at most every 4 hours, before it was about every hour. Testers in [#287](https://github.com/RiDDiX/home-assistant-matter-hub/issues/287) no longer saw the stuck "Updating" tile on iOS 27, so most setups can leave the setting off.
+
 **v2.2.0-alpha.1049:**
 - **Login limits** ([#594](https://github.com/RiDDiX/home-assistant-matter-hub/issues/594)): Settings now refuses a username or password with more than 256 characters, line breaks or control characters. Before, a far too long login or one with such characters could be saved and lock you out of the web UI. A login that is already saved keeps working as before.
 - **Failed loads**: the dashboard and the health page now show why loading failed. The bridge pages show that the bridges could not be loaded, before they said that the bridge was not found or opened an empty form.
