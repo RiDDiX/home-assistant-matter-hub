@@ -3,10 +3,11 @@ import type { HomeAssistantClient } from "./home-assistant-client.js";
 import { LockAttribution } from "./lock-attribution.js";
 
 function setup(entities = ["lock.example"]) {
-  const send = vi.fn(async (message: { type: string }) =>
-    message.type === "lock_attribution/capabilities"
-      ? { version: 1, entities }
-      : { accepted: true },
+  const send = vi.fn(
+    async (message: { type: string }): Promise<unknown> =>
+      message.type === "lock_attribution/capabilities"
+        ? { version: 1, entities }
+        : { accepted: true },
   );
   const debug = vi.fn();
   const client = {
@@ -285,5 +286,30 @@ describe("pending lock attribution delivery", () => {
       { context_id: "ctx-B", action: "lock.lock", source: "Controller B" },
       { context_id: "ctx-A", action: "lock.unlock", source: "Controller A" },
     ]);
+  });
+});
+
+describe("connector response compatibility", () => {
+  it.each([
+    { accepted: true, pending: true },
+    { accepted: true, pending: "yes" },
+    { accepted: false, pending: "yes" },
+    { pending: true },
+  ])("does not retry or accept a malformed response %j", async (response) => {
+    const { handoff, send } = setup();
+    send.mockImplementation(async (message) =>
+      message.type === "lock_attribution/capabilities"
+        ? { version: 1, entities: ["lock.example"] }
+        : response,
+    );
+    expect(
+      await handoff.report(
+        "lock.example",
+        "lock.unlock",
+        "ctx",
+        "Custom Controller",
+      ),
+    ).toBe(false);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 });

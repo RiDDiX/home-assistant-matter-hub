@@ -99,7 +99,11 @@ export class LockAttribution {
         Math.min(this.client.messageTimeoutMs, 5000, deadline - Date.now()),
       );
       if (!sameSession()) return false;
-      if (response?.accepted === true) return true;
+      if (
+        response?.accepted === true &&
+        (response.pending === undefined || response.pending === false)
+      )
+        return true;
       if (response?.accepted !== false || response.pending !== true) {
         this.debug(`Lock attribution report not accepted for ${entityId}`);
         return false;
