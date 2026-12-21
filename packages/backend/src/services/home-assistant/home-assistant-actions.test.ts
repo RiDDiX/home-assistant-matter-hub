@@ -840,6 +840,65 @@ describe("automatic source handoff", () => {
       vi.useRealTimers();
     }
   });
+  it("waits for lock confirmation by repeating metadata, never the lock service", async () => {
+    vi.useFakeTimers();
+    const sent: Record<string, unknown>[] = [];
+    let reports = 0;
+    const { actions } = makeActions(async (message) => {
+      sent.push(message);
+      if (message.type === "call_service")
+        return { context: { id: "pending-operation" } };
+      if (message.type === "lock_attribution/capabilities")
+        return { version: 1, entities: ["lock.front"] };
+      if (message.type === "lock_attribution/report") {
+        reports++;
+        return reports < 3
+          ? { accepted: false, pending: true }
+          : { accepted: true };
+      }
+      return {};
+    });
+    try {
+      actions.call(
+        {
+          action: "lock.unlock",
+          source: "Arbitrary Controller",
+          data: { code: "123456" },
+        },
+        "lock.front",
+      );
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(
+        sent.filter((message) => message.type === "call_service"),
+      ).toHaveLength(1);
+      const metadata = sent.filter(
+        (message) => message.type === "lock_attribution/report",
+      );
+      expect(metadata).toHaveLength(3);
+      expect(
+        metadata.every(
+          (message) => JSON.stringify(message) === JSON.stringify(metadata[0]),
+        ),
+      ).toBe(true);
+      expect(metadata[0]).toEqual({
+        type: "lock_attribution/report",
+        version: 1,
+        entity_id: "lock.front",
+        action: "lock.unlock",
+        context_id: "pending-operation",
+        source: "Arbitrary Controller",
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(
+        sent.filter((message) => message.type === "call_service"),
+      ).toHaveLength(1);
+      expect(
+        sent.filter((message) => message.type === "lock_attribution/report"),
+      ).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("does not send attribution after a rejected service call", async () => {
     vi.useFakeTimers();
     const sent: string[] = [];

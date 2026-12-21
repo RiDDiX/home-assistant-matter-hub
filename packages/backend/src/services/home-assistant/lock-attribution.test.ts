@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HomeAssistantClient } from "./home-assistant-client.js";
 import { LockAttribution } from "./lock-attribution.js";
 
@@ -153,5 +153,137 @@ describe("lock attribution support diagnostics", () => {
     expect(debug).toHaveBeenCalledWith(
       "Lock attribution report not accepted for lock.example",
     );
+  });
+});
+
+describe("pending lock attribution delivery", () => {
+  afterEach(() => vi.useRealTimers());
+
+  function pendingSetup() {
+    vi.useFakeTimers();
+    const state = setup();
+    const reports = vi.fn(async () => ({ accepted: false, pending: true }));
+    state.send.mockImplementation(async (message) =>
+      message.type === "lock_attribution/capabilities"
+        ? { version: 1, entities: ["lock.example"] }
+        : reports(),
+    );
+    return { ...state, reports };
+  }
+
+  it("retries only metadata for the same context until confirmation", async () => {
+    const { handoff, send, reports } = pendingSetup();
+    reports.mockResolvedValueOnce({ accepted: false, pending: true });
+    reports.mockResolvedValueOnce({ accepted: true, pending: false });
+    const result = handoff.report(
+      "lock.example",
+      "lock.unlock",
+      "ctx-A",
+      "Any Controller",
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await result).toBe(true);
+    const requests = send.mock.calls.map(([message]) => message);
+    expect(requests.map((message) => message.type)).toEqual([
+      "lock_attribution/capabilities",
+      "lock_attribution/report",
+      "lock_attribution/report",
+    ]);
+    expect(requests[1]).toEqual(requests[2]);
+    expect(requests[1]).toMatchObject({
+      context_id: "ctx-A",
+      source: "Any Controller",
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reports).toHaveBeenCalledTimes(2);
+  });
+
+  it("expires the confirmation wait without retrying a physical command", async () => {
+    const { handoff, send, reports } = pendingSetup();
+    const result = handoff.report(
+      "lock.example",
+      "lock.unlock",
+      "ctx-A",
+      "Controller",
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await result).toBe(false);
+    expect(reports).toHaveBeenCalledTimes(60);
+    expect(
+      send.mock.calls.every(([message]) =>
+        message.type.startsWith("lock_attribution/"),
+      ),
+    ).toBe(true);
+  });
+
+  it.each([
+    "reconnect",
+    "replacement",
+    "offline",
+  ])("abandons pending metadata on %s", async (change) => {
+    const { handoff, client, reports } = pendingSetup();
+    const result = handoff.report(
+      "lock.example",
+      "lock.unlock",
+      "ctx-A",
+      "Controller",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    if (change === "reconnect") client.runningSince++;
+    else if (change === "replacement")
+      client.connection = { ...client.connection };
+    else Object.assign(client, { haRunning: false });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await result).toBe(false);
+    expect(reports).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops after a transport failure while waiting for confirmation", async () => {
+    const { handoff, reports } = pendingSetup();
+    reports.mockResolvedValueOnce({ accepted: false, pending: true });
+    reports.mockRejectedValueOnce(new Error("timed out"));
+    const result = handoff.report(
+      "lock.example",
+      "lock.unlock",
+      "ctx-A",
+      "Controller",
+    );
+    const checked = expect(result).rejects.toThrow("timed out");
+    await vi.advanceTimersByTimeAsync(500);
+    await checked;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reports).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not attach pending metadata to a subsequent unrelated operation", async () => {
+    const { handoff, send, reports } = pendingSetup();
+    reports.mockResolvedValueOnce({ accepted: false, pending: true });
+    reports.mockResolvedValueOnce({ accepted: true, pending: false });
+    reports.mockResolvedValueOnce({ accepted: false, pending: false });
+    const first = handoff.report(
+      "lock.example",
+      "lock.unlock",
+      "ctx-A",
+      "Controller A",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      await handoff.report(
+        "lock.example",
+        "lock.lock",
+        "ctx-B",
+        "Controller B",
+      ),
+    ).toBe(true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await first).toBe(false);
+    const requests = send.mock.calls.filter(
+      ([message]) => message.type === "lock_attribution/report",
+    );
+    expect(requests.map(([message]) => message)).toMatchObject([
+      { context_id: "ctx-A", action: "lock.unlock", source: "Controller A" },
+      { context_id: "ctx-B", action: "lock.lock", source: "Controller B" },
+      { context_id: "ctx-A", action: "lock.unlock", source: "Controller A" },
+    ]);
   });
 });

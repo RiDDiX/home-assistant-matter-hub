@@ -74,28 +74,43 @@ export class LockAttribution {
       this.debug(`Lock attribution capability not advertised for ${entityId}`);
       return false;
     }
-    // Never deliver an old operation through a replacement HA session.
-    if (
-      !available() ||
-      generation !== this.client.runningSince ||
-      connection !== this.client.connection
-    )
-      return false;
-    const response = await sendHaMessage<{ accepted: boolean }>(
-      connection,
-      {
-        type: "lock_attribution/report",
-        version: 1,
-        entity_id: entityId,
-        action,
-        context_id: contextId,
-        source: source.trim(),
-      },
-      Math.min(this.client.messageTimeoutMs, 5000),
-    );
-    const accepted = response?.accepted === true;
-    if (!accepted)
-      this.debug(`Lock attribution report not accepted for ${entityId}`);
-    return accepted;
+    // Retry metadata only when the receiver explicitly identifies a pending
+    // exact operation. A rejection, timeout or replacement session is final.
+    const deadline = Date.now() + 30_000;
+    const sameSession = () =>
+      available() &&
+      generation === this.client.runningSince &&
+      connection === this.client.connection;
+    const payload = {
+      type: "lock_attribution/report",
+      version: 1,
+      entity_id: entityId,
+      action,
+      context_id: contextId,
+      source: source.trim(),
+    };
+    while (sameSession() && Date.now() < deadline) {
+      const response = await sendHaMessage<{
+        accepted: boolean;
+        pending?: boolean;
+      }>(
+        connection,
+        payload,
+        Math.min(this.client.messageTimeoutMs, 5000, deadline - Date.now()),
+      );
+      if (!sameSession()) return false;
+      if (response?.accepted === true) return true;
+      if (response?.accepted !== false || response.pending !== true) {
+        this.debug(`Lock attribution report not accepted for ${entityId}`);
+        return false;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await new Promise<void>((resolve) =>
+        setTimeout(resolve, Math.min(500, remaining)),
+      );
+    }
+    this.debug(`Lock attribution confirmation wait ended for ${entityId}`);
+    return false;
   }
 }

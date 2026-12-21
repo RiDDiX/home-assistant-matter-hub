@@ -55,8 +55,20 @@ Reject conflicting replay; identical replay may return accepted without a new ev
 The service operation can finish before this report arrives. Retain a bounded,
 short-lived context-to-acknowledged-operation map (recommended 120 seconds, at most
 256 records). A successful HA service response alone is not hardware confirmation;
-the receiver owns that confirmation. If the operation is still pending, return
-false; version 1 does not queue or retry reports. Missing evidence remains unknown.
+the receiver owns that confirmation. If the exact operation exists but its hardware
+acknowledgement is still pending,
+return `{"accepted":false,"pending":true}`. Only use `pending` after validating the
+caller, entity, action and exact context against that in-flight operation. Unknown,
+failed, expired, ambiguous or conflicting operations return `{"accepted":false}`
+without `pending`; never treat a missing operation as pending.
+
+Matter Hub retries only an explicitly pending metadata report every 500 ms, for at
+most 30 seconds after capability discovery. Each attempt retains the identical
+context, entity, action and source. Stop on acceptance, terminal rejection,
+transport error, timeout, disconnect or session replacement. Legacy receivers that
+return only `accepted:false` retain their existing terminal-rejection behavior.
+Identical accepted replays must not emit another activity event. Missing evidence
+remains unknown; this bounded wait does not guarantee delivery after an outage.
 
 The original service call retains its existing `code` field. No PIN, PIN hash,
 Matter Hub stored username, or credential data is included in the report. Resolve
@@ -64,7 +76,8 @@ the person from the receiver's existing named credentials while processing that
 original command; retain no full PIN in attribution metadata. Preserve existing
 Companion App/keypad attribution. A source label must never replace the person.
 
-Delivery is best effort with a 5-second maximum timeout. A refusal, disconnect,
+Delivery is best effort with a 5-second maximum timeout per request, additionally
+bounded by the remaining 30-second confirmation window. A refusal, disconnect,
 missing context, or timeout must not repeat the physical command, change its
 success result, or apply attribution to a subsequent operation. No delivery is
 attempted after a failed service call or for commands rejected by the Matter PIN gate.
