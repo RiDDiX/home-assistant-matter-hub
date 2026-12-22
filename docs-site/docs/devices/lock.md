@@ -19,6 +19,8 @@ Home Assistant `lock` entities are mapped to Matter **DoorLock** devices with PI
 
 ### Door Position Sensor
 
+New in v2.2.0-alpha.1051. Earlier versions, including Stable up to v2.1.2, do not have it.
+
 In the lock's entity mapping, select a **Door contact sensor** (`doorPositionEntity`). The bridge adds Matter's Door Position Sensor feature to that lock endpoint. The sensor's `on` and `off` states report an open or closed door through `DoorState`. A missing or unavailable reading reports an unknown position.
 
 The lock's state still comes from the lock entity. The sensor can also keep its own Matter endpoint.
