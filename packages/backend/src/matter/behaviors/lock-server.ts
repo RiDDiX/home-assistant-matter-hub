@@ -1,5 +1,6 @@
 import type { HomeAssistantEntityInformation } from "@home-assistant-matter-hub/common";
 import { Logger, Seconds, Time, type Timer, Timestamp } from "@matter/general";
+import { Behavior } from "@matter/main";
 import { DoorLockServer as Base } from "@matter/main/behaviors";
 import { DoorLock } from "@matter/main/clusters";
 import {
@@ -8,6 +9,7 @@ import {
   StatusCode,
   StatusResponseError,
 } from "@matter/main/types";
+import { EntityStateProvider } from "../../services/bridges/entity-state-provider.js";
 import {
   type HomeAssistantAction,
   HomeAssistantActions,
@@ -26,6 +28,116 @@ export interface LockServerConfig {
   lock: ValueSetter<void>;
   unlock: ValueSetter<void>;
   unlatch?: ValueSetter<void>;
+}
+
+const autoRelockAttribute = { attributes: { autoRelockTime: true } } as const;
+const ContactLockServer =
+  Base.with("DoorPositionSensor").enable(autoRelockAttribute);
+
+/** Implements the controller's relock setting only for locks with a contact. */
+export class LockAfterClosing extends Behavior {
+  static override readonly id = "lockAfterClosing";
+  static override readonly early = true;
+  declare internal: LockAfterClosing.Internal;
+  declare state: LockAfterClosing.State;
+
+  private get lockType() {
+    return this.endpoint.behaviors.supported
+      .doorLock as typeof ContactLockServer;
+  }
+
+  override async initialize() {
+    const lock = await this.agent.load(this.lockType);
+    this.reactTo(lock.events.doorState$Changed, this.doorStateChanged);
+    this.reactTo(lock.events.lockState$Changed, this.lockStateChanged);
+    this.reactTo(lock.events.autoRelockTime$Changed, this.cancelPendingLock);
+  }
+
+  private doorStateChanged(
+    position: DoorLock.DoorState | null,
+    previous: DoorLock.DoorState | null,
+  ) {
+    if (position !== DoorLock.DoorState.DoorClosed) {
+      this.cancelPendingLock();
+      return;
+    }
+    const lock = this.agent.get(this.lockType);
+    const delay = lock.state.autoRelockTime;
+    if (
+      previous !== DoorLock.DoorState.DoorOpen ||
+      !delay ||
+      lock.state.lockState !== LockState.Unlocked ||
+      lock.internal.autoRelockTimer?.isRunning
+    ) {
+      return;
+    }
+
+    // Share the existing timer slot so a later lock or unlock command can
+    // cancel this timer, and an explicit UnlockWithTimeout keeps precedence.
+    const timer = this.reactorTimer(
+      "lock after door closes",
+      Seconds(delay),
+      this.lockIfStillClosed,
+      { lock: true },
+    );
+    this.internal.pending = timer;
+    lock.internal.autoRelockTimer = timer.start();
+  }
+
+  private lockStateChanged(state: DoorLock.LockState | null) {
+    if (state !== LockState.Unlocked) {
+      this.cancelPendingLock();
+    }
+  }
+
+  private cancelPendingLock() {
+    const timer = this.internal.pending;
+    if (!timer) return;
+
+    const { internal } = this.agent.get(this.lockType);
+    if (internal.autoRelockTimer === timer) {
+      internal.autoRelockTimer = undefined;
+    }
+    timer.stop();
+    this.internal.pending = undefined;
+  }
+
+  private lockIfStillClosed() {
+    const lock = this.agent.get(this.lockType);
+    if (lock.internal.autoRelockTimer !== this.internal.pending) return;
+    this.cancelPendingLock();
+    const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
+    const contactId = homeAssistant.state.mapping?.doorPositionEntity;
+    const states = this.env.get(EntityStateProvider);
+    const actions = this.env.get(HomeAssistantActions);
+
+    // The HA registry sees changes before the Matter endpoint's debounced
+    // report, so recheck it immediately before sending the command.
+    if (
+      !contactId ||
+      !lock.state.autoRelockTime ||
+      states.getState(contactId)?.state !== "off" ||
+      states.getState(homeAssistant.entityId)?.state !== "unlocked" ||
+      actions.available === false ||
+      actions.isTargetBlocked?.(homeAssistant.entityId)
+    ) {
+      return;
+    }
+    actions.call(
+      this.state.config.lock(undefined, this.agent),
+      homeAssistant.entityId,
+    );
+  }
+}
+
+export namespace LockAfterClosing {
+  export class State extends Behavior.State {
+    config!: LockServerConfig;
+  }
+
+  export class Internal {
+    pending?: Timer;
+  }
 }
 
 // Apple Home and other Matter controllers may pass credentialIndex 0 in the
@@ -609,8 +721,20 @@ function plainLockState(
   entity: HomeAssistantEntityInformation,
   agent: Base["agent"],
 ) {
+  const contactId = agent.get(HomeAssistantEntityBehavior).state.mapping
+    ?.doorPositionEntity;
+  const contactState = contactId
+    ? agent.env.maybeGet(EntityStateProvider)?.getState(contactId)?.state
+    : undefined;
+  const doorState =
+    contactState === "on"
+      ? DoorLock.DoorState.DoorOpen
+      : contactState === "off"
+        ? DoorLock.DoorState.DoorClosed
+        : null;
   return {
     lockState: config.getLockState(entity.state, agent),
+    ...(contactId && { doorState }),
     lockType: DoorLock.LockType.DeadBolt,
     operatingMode: DoorLock.OperatingMode.Normal,
     actuatorEnabled: true,
@@ -972,12 +1096,25 @@ namespace LockServerWithPinBase {
 }
 
 /** Plain lock/unlock without PIN, see LockServerBase. */
-export function LockServer(config: LockServerConfig) {
+export function LockServer(config: LockServerConfig, doorPosition = false) {
+  if (doorPosition) {
+    return LockServerBase.with("DoorPositionSensor")
+      .enable(autoRelockAttribute)
+      .set({ config, autoRelockTime: 0 });
+  }
   return LockServerBase.set({ config });
 }
 
 /** Unbolting without PIN, see LockServerWithUnboltBase. */
-export function LockServerWithUnbolt(config: LockServerConfig) {
+export function LockServerWithUnbolt(
+  config: LockServerConfig,
+  doorPosition = false,
+) {
+  if (doorPosition) {
+    return LockServerWithUnboltBase.with("Unbolting", "DoorPositionSensor")
+      .enable(autoRelockAttribute)
+      .set({ config, autoRelockTime: 0 });
+  }
   return LockServerWithUnboltBase.set({ config });
 }
 
@@ -986,7 +1123,20 @@ export function LockServerWithUnbolt(config: LockServerConfig) {
  * so Matter controllers prompt for the PIN before remote unlock. Voice
  * unlock stays disabled by Google policy for Matter locks.
  */
-export function LockServerWithPin(config: LockServerConfig) {
+export function LockServerWithPin(
+  config: LockServerConfig,
+  doorPosition = false,
+) {
+  if (doorPosition) {
+    return LockServerWithPinBase.with(
+      "User",
+      "PinCredential",
+      "CredentialOverTheAirAccess",
+      "DoorPositionSensor",
+    )
+      .enable(autoRelockAttribute)
+      .set({ config, autoRelockTime: 0 });
+  }
   return LockServerWithPinBase.set({ config });
 }
 
@@ -1180,6 +1330,20 @@ namespace LockServerWithPinAndUnboltBase {
  * Creates a LockServer with PIN credential + Unbolting support.
  * Used when the HA lock entity supports the OPEN feature (unlatch).
  */
-export function LockServerWithPinAndUnbolt(config: LockServerConfig) {
+export function LockServerWithPinAndUnbolt(
+  config: LockServerConfig,
+  doorPosition = false,
+) {
+  if (doorPosition) {
+    return LockServerWithPinAndUnboltBase.with(
+      "User",
+      "PinCredential",
+      "CredentialOverTheAirAccess",
+      "Unbolting",
+      "DoorPositionSensor",
+    )
+      .enable(autoRelockAttribute)
+      .set({ config, autoRelockTime: 0 });
+  }
   return LockServerWithPinAndUnboltBase.set({ config });
 }

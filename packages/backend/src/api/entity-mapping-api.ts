@@ -90,6 +90,7 @@ export function entityMappingApi(
       roomEntities: body.roomEntities,
       disableLockPin: body.disableLockPin,
       lockWithoutPin: body.lockWithoutPin,
+      doorPositionEntity: body.doorPositionEntity,
       lockUsercodeService: body.lockUsercodeService,
       lockUsercodeSlot: body.lockUsercodeSlot,
       lockPinMinLength: body.lockPinMinLength,

@@ -159,6 +159,7 @@ export function EntityMappingDialog({
   const [roomEntities, setRoomEntities] = useState<string[]>([]);
   const [disableLockPin, setDisableLockPin] = useState(false);
   const [lockWithoutPin, setLockWithoutPin] = useState(false);
+  const [doorPositionEntity, setDoorPositionEntity] = useState("");
   const [lockUsercodeService, setLockUsercodeService] = useState("");
   const [lockUsercodeSlot, setLockUsercodeSlot] = useState("");
   const [lockPinMinLength, setLockPinMinLength] = useState("");
@@ -270,6 +271,7 @@ export function EntityMappingDialog({
       setRoomEntities(currentMapping?.roomEntities || []);
       setDisableLockPin(currentMapping?.disableLockPin || false);
       setLockWithoutPin(currentMapping?.lockWithoutPin || false);
+      setDoorPositionEntity(currentMapping?.doorPositionEntity || "");
       setLockUsercodeService(currentMapping?.lockUsercodeService || "");
       setLockUsercodeSlot(
         currentMapping?.lockUsercodeSlot != null
@@ -456,6 +458,7 @@ export function EntityMappingDialog({
           customServiceAreas.length > 0 ? customServiceAreas : undefined,
         disableLockPin: disableLockPin || undefined,
         lockWithoutPin: lockWithoutPin || undefined,
+        doorPositionEntity: doorPositionEntity.trim() || undefined,
         lockUsercodeService: lockUsercodeService.trim() || undefined,
         lockUsercodeSlot: parseUsercodeSlot(lockUsercodeSlot),
         lockPinMinLength: parsePinLength(lockPinMinLength),
@@ -546,6 +549,7 @@ export function EntityMappingDialog({
     roomEntities,
     disableLockPin,
     lockWithoutPin,
+    doorPositionEntity,
     lockUsercodeService,
     lockUsercodeSlot,
     lockPinMinLength,
@@ -1712,6 +1716,14 @@ export function EntityMappingDialog({
 
         {showLockPinField && (
           <>
+            <EntityAutocomplete
+              value={doorPositionEntity}
+              onChange={setDoorPositionEntity}
+              label={t("mapping.dialog.doorPositionEntity")}
+              placeholder="binary_sensor.front_door_contact"
+              helperText={t("mapping.dialog.doorPositionEntityHelp")}
+              domain="binary_sensor"
+            />
             <FormControlLabel
               control={
                 <Switch

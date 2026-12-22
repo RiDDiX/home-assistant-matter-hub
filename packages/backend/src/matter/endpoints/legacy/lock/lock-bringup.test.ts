@@ -1,13 +1,25 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { HomeAssistantEntityInformation } from "@home-assistant-matter-hub/common";
+import type {
+  HomeAssistantEntityInformation,
+  HomeAssistantEntityRegistry,
+} from "@home-assistant-matter-hub/common";
 import { Environment, VariableService } from "@matter/general";
 import { Endpoint, VendorId } from "@matter/main";
+import { DoorLock } from "@matter/main/clusters";
 import { ServerNode } from "@matter/main/node";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeDataProvider } from "../../../../services/bridges/bridge-data-provider.js";
+import { BridgeRegistry } from "../../../../services/bridges/bridge-registry.js";
+import { EntityStateProvider } from "../../../../services/bridges/entity-state-provider.js";
+import { HomeAssistantActions } from "../../../../services/home-assistant/home-assistant-actions.js";
+import type {
+  HomeAssistantRegistry,
+  HomeAssistantStates,
+} from "../../../../services/home-assistant/home-assistant-registry.js";
 import { AggregatorEndpoint } from "../../aggregator-endpoint.js";
+import { LegacyEndpoint } from "../legacy-endpoint.js";
 import { LockDevice } from "./index.js";
 
 // A DoorLock must advertise supportedOperatingModes with the mandatory
@@ -16,6 +28,7 @@ import { LockDevice } from "./index.js";
 
 let dir: string;
 let env: Environment;
+let server: ServerNode | undefined;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "hamh-lock-"));
@@ -42,7 +55,9 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await server?.close();
+  server = undefined;
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -59,27 +74,170 @@ function lockEntity(): HomeAssistantEntityInformation {
   return { entity_id: "lock.front_door", state: state as any };
 }
 
+async function mount(endpoint: Endpoint) {
+  server = await ServerNode.create({
+    // biome-ignore lint/suspicious/noExplicitAny: env valid at runtime
+    environment: env as any,
+    id: "lock-node",
+    network: { port: 0 },
+    commissioning: { passcode: 20202021, discriminator: 3840 },
+    basicInformation: { vendorId: VendorId(0xfff1), productId: 0x8000 },
+  });
+  const aggregator = new AggregatorEndpoint("aggregator");
+  await server.add(aggregator);
+  await aggregator.add(endpoint);
+  // biome-ignore lint/suspicious/noExplicitAny: inspect cluster state
+  return () => (endpoint.state as any).doorLock;
+}
+
 describe("door lock supportedOperatingModes (matter spec)", () => {
   it("brings the lock online with the mandatory alwaysSet bits set", async () => {
-    const server = await ServerNode.create({
-      // biome-ignore lint/suspicious/noExplicitAny: env valid at runtime
-      environment: env as any,
-      id: "lock-node",
-      network: { port: 0 },
-      commissioning: { passcode: 20202021, discriminator: 3840 },
-      basicInformation: { vendorId: VendorId(0xfff1), productId: 0x8000 },
-    });
-    const aggregator = new AggregatorEndpoint("aggregator");
-    await server.add(aggregator);
     const endpoint = new Endpoint(
       LockDevice({ entity: lockEntity() } as never),
       { id: "lock" },
     );
-    await aggregator.add(endpoint);
+    const doorLock = await mount(endpoint);
+    expect(doorLock().supportedOperatingModes.alwaysSet).toBe(2047);
+    expect(doorLock().featureMap.doorPositionSensor).toBe(false);
+    expect(doorLock().doorState).toBeUndefined();
+    expect(doorLock().attributeList).not.toContain(0x23);
+  });
+});
 
-    // biome-ignore lint/suspicious/noExplicitAny: inspect cluster state
-    const dl = (endpoint.state as any).doorLock;
-    expect(dl.supportedOperatingModes.alwaysSet).toBe(2047);
-    await server.close();
+describe("door position sensor", () => {
+  it.each([
+    { withPin: true, withUnbolt: true },
+    { withPin: true, withUnbolt: false },
+    { withPin: false, withUnbolt: true },
+    { withPin: false, withUnbolt: false },
+  ])("reports the contact independently (PIN: $withPin, unbolting: $withUnbolt)", async ({
+    withPin,
+    withUnbolt,
+  }) => {
+    const lockId = "lock.front_door";
+    const contactId = "binary_sensor.front_door";
+    const lockState = lockEntity().state;
+    lockState.attributes.supported_features = withUnbolt ? 1 : 0;
+    const contactState = {
+      ...lockState,
+      entity_id: contactId,
+      state: "off",
+      attributes: { device_class: "door" },
+    };
+    const states: HomeAssistantStates = {
+      [lockId]: lockState,
+      [contactId]: contactState,
+    };
+    const entities = {
+      [lockId]: { entity_id: lockId } as HomeAssistantEntityRegistry,
+      [contactId]: { entity_id: contactId } as HomeAssistantEntityRegistry,
+    };
+    const registry = {
+      areas: new Map(),
+      devices: {},
+      entities,
+      labels: [],
+      states,
+    } as unknown as HomeAssistantRegistry;
+    const call = vi.fn();
+    env.set(HomeAssistantActions, { call } as unknown as HomeAssistantActions);
+    env.set(EntityStateProvider, new EntityStateProvider(registry));
+    const endpoint = await LegacyEndpoint.create(
+      new BridgeRegistry(registry, env.get(BridgeDataProvider)),
+      lockId,
+      {
+        entityId: lockId,
+        doorPositionEntity: contactId,
+        lockWithoutPin: !withPin,
+      },
+    );
+    if (!endpoint) throw new Error("Expected a lock endpoint");
+    expect(endpoint.mappedEntityIds).toContain(contactId);
+
+    const doorLock = await mount(endpoint);
+    expect(doorLock().featureMap).toMatchObject({
+      doorPositionSensor: true,
+      pinCredential: withPin,
+      unbolting: withUnbolt,
+    });
+    expect(doorLock().doorState).toBe(DoorLock.DoorState.DoorClosed);
+    expect(doorLock().lockState).toBe(DoorLock.LockState.Locked);
+    expect(doorLock().attributeList).toContain(0x23);
+    expect(doorLock().autoRelockTime).toBe(0);
+    const changes: DoorLock.DoorState[] = [];
+    // biome-ignore lint/suspicious/noExplicitAny: observe the Matter event
+    (endpoint.events as any).doorLock.doorStateChange.on(
+      ({ doorState }: DoorLock.DoorStateChangeEvent) => {
+        changes.push(doorState);
+      },
+    );
+
+    states[contactId] = { ...contactState, state: "on" };
+    await endpoint.updateStates(states);
+    await expect
+      .poll(() => doorLock().doorState)
+      .toBe(DoorLock.DoorState.DoorOpen);
+    expect(doorLock().lockState).toBe(DoorLock.LockState.Locked);
+
+    delete states[contactId];
+    await endpoint.updateStates(states);
+    await expect.poll(() => doorLock().doorState).toBeNull();
+
+    states[contactId] = contactState;
+    await endpoint.updateStates(states);
+    await expect
+      .poll(() => doorLock().doorState)
+      .toBe(DoorLock.DoorState.DoorClosed);
+    expect(changes).toEqual([
+      DoorLock.DoorState.DoorOpen,
+      DoorLock.DoorState.DoorClosed,
+    ]);
+    expect(call).not.toHaveBeenCalled();
+
+    vi.useFakeTimers();
+    try {
+      const reportContact = async (state: string) => {
+        states[contactId] = { ...contactState, state };
+        await endpoint.updateStates(states);
+        await vi.advanceTimersByTimeAsync(100);
+      };
+      states[lockId] = { ...lockState, state: "unlocked" };
+      await reportContact("on");
+      await reportContact("off");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(call).not.toHaveBeenCalled();
+
+      await endpoint.setStateOf("doorLock", { autoRelockTime: 1 });
+      await reportContact("on");
+      await reportContact("off");
+      await reportContact("unavailable");
+      await reportContact("off");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(call).not.toHaveBeenCalled();
+
+      await reportContact("on");
+      await reportContact("off");
+      await reportContact("on");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(call).not.toHaveBeenCalled();
+
+      await reportContact("off");
+      await endpoint.setStateOf("doorLock", { autoRelockTime: 0 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(call).not.toHaveBeenCalled();
+
+      await endpoint.setStateOf("doorLock", { autoRelockTime: 1 });
+      await reportContact("on");
+      await reportContact("off");
+      expect(call).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(call).toHaveBeenCalledExactlyOnceWith(
+        { action: "lock.lock" },
+        lockId,
+      );
+      expect(doorLock().lockState).toBe(DoorLock.LockState.Unlocked);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
