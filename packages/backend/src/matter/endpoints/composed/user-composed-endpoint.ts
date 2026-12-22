@@ -112,6 +112,7 @@ export class UserComposedEndpoint extends Endpoint {
   private subEndpoints = new Map<string, Endpoint>();
   private lastStates = new Map<string, string>();
   private lastMappedStates = new Map<string, string>();
+  private lastDoorPosition?: string;
   private debouncedUpdates = new Map<
     string,
     ReturnType<
@@ -139,11 +140,13 @@ export class UserComposedEndpoint extends Endpoint {
     const parts: Endpoint[] = [];
     const subEndpointMap = new Map<string, Endpoint>();
     const mappedIds: string[] = [];
+    const doorPositionEntity = config.mapping?.doorPositionEntity;
 
     // Keep the battery entity subscribed even when it is out of the bridge filter.
     if (hasParentBattery && config.mapping?.batteryEntity) {
       mappedIds.push(config.mapping.batteryEntity);
     }
+    if (doorPositionEntity) mappedIds.push(doorPositionEntity);
 
     // Primary entity type. The parent owns the device battery, so drop
     // batteryEntity from the mapping and the battery/battery_level attributes
@@ -333,7 +336,8 @@ export class UserComposedEndpoint extends Endpoint {
       primaryEntityId,
       endpointId,
       parts,
-      mappedIds,
+      [...new Set(mappedIds)],
+      doorPositionEntity,
     );
 
     endpoint.subEndpoints = subEndpointMap;
@@ -358,6 +362,7 @@ export class UserComposedEndpoint extends Endpoint {
     id: string,
     parts: Endpoint[],
     mappedEntityIds: string[],
+    private readonly doorPositionEntity?: string,
   ) {
     super(type, { id, parts });
     this.entityId = entityId;
@@ -376,13 +381,28 @@ export class UserComposedEndpoint extends Endpoint {
       states,
       this.lastMappedStates,
     );
+    const doorPosition = this.doorPositionEntity
+      ? states[this.doorPositionEntity]?.state
+      : undefined;
+    const doorPositionChanged = doorPosition !== this.lastDoorPosition;
+    this.lastDoorPosition = doorPosition;
 
-    // Update parent (BasicInformationServer reachable state)
-    this.scheduleUpdate(this, this.entityId, states, mappedChanged);
+    // The contact drives DoorLock even if it also has its own sub-endpoint.
+    this.scheduleUpdate(
+      this,
+      this.entityId,
+      states,
+      mappedChanged || doorPositionChanged,
+    );
 
     // Update sub-endpoints with their own entity states
     for (const [entityId, sub] of this.subEndpoints) {
-      this.scheduleUpdate(sub, entityId, states);
+      this.scheduleUpdate(
+        sub,
+        entityId,
+        states,
+        doorPositionChanged && entityId === this.entityId,
+      );
     }
   }
 

@@ -196,6 +196,8 @@ export interface EntityMappingConfig {
    * the features at pairing, re-pair after changing it. Default: false.
    */
   readonly lockWithoutPin?: boolean;
+  /** Binary sensor that reports physical door position independently of the lock state. */
+  readonly doorPositionEntity?: string;
   /**
    * Optional: HA service that programs a usercode on the physical lock when a
    * controller sets or clears the PIN credential, e.g.
@@ -552,6 +554,7 @@ export interface EntityMappingRequest {
   readonly roomEntities?: string[];
   readonly disableLockPin?: boolean;
   readonly lockWithoutPin?: boolean;
+  readonly doorPositionEntity?: string;
   readonly lockUsercodeService?: string;
   readonly lockUsercodeSlot?: number;
   readonly lockPinMinLength?: number;

@@ -10,6 +10,7 @@ import { BasicInformationServer } from "../../../behaviors/basic-information-ser
 import { HomeAssistantEntityBehavior } from "../../../behaviors/home-assistant-entity-behavior.js";
 import { IdentifyServer } from "../../../behaviors/identify-server.js";
 import {
+  LockAfterClosing,
   LockServer,
   type LockServerConfig,
   LockServerWithPin,
@@ -35,73 +36,6 @@ const lockServerConfig: LockServerConfig = {
   unlatch: () => ({ action: "lock.open" }),
 };
 
-// Lock without battery or unlatch
-const LockDeviceType = DoorLockDevice.with(
-  BasicInformationServer,
-  IdentifyServer,
-  HomeAssistantEntityBehavior,
-  LockServerWithPin(lockServerConfig),
-);
-
-// Lock with battery (no unlatch)
-const LockWithBatteryDeviceType = DoorLockDevice.with(
-  BasicInformationServer,
-  IdentifyServer,
-  HomeAssistantEntityBehavior,
-  LockServerWithPin(lockServerConfig),
-  DefaultPowerSourceServer,
-);
-
-// Lock with unlatch (Unbolting feature) - for locks supporting HA's OPEN feature
-// Apple Home has no unlatch button, its unlock pulls the latch (#514)
-const LockWithUnlatchDeviceType = DoorLockDevice.with(
-  BasicInformationServer,
-  IdentifyServer,
-  HomeAssistantEntityBehavior,
-  LockServerWithPinAndUnbolt(lockServerConfig),
-);
-
-// Lock with unlatch + battery
-const LockWithUnlatchAndBatteryDeviceType = DoorLockDevice.with(
-  BasicInformationServer,
-  IdentifyServer,
-  HomeAssistantEntityBehavior,
-  LockServerWithPinAndUnbolt(lockServerConfig),
-  DefaultPowerSourceServer,
-);
-
-// lockWithoutPin (#418): no User or PIN features, so controllers offer no
-// access code setup. Meant for locks without a keypad.
-const LockNoPinDeviceType = DoorLockDevice.with(
-  BasicInformationServer,
-  IdentifyServer,
-  HomeAssistantEntityBehavior,
-  LockServer(lockServerConfig),
-);
-
-const LockNoPinWithBatteryDeviceType = DoorLockDevice.with(
-  BasicInformationServer,
-  IdentifyServer,
-  HomeAssistantEntityBehavior,
-  LockServer(lockServerConfig),
-  DefaultPowerSourceServer,
-);
-
-const LockNoPinWithUnlatchDeviceType = DoorLockDevice.with(
-  BasicInformationServer,
-  IdentifyServer,
-  HomeAssistantEntityBehavior,
-  LockServerWithUnbolt(lockServerConfig),
-);
-
-const LockNoPinWithUnlatchAndBatteryDeviceType = DoorLockDevice.with(
-  BasicInformationServer,
-  IdentifyServer,
-  HomeAssistantEntityBehavior,
-  LockServerWithUnbolt(lockServerConfig),
-  DefaultPowerSourceServer,
-);
-
 export function LockDevice(
   homeAssistantEntity: HomeAssistantEntityBehavior.State,
 ): EndpointType {
@@ -110,38 +44,35 @@ export function LockDevice(
     battery?: number;
     battery_level?: number;
   };
-  const hasBatteryAttr = attrs.battery_level != null || attrs.battery != null;
-  const hasBatteryEntity = !!homeAssistantEntity.mapping?.batteryEntity;
-  const hasBattery = hasBatteryAttr || hasBatteryEntity;
-
-  // Check if the lock supports the OPEN feature (unlatch/unbolt)
+  const mapping = homeAssistantEntity.mapping;
+  const hasBattery =
+    attrs.battery_level != null ||
+    attrs.battery != null ||
+    !!mapping?.batteryEntity;
   const supportsUnlatch = testBit(
     attrs.supported_features ?? 0,
     LockSupportedFeatures.support_open,
   );
+  const doorPosition = !!mapping?.doorPositionEntity;
 
-  if (homeAssistantEntity.mapping?.lockWithoutPin === true) {
-    if (supportsUnlatch && hasBattery) {
-      return LockNoPinWithUnlatchAndBatteryDeviceType.set({
-        homeAssistantEntity,
-      });
-    }
-    if (supportsUnlatch) {
-      return LockNoPinWithUnlatchDeviceType.set({ homeAssistantEntity });
-    }
-    if (hasBattery) {
-      return LockNoPinWithBatteryDeviceType.set({ homeAssistantEntity });
-    }
-    return LockNoPinDeviceType.set({ homeAssistantEntity });
-  }
-  if (supportsUnlatch && hasBattery) {
-    return LockWithUnlatchAndBatteryDeviceType.set({ homeAssistantEntity });
-  }
-  if (supportsUnlatch) {
-    return LockWithUnlatchDeviceType.set({ homeAssistantEntity });
-  }
-  if (hasBattery) {
-    return LockWithBatteryDeviceType.set({ homeAssistantEntity });
-  }
-  return LockDeviceType.set({ homeAssistantEntity });
+  // The DoorPositionSensor feature is independent of PIN and Unbolting.
+  const createLockServer = mapping?.lockWithoutPin
+    ? supportsUnlatch
+      ? LockServerWithUnbolt
+      : LockServer
+    : supportsUnlatch
+      ? LockServerWithPinAndUnbolt
+      : LockServerWithPin;
+  const lockBase = DoorLockDevice.with(
+    BasicInformationServer,
+    IdentifyServer,
+    HomeAssistantEntityBehavior,
+    createLockServer(lockServerConfig, doorPosition),
+  );
+  const lock = doorPosition
+    ? lockBase.with(LockAfterClosing.set({ config: lockServerConfig }))
+    : lockBase;
+  return (hasBattery ? lock.with(DefaultPowerSourceServer) : lock).set({
+    homeAssistantEntity,
+  });
 }

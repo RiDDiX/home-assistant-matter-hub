@@ -17,6 +17,16 @@ Home Assistant `lock` entities are mapped to Matter **DoorLock** devices with PI
 | `unlocked` / `unlocking` | Unlocked |
 | `open` / `opening` | Unlatched |
 
+## Door Position Sensor
+
+In the lock's entity mapping, select a **Door contact sensor** (`doorPositionEntity`). The bridge adds Matter's Door Position Sensor feature to that lock endpoint. The sensor's `on` and `off` states report an open or closed door through `DoorState`. A missing or unavailable reading reports an unknown position.
+
+The lock's state still comes from the lock entity. The sensor can also keep its own Matter endpoint.
+
+Apple Home can show the door-left-open notification and an automatic locking delay when a contact is mapped. The bridge exposes the delay through Matter's `AutoRelockTime` attribute, which defaults to off. When enabled by a controller, the timer starts when the contact transitions from open to closed while the lock is unlocked. Reopening the door, losing the contact reading or changing the delay cancels the countdown. The bridge checks the latest contact and lock state again before issuing a lock command. A countdown in progress is discarded on restart.
+
+Controllers may need to rediscover the endpoint after you add or remove the mapping. Door-position features in controller apps depend on the controller and its software version.
+
 ### Lock events
 
 Since v2.2.0-alpha.1038 every change between locked, unlocked and unlatched also goes out as a Matter lock operation event. A command from a controller names that controller as the source, the relock after an unlock with timeout is reported as automatic, and any other change (Home Assistant, keypad, thumb turn) has no source, because Home Assistant does not say who moved the lock. No event is sent at startup or when the entity comes back from `unavailable`. Whether a controller shows a notification for it is up to the controller.

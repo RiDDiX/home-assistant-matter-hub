@@ -60,6 +60,37 @@ it("puts the original mappings back on disk if saving the restored bridge fails"
   expect(reloaded.getMapping("b", "light.new")).toBeUndefined();
 });
 
+it("persists a door contact mapping and accepts only binary sensors for locks", async () => {
+  const storage = new EntityMappingStorage(appStorage);
+  await storage.construction;
+  const lockMapping = { bridgeId: "b", entityId: "lock.front_door" };
+  await storage.setMapping({
+    ...lockMapping,
+    doorPositionEntity: " binary_sensor.front_door ",
+  });
+  await storage.flush();
+
+  const reloaded = new EntityMappingStorage(appStorage);
+  await reloaded.construction;
+  expect(
+    reloaded.getMapping("b", lockMapping.entityId)?.doorPositionEntity,
+  ).toBe("binary_sensor.front_door");
+  await reloaded.setMapping({
+    ...lockMapping,
+    doorPositionEntity: "sensor.temperature",
+  });
+  expect(reloaded.getMapping("b", lockMapping.entityId)).toBeUndefined();
+
+  await reloaded.setMapping({
+    ...lockMapping,
+    entityId: "switch.relay",
+    doorPositionEntity: "binary_sensor.front_door",
+  });
+  expect(reloaded.getMapping("b", "switch.relay")).toBeUndefined();
+  await reloaded.dispose();
+  await storage.dispose();
+});
+
 describe("EntityMappingStorage orphan tombstone", () => {
   it("persists a readiness-only mapping through normalization and reload", async () => {
     const storage = new EntityMappingStorage(appStorage);

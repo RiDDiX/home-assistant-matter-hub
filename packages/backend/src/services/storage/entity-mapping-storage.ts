@@ -280,6 +280,10 @@ export class EntityMappingStorage extends Service {
       roomEntities: roomEntities.length > 0 ? roomEntities : undefined,
       disableLockPin: request.disableLockPin || undefined,
       lockWithoutPin: request.lockWithoutPin || undefined,
+      doorPositionEntity: sanitizeDoorPositionEntity(
+        request.entityId,
+        request.doorPositionEntity,
+      ),
       lockUsercodeService: request.lockUsercodeService?.trim() || undefined,
       lockUsercodeSlot: sanitizeUsercodeSlot(request.lockUsercodeSlot),
       lockPinMinLength: pinLengths.min,
@@ -355,6 +359,7 @@ export class EntityMappingStorage extends Service {
       !config.roomEntities &&
       !config.disableLockPin &&
       !config.lockWithoutPin &&
+      !config.doorPositionEntity &&
       !config.lockUsercodeService &&
       config.lockUsercodeSlot === undefined &&
       config.lockPinMinLength === undefined &&
@@ -572,11 +577,23 @@ function sanitizeWindPresets(value: unknown): FanWindPresets | undefined {
   return presets.natural?.length || presets.sleep?.length ? presets : undefined;
 }
 
+function sanitizeDoorPositionEntity(lockId: string, value: unknown) {
+  if (!lockId.startsWith("lock.") || typeof value !== "string") return;
+  const entityId = value.trim();
+  return /^binary_sensor\.[a-z0-9_]+$/.test(entityId) ? entityId : undefined;
+}
+
 // A hand-edited or file-restored store never passed applyMapping.
 function sanitizeLoaded(config: StoredMapping): StoredMapping {
   const { customServiceAreas, customFanSpeedTags, fanWindPresets } = config;
   return {
     ...config,
+    ...(config.doorPositionEntity !== undefined && {
+      doorPositionEntity: sanitizeDoorPositionEntity(
+        config.entityId,
+        config.doorPositionEntity,
+      ),
+    }),
     ...(customServiceAreas !== undefined && {
       customServiceAreas: sanitizeServiceAreas(customServiceAreas),
     }),

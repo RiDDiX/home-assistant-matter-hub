@@ -287,7 +287,11 @@
     "customVendorName": "Custom Vendor Name",
     "customVendorNameHelp": "Override the vendor/manufacturer name reported to Matter controllers.",
     "customSerialNumber": "Custom Serial Number",
-    "customSerialNumberHelp": "Override the serial number reported to Matter controllers."
+    "customSerialNumberHelp": "Override the serial number reported to Matter controllers.",
+    "dialog": {
+      "doorPositionEntity": "Kapı kontak sensörü",
+      "doorPositionEntityHelp": "Fiziksel kapı konumunu bu sensörden alır (on = açık, off = kapalı). Kilit durumu ve komutları ayrı çalışır."
+    }
   },
   "notFound": {
     "title": "Sayfa bulunamadı",

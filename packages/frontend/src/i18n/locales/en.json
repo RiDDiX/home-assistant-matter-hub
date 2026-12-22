@@ -539,6 +539,8 @@
       "coverSliderDebounce": "Slider debounce (ms)",
       "disableLockPin": "Disable PIN requirement for this lock",
       "lockWithoutPin": "Lock has no keypad: offer no PIN codes to controllers (re-pair after changing)",
+      "doorPositionEntity": "Door contact sensor",
+      "doorPositionEntityHelp": "Report physical door position from this binary sensor (on = open, off = closed). The lock state and commands remain independent.",
       "lockUsercodeService": "Physical lock usercode service",
       "lockUsercodeSlot": "Code slot",
       "lockPinMinLength": "Min PIN length",
