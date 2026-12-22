@@ -719,6 +719,10 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1051:**
+- **Door contact on locks**: a lock's entity mapping can name a door contact (`binary_sensor`). The lock then reports the open or closed door to controllers. Apple Home shows the door state and offers Lock After Closing: with a delay set there, the lock locks that long after the door closed, if the door was open since it was last locked. Unlocking without opening the door does not lock it again. Tested with Apple Home only so far. See [Door Position Sensor](https://riddix.github.io/home-assistant-matter-hub/devices/lock#door-position-sensor) ([#597](https://github.com/RiDDiX/home-assistant-matter-hub/pull/597), thanks @omerfaruk-aran).
+- **Lock Credentials**: when a PIN could not be programmed on every keypad of a lock, the error now says that the keypads written before the failure no longer hold the old PIN.
+
 **v2.2.0-alpha.1050:**
 - **Vacuum start** ([#595](https://github.com/RiDDiX/home-assistant-matter-hub/issues/595)): a start from a controller stays on cleaning for up to 30 seconds until Home Assistant confirms it. Before, an update that still said docked put the tile back to docked while the robot was starting. Sending the robot home during that time now works too.
 - **Vacuum jobs**: stop and go home keep the running job when Home Assistant cannot be reached. A queued room that fails to start shows as skipped, and rooms that are already done stay done. Room switches refuse a start with the reason when the readiness sensor says no.

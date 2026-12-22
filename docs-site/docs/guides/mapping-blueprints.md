@@ -274,6 +274,19 @@ Exposes the lock without PIN codes, so controllers skip the access code setup.
 
 ---
 
+## Door Lock with Door Contact
+
+Reports the open or closed door on the lock. The contact must be a `binary_sensor`.
+
+```json
+{
+  "entityId": "lock.front_door",
+  "doorPositionEntity": "binary_sensor.front_door_contact"
+}
+```
+
+---
+
 ## Cover with Swapped Open/Close
 
 For covers that move the wrong way on open and close. Swaps only the open and close commands, the percentage stays unchanged.
