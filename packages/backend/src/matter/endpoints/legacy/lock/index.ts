@@ -10,12 +10,12 @@ import { BasicInformationServer } from "../../../behaviors/basic-information-ser
 import { HomeAssistantEntityBehavior } from "../../../behaviors/home-assistant-entity-behavior.js";
 import { IdentifyServer } from "../../../behaviors/identify-server.js";
 import {
-  LockAfterClosing,
   LockServer,
   type LockServerConfig,
   LockServerWithPin,
   LockServerWithPinAndUnbolt,
   LockServerWithUnbolt,
+  withDoorContact,
 } from "../../../behaviors/lock-server.js";
 import { DefaultPowerSourceServer } from "../../../behaviors/power-source-server.js";
 
@@ -53,9 +53,7 @@ export function LockDevice(
     attrs.supported_features ?? 0,
     LockSupportedFeatures.support_open,
   );
-  const doorPosition = !!mapping?.doorPositionEntity;
 
-  // The DoorPositionSensor feature is independent of PIN and Unbolting.
   const createLockServer = mapping?.lockWithoutPin
     ? supportsUnlatch
       ? LockServerWithUnbolt
@@ -63,15 +61,13 @@ export function LockDevice(
     : supportsUnlatch
       ? LockServerWithPinAndUnbolt
       : LockServerWithPin;
-  const lockBase = DoorLockDevice.with(
+  const lockServer = createLockServer(lockServerConfig);
+  const lock = DoorLockDevice.with(
     BasicInformationServer,
     IdentifyServer,
     HomeAssistantEntityBehavior,
-    createLockServer(lockServerConfig, doorPosition),
+    mapping?.doorPositionEntity ? withDoorContact(lockServer) : lockServer,
   );
-  const lock = doorPosition
-    ? lockBase.with(LockAfterClosing.set({ config: lockServerConfig }))
-    : lockBase;
   return (hasBattery ? lock.with(DefaultPowerSourceServer) : lock).set({
     homeAssistantEntity,
   });

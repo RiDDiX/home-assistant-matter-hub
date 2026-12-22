@@ -17,19 +17,23 @@ Home Assistant `lock` entities are mapped to Matter **DoorLock** devices with PI
 | `unlocked` / `unlocking` | Unlocked |
 | `open` / `opening` | Unlatched |
 
-## Door Position Sensor
+### Door Position Sensor
 
 In the lock's entity mapping, select a **Door contact sensor** (`doorPositionEntity`). The bridge adds Matter's Door Position Sensor feature to that lock endpoint. The sensor's `on` and `off` states report an open or closed door through `DoorState`. A missing or unavailable reading reports an unknown position.
 
 The lock's state still comes from the lock entity. The sensor can also keep its own Matter endpoint.
 
-Apple Home can show the door-left-open notification and an automatic locking delay when a contact is mapped. The bridge exposes the delay through Matter's `AutoRelockTime` attribute, which defaults to off. When enabled by a controller, the timer starts when the contact transitions from open to closed while the lock is unlocked. Reopening the door, losing the contact reading or changing the delay cancels the countdown. The bridge checks the latest contact and lock state again before issuing a lock command. A countdown in progress is discarded on restart.
+Apple Home can show the door-left-open notification and an automatic locking delay when a contact is mapped. The bridge exposes the delay through Matter's `AutoRelockTime` attribute, which defaults to off.
 
-Controllers may need to rediscover the endpoint after you add or remove the mapping. Door-position features in controller apps depend on the controller and its software version.
+When a controller sets a delay, the countdown starts once the door is closed and the lock is unlocked, provided the door was open since the lock was last locked. It does not matter whether the contact or the lock reports first. If the door opens and closes while the lock still reads locked, the lock has to report unlocked within 30 seconds of the opening. Unlocking without opening the door does not start the countdown, so the lock then stays unlocked.
+
+The countdown stops when the door opens again, the contact reading becomes unknown or the lock is no longer unlocked. It starts from the beginning when the conditions are met again. Changing the delay or unlocking again from a controller restarts it. **Unlock with timeout** keeps its own timer and locks when the time is up, even with the door open. A door countdown checks the contact and the lock again right before it sends the lock command. If Home Assistant cannot take the lock command when the countdown ends, or fails to run a lock command from a controller, the countdown is not retried until the door or the lock changes again. A countdown in progress is lost on a restart and when the endpoint is rebuilt, for example after a mapping change, and the lock then stays unlocked.
+
+After you add or remove the sensor, a controller may need the lock removed and added again. Door-position features in controller apps depend on the controller and its software version. So far they are tested with Apple Home only.
 
 ### Lock events
 
-Since v2.2.0-alpha.1038 every change between locked, unlocked and unlatched also goes out as a Matter lock operation event. A command from a controller names that controller as the source, the relock after an unlock with timeout is reported as automatic, and any other change (Home Assistant, keypad, thumb turn) has no source, because Home Assistant does not say who moved the lock. No event is sent at startup or when the entity comes back from `unavailable`. Whether a controller shows a notification for it is up to the controller.
+Since v2.2.0-alpha.1038 every change between locked, unlocked and unlatched also goes out as a Matter lock operation event. A command from a controller names that controller as the source, the relock after an unlock with timeout or after the door closed is reported as automatic, and any other change (Home Assistant, keypad, thumb turn) has no source, because Home Assistant does not say who moved the lock. No event is sent at startup or when the entity comes back from `unavailable`. Whether a controller shows a notification for it is up to the controller.
 
 ## PIN Credentials
 
@@ -90,7 +94,7 @@ The physical program runs before the stored credential changes: a code the lock 
 
 A code on the keypad cannot be disabled, and HAMH keeps only a hash of the PIN, so it could not program the code again later. A controller that tries to disable that user, or to give a disabled user a PIN, gets an error.
 
-Since v2.2.0-alpha.1043 the Lock Credentials page follows the same rules for user 1. Earlier versions, including Stable up to v2.1.2, change only the PIN in HAMH there and leave the keypad as it is. Saving a PIN programs the slot first and deleting the PIN clears the slot first. Switching the PIN off is refused, switching it on works: a PIN switched off by an earlier version was never removed from the keypad. To give a switched off user a new PIN, switch it on first. When several bridges map the lock with different slots, each slot is programmed and cleared. If a Home Assistant call fails, the stored PIN stays as it was and the page shows the error. A failed save takes its new code back off the slots it already programmed. A call that timed out may still have run in Home Assistant, so check the lock after a timeout.
+Since v2.2.0-alpha.1043 the Lock Credentials page follows the same rules for user 1. Earlier versions, including Stable up to v2.1.2, change only the PIN in HAMH there and leave the keypad as it is. Saving a PIN programs the slot first and deleting the PIN clears the slot first. Switching the PIN off is refused, switching it on works: a PIN switched off by an earlier version was never removed from the keypad. To give a switched off user a new PIN, switch it on first. When several bridges map the lock with different slots, each slot is programmed and cleared. If a Home Assistant call fails, the stored PIN stays as it was and the page shows the error. A failed save takes its new code back off the slots it already programmed. Those slots no longer hold the old PIN either, so set the PIN again. A call that timed out may still have run in Home Assistant, so check the lock after a timeout.
 
 ## Unlatch (Unbolting)
 

@@ -2,12 +2,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
+  EntityMappingConfig,
   HomeAssistantEntityInformation,
   HomeAssistantEntityRegistry,
 } from "@home-assistant-matter-hub/common";
-import { Environment, VariableService } from "@matter/general";
-import { Endpoint, VendorId } from "@matter/main";
+import { Environment, Logger, VariableService } from "@matter/general";
+import { type ClusterBehavior, Endpoint, VendorId } from "@matter/main";
 import { DoorLock } from "@matter/main/clusters";
+import { DataModelPath } from "@matter/main/model";
 import { ServerNode } from "@matter/main/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeDataProvider } from "../../../../services/bridges/bridge-data-provider.js";
@@ -18,6 +20,7 @@ import type {
   HomeAssistantRegistry,
   HomeAssistantStates,
 } from "../../../../services/home-assistant/home-assistant-registry.js";
+import { LockCredentialStorage } from "../../../../services/storage/lock-credential-storage.js";
 import { AggregatorEndpoint } from "../../aggregator-endpoint.js";
 import { UserComposedEndpoint } from "../../composed/user-composed-endpoint.js";
 import { LegacyEndpoint } from "../legacy-endpoint.js";
@@ -57,7 +60,9 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await server?.close();
+  vi.restoreAllMocks();
   server = undefined;
   rmSync(dir, { recursive: true, force: true });
 });
@@ -91,6 +96,65 @@ async function mount(endpoint: Endpoint) {
   return () => (endpoint.state as any).doorLock;
 }
 
+const lockId = "lock.front_door";
+const contactId = "binary_sensor.front_door";
+
+async function mountContactLock(
+  mapping: Partial<EntityMappingConfig> = {},
+  supportedFeatures = 0,
+  contactState = "off",
+) {
+  const lockState = lockEntity().state;
+  lockState.attributes.supported_features = supportedFeatures;
+  const contact = {
+    ...lockState,
+    entity_id: contactId,
+    state: contactState,
+    attributes: { device_class: "door" },
+  };
+  const states: HomeAssistantStates = {
+    [lockId]: lockState,
+    [contactId]: contact,
+  };
+  const registry = {
+    areas: new Map(),
+    devices: {},
+    entities: {
+      [lockId]: { entity_id: lockId } as HomeAssistantEntityRegistry,
+      [contactId]: { entity_id: contactId } as HomeAssistantEntityRegistry,
+    },
+    labels: [],
+    states,
+  } as unknown as HomeAssistantRegistry;
+  const call = vi.fn();
+  const actions = { call, available: true, isTargetBlocked: () => false };
+  env.set(HomeAssistantActions, actions as unknown as HomeAssistantActions);
+  env.set(EntityStateProvider, new EntityStateProvider(registry));
+  const bridgeRegistry = new BridgeRegistry(
+    registry,
+    env.get(BridgeDataProvider),
+  );
+  const endpoint = await LegacyEndpoint.create(bridgeRegistry, lockId, {
+    entityId: lockId,
+    doorPositionEntity: contactId,
+    ...mapping,
+  });
+  if (!endpoint) throw new Error("Expected a lock endpoint");
+  const doorLock = await mount(endpoint);
+  const setState = (entityId: string, state: string) => {
+    states[entityId] = { ...states[entityId], state };
+  };
+  return {
+    endpoint,
+    bridgeRegistry,
+    doorLock,
+    states,
+    setState,
+    call,
+    actions,
+  };
+}
+
 describe("door lock supportedOperatingModes (matter spec)", () => {
   it("brings the lock online with the mandatory alwaysSet bits set", async () => {
     const endpoint = new Endpoint(
@@ -113,9 +177,7 @@ describe("door position sensor", () => {
     false,
   ])("relocks a composed lock when only the contact changes (primary on parent: %s)", async (primaryOnParent) => {
     const lockState = { ...lockEntity().state, state: "unlocked" };
-    const lockId = lockState.entity_id;
     const latchId = "lock.latch";
-    const contactId = "binary_sensor.front_door";
     const contact = {
       ...lockState,
       entity_id: contactId,
@@ -197,47 +259,11 @@ describe("door position sensor", () => {
     withPin,
     withUnbolt,
   }) => {
-    const lockId = "lock.front_door";
-    const contactId = "binary_sensor.front_door";
-    const lockState = lockEntity().state;
-    lockState.attributes.supported_features = withUnbolt ? 1 : 0;
-    const contactState = {
-      ...lockState,
-      entity_id: contactId,
-      state: "off",
-      attributes: { device_class: "door" },
-    };
-    const states: HomeAssistantStates = {
-      [lockId]: lockState,
-      [contactId]: contactState,
-    };
-    const entities = {
-      [lockId]: { entity_id: lockId } as HomeAssistantEntityRegistry,
-      [contactId]: { entity_id: contactId } as HomeAssistantEntityRegistry,
-    };
-    const registry = {
-      areas: new Map(),
-      devices: {},
-      entities,
-      labels: [],
-      states,
-    } as unknown as HomeAssistantRegistry;
-    const call = vi.fn();
-    env.set(HomeAssistantActions, { call } as unknown as HomeAssistantActions);
-    env.set(EntityStateProvider, new EntityStateProvider(registry));
-    const endpoint = await LegacyEndpoint.create(
-      new BridgeRegistry(registry, env.get(BridgeDataProvider)),
-      lockId,
-      {
-        entityId: lockId,
-        doorPositionEntity: contactId,
-        lockWithoutPin: !withPin,
-      },
-    );
-    if (!endpoint) throw new Error("Expected a lock endpoint");
+    const { endpoint, bridgeRegistry, doorLock, states, call } =
+      await mountContactLock({ lockWithoutPin: !withPin }, withUnbolt ? 1 : 0);
+    const lockState = states[lockId];
+    const contactState = states[contactId];
     expect(endpoint.mappedEntityIds).toContain(contactId);
-
-    const doorLock = await mount(endpoint);
     expect(doorLock().featureMap).toMatchObject({
       doorPositionSensor: true,
       pinCredential: withPin,
@@ -262,8 +288,10 @@ describe("door position sensor", () => {
       .toBe(DoorLock.DoorState.DoorOpen);
     expect(doorLock().lockState).toBe(DoorLock.LockState.Locked);
 
-    delete states[contactId];
-    await endpoint.updateStates(states);
+    const remaining = { ...states };
+    delete remaining[contactId];
+    bridgeRegistry.mergeExternalStates(remaining, new Set([contactId]));
+    await endpoint.updateStates(remaining);
     await expect.poll(() => doorLock().doorState).toBeNull();
 
     states[contactId] = contactState;
@@ -294,7 +322,6 @@ describe("door position sensor", () => {
       await reportContact("on");
       await reportContact("off");
       await reportContact("unavailable");
-      await reportContact("off");
       await vi.advanceTimersByTimeAsync(1_000);
       expect(call).not.toHaveBeenCalled();
 
@@ -322,5 +349,341 @@ describe("door position sensor", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("lock after closing", () => {
+  const DELAY = 2;
+  type Step = { lock?: string; contact?: string; wait?: number };
+
+  async function setup(
+    steps: Step[],
+    ...args: Parameters<typeof mountContactLock>
+  ) {
+    const lock = await mountContactLock(...args);
+    const { endpoint, states, setState, call } = lock;
+    await endpoint.setStateOf("doorLock", { autoRelockTime: DELAY });
+    vi.useFakeTimers();
+    const wait = (seconds: number) =>
+      vi.advanceTimersByTimeAsync(seconds * 1_000);
+    const report = async (...reports: Step[]) => {
+      for (const step of reports) {
+        if (step.lock) setState(lockId, step.lock);
+        if (step.contact) setState(contactId, step.contact);
+        await endpoint.updateStates(states);
+        await wait(step.wait ?? 0.1);
+      }
+    };
+    const command = (name: string, request: object = {}) =>
+      endpoint.act(async (agent) => {
+        // biome-ignore lint/suspicious/noExplicitAny: invoke the door lock command
+        await (agent as any).doorLock[name](request);
+      });
+    const actionCalls = () => call.mock.calls.map(([{ action }]) => action);
+    await report(...steps);
+    return { ...lock, wait, report, command, actionCalls };
+  }
+
+  const openAndClose = [
+    { lock: "unlocked" },
+    { contact: "on" },
+    { contact: "off" },
+  ];
+  // 1.5 s of the 2 s are over, a countdown that is not restarted shows up.
+  const nearlyOver = [
+    { lock: "unlocked" },
+    { contact: "on" },
+    { contact: "off", wait: 1.5 },
+  ];
+
+  it.each<[string, Step[], string?]>([
+    ["the door closes", openAndClose],
+    ["the door reopens in between", [...nearlyOver, ...openAndClose.slice(1)]],
+    [
+      "the contact closes before the lock reports unlocked",
+      [{ contact: "on" }, { contact: "off", wait: 1.5 }, { lock: "unlocked" }],
+    ],
+    [
+      "the latch falls back after the door closed",
+      [
+        { lock: "open" },
+        { contact: "on" },
+        { contact: "off", wait: 1.5 },
+        { lock: "unlocked" },
+      ],
+    ],
+    [
+      "the lock is unavailable in between",
+      [...nearlyOver, { lock: "unavailable" }, { lock: "unlocked" }],
+    ],
+    [
+      "the lock is jammed in between",
+      [...nearlyOver, { lock: "jammed" }, { lock: "unlocked" }],
+    ],
+    [
+      "the contact is lost while open",
+      [
+        { lock: "unlocked" },
+        { contact: "on" },
+        { contact: "unavailable", wait: 3 },
+        { contact: "off" },
+      ],
+    ],
+    [
+      "the contact is lost while closed",
+      [...nearlyOver, { contact: "unavailable" }, { contact: "off" }],
+    ],
+    [
+      "the bolt moved out and in while open",
+      [
+        { lock: "unlocked" },
+        { contact: "on" },
+        { lock: "locked" },
+        { lock: "unlocked" },
+        { contact: "off" },
+      ],
+    ],
+    [
+      "the door was open at startup",
+      [{ lock: "unlocked" }, { contact: "off" }],
+      "on",
+    ],
+  ])("relocks once after the delay when %s", async (_, steps, contactState) => {
+    const { wait, call } = await setup(steps, {}, 0, contactState);
+    await wait(DELAY - 0.2);
+    expect(call).not.toHaveBeenCalled();
+    await wait(0.2);
+    expect(call).toHaveBeenCalledExactlyOnceWith(
+      { action: "lock.lock" },
+      lockId,
+    );
+    await wait(10);
+    expect(call).toHaveBeenCalledOnce();
+  });
+
+  it.each<[string, Step[]]>([
+    ["the door was never opened", [{ lock: "unlocked" }]],
+    [
+      "the door was last opened before the lock",
+      [...openAndClose, { lock: "locked" }, { lock: "unlocked" }],
+    ],
+    [
+      "the door was opened past the locked bolt long before",
+      [{ contact: "on" }, { contact: "off", wait: 31 }, { lock: "unlocked" }],
+    ],
+    ["the door stays open", [...nearlyOver, { contact: "on" }]],
+    ["the contact stays lost", [...nearlyOver, { contact: "unavailable" }]],
+    ["the lock is locked by hand", [...nearlyOver, { lock: "locked" }]],
+  ])("does not relock when %s", async (_, steps) => {
+    const { wait, call } = await setup(steps);
+    await wait(10);
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("restarts the countdown with a changed delay", async () => {
+    const { endpoint, wait, call } = await setup(nearlyOver);
+    await endpoint.setStateOf("doorLock", { autoRelockTime: 4 });
+    await wait(3.9);
+    expect(call).not.toHaveBeenCalled();
+    await wait(0.1);
+    expect(call).toHaveBeenCalledOnce();
+  });
+
+  type Lock = Awaited<ReturnType<typeof mountContactLock>>;
+  it.each<[string, "warn" | "debug", RegExp, (lock: Lock) => void]>([
+    [
+      "the contact reopened",
+      "debug",
+      /not needed, contact on/,
+      ({ setState }) => setState(contactId, "on"),
+    ],
+    [
+      "the lock is locked",
+      "debug",
+      /not needed, contact off, lock locked/,
+      ({ setState }) => setState(lockId, "locked"),
+    ],
+    [
+      "Home Assistant is unavailable",
+      "warn",
+      /Could not relock lock\.front_door .*not reachable/,
+      ({ actions }) => {
+        actions.available = false;
+      },
+    ],
+    [
+      "the lock is blocked",
+      "warn",
+      /Could not relock lock\.front_door .*calls failed/,
+      ({ actions }) => {
+        actions.isTargetBlocked = () => true;
+      },
+    ],
+  ])("skips the relock with a log line when %s as it is due", async (_, level, message, change) => {
+    const lock = await setup(nearlyOver);
+    const log = vi.spyOn(Logger.prototype, level);
+    // only the registry knows, the endpoint did not report it yet
+    change(lock);
+    await lock.wait(1);
+    expect(lock.call).not.toHaveBeenCalled();
+    expect(
+      log.mock.calls.filter(([m]) => message.test(String(m))),
+    ).toHaveLength(1);
+  });
+
+  it("still relocks while Home Assistant reports unlocking", async () => {
+    const { setState, wait, call } = await setup(nearlyOver);
+    setState(lockId, "unlocking");
+    await wait(1);
+    expect(call).toHaveBeenCalledOnce();
+  });
+
+  it("drops the countdown on a Matter lock command", async () => {
+    const { command, wait, actionCalls } = await setup(nearlyOver);
+    await command("lockDoor");
+    await wait(10);
+    expect(actionCalls()).toEqual(["lock.lock"]);
+  });
+
+  it.each([
+    { name: "unlockDoor", withPin: true, features: 0, action: "lock.unlock" },
+    { name: "unlockDoor", withPin: true, features: 1, action: "lock.open" },
+    { name: "unboltDoor", withPin: true, features: 1, action: "lock.unlock" },
+    { name: "unlockDoor", withPin: false, features: 0, action: "lock.unlock" },
+    { name: "unlockDoor", withPin: false, features: 1, action: "lock.open" },
+    { name: "unboltDoor", withPin: false, features: 1, action: "lock.unlock" },
+    {
+      name: "unlockWithTimeout",
+      withPin: true,
+      features: 0,
+      action: "lock.unlock",
+    },
+    {
+      name: "unlockWithTimeout",
+      withPin: true,
+      features: 1,
+      action: "lock.open",
+    },
+    {
+      name: "unlockWithTimeout",
+      withPin: false,
+      features: 0,
+      action: "lock.unlock",
+    },
+    {
+      name: "unlockWithTimeout",
+      withPin: false,
+      features: 1,
+      action: "lock.open",
+    },
+  ])("restarts the countdown on a Matter $name (PIN: $withPin, features: $features)", async ({
+    name,
+    withPin,
+    features,
+    action,
+  }) => {
+    const { command, wait, actionCalls } = await setup(
+      nearlyOver,
+      { lockWithoutPin: !withPin },
+      features,
+    );
+    await command(name, { timeout: 0 });
+    await wait(DELAY - 0.1);
+    expect(actionCalls()).toEqual([action]);
+    await wait(0.1);
+    expect(actionCalls()).toEqual([action, "lock.lock"]);
+  });
+
+  it("leaves a running UnlockWithTimeout alone", async () => {
+    const { command, report, wait, actionCalls } = await setup([]);
+    await command("unlockWithTimeout", { timeout: 10 });
+    await report(...openAndClose);
+    await wait(9.6);
+    expect(actionCalls()).toEqual(["lock.unlock"]);
+    await wait(0.1);
+    expect(actionCalls()).toEqual(["lock.unlock", "lock.lock"]);
+  });
+
+  it("reports the relock as an Auto LockOperation", async () => {
+    const { endpoint, report, wait } = await setup(openAndClose);
+    const events: DoorLock.LockOperationEvent[] = [];
+    // biome-ignore lint/suspicious/noExplicitAny: door lock events
+    (endpoint.events as any).doorLock.lockOperation.on(
+      (event: DoorLock.LockOperationEvent) => events.push(event),
+    );
+    await wait(DELAY);
+    await report({ lock: "locked" });
+    expect(events).toMatchObject([
+      {
+        lockOperationType: DoorLock.LockOperationType.Lock,
+        operationSource: DoorLock.OperationSource.Auto,
+      },
+    ]);
+  });
+
+  it("warns when the endpoint closes during the countdown", async () => {
+    const { endpoint, call } = await setup(openAndClose);
+    const warn = vi.spyOn(Logger.prototype, "warn");
+    vi.useRealTimers();
+    await endpoint.close();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("pending relock of lock.front_door"),
+    );
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("closes without that warning when the lock is already locked", async () => {
+    const { endpoint, command, report } = await setup([]);
+    await command("unlockWithTimeout", { timeout: 10 });
+    await report({ lock: "unlocked" }, { lock: "locked" });
+    const warn = vi.spyOn(Logger.prototype, "warn");
+    vi.useRealTimers();
+    await endpoint.close();
+    expect(warn).not.toHaveBeenCalledWith(
+      expect.stringContaining("pending relock"),
+    );
+  });
+});
+
+describe("door position sensor on a PIN lock", () => {
+  it.each([
+    0, 1,
+  ])("answers SetCredential on an occupied slot with Occupied (features: %i)", async (features) => {
+    const credential = { entityId: lockId, pinCodeHash: "hash", enabled: true };
+    env.set(LockCredentialStorage, {
+      hasCredential: () => true,
+      getSlots: () => [1],
+      getCredential: () => credential,
+      matchingSlots: async () => [],
+      exclusive: (_: string, fn: () => Promise<unknown>) => fn(),
+    } as unknown as LockCredentialStorage);
+    const { endpoint } = await mountContactLock({}, features);
+    const response = await endpoint.act((agent) =>
+      // biome-ignore lint/suspicious/noExplicitAny: invoke the door lock command
+      (agent as any).doorLock.setCredential({
+        operationType: DoorLock.DataOperationType.Add,
+        credential: {
+          credentialType: DoorLock.CredentialType.Pin,
+          credentialIndex: 1,
+        },
+        credentialData: new TextEncoder().encode("4321"),
+        userIndex: 1,
+        userStatus: null,
+        userType: null,
+      }),
+    );
+    expect(response.status).toBe(DoorLock.StatusCode.Occupied);
+
+    // Occupied is no global status, matter.js rejects it without the patch.
+    const { schema, supervisor } = endpoint.behaviors.supported
+      .doorLock as unknown as ClusterBehavior.Type;
+    const model = schema.commands.find(
+      (command) => command.name === "SetCredentialResponse",
+    )!;
+    expect(() =>
+      supervisor.get(model).validate!(response, {} as never, {
+        path: new DataModelPath(model.path),
+      }),
+    ).not.toThrow();
   });
 });

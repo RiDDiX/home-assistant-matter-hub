@@ -363,6 +363,7 @@
       "cleaningModeEntity": "Cleaning Mode",
       "suctionLevelEntity": "Suction Level",
       "currentRoomEntity": "Current Room",
+      "doorPositionEntity": "Door Contact",
       "roomEntities": "Rooms"
     }
   },
@@ -540,7 +541,7 @@
       "disableLockPin": "Disable PIN requirement for this lock",
       "lockWithoutPin": "Lock has no keypad: offer no PIN codes to controllers (re-pair after changing)",
       "doorPositionEntity": "Door contact sensor",
-      "doorPositionEntityHelp": "Report physical door position from this binary sensor (on = open, off = closed). The lock state and commands remain independent.",
+      "doorPositionEntityHelp": "Report physical door position from this binary sensor (on = open, off = closed). The lock state still comes from the lock. If a controller sets an auto-lock delay, the lock locks that long after the door closes. Controllers may need the lock removed and added again after adding or removing the sensor.",
       "lockUsercodeService": "Physical lock usercode service",
       "lockUsercodeSlot": "Code slot",
       "lockPinMinLength": "Min PIN length",

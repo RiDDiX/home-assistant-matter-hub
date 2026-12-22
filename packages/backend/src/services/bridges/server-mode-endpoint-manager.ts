@@ -54,6 +54,8 @@ interface ManagedEndpoint {
   fingerprint: string;
   // Common Number tag it was built with, see duplicateNumberTags
   tag?: number;
+  // contact a lock was built with, it only reads it and claims nothing
+  doorPositionEntity?: string;
 }
 
 /**
@@ -592,6 +594,7 @@ export class ServerModeEndpointManager extends Service {
         const claimedBy = [...this.endpoints.entries()].find(
           ([id, entry]) =>
             id !== entityId &&
+            entry.doorPositionEntity !== entityId &&
             entry.endpoint.mappedEntityIds.includes(entityId),
         );
         if (claimedBy) {
@@ -730,6 +733,7 @@ export class ServerModeEndpointManager extends Service {
               entityId,
               endpoint.mappedEntityIds,
             ),
+            doorPositionEntity: mapping?.doorPositionEntity,
           });
           fresh.set(entityId, endpointId);
         } catch (e) {
@@ -788,6 +792,7 @@ export class ServerModeEndpointManager extends Service {
               entityId,
               endpoint.mappedEntityIds,
             ),
+            doorPositionEntity: mapping?.doorPositionEntity,
           });
           if (tag !== undefined) tags.set(endpoint, tag);
           fresh.set(entityId, endpoint.id);

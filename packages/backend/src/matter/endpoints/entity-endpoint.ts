@@ -84,10 +84,10 @@ export function mappedNonSubStateChanged(
   let changed = false;
   for (const mappedId of mappedEntityIds) {
     if (subEntityIds.has(mappedId)) continue;
-    const mappedState = states[mappedId];
-    if (!mappedState) continue;
-    if (mappedState.state !== lastMappedStates.get(mappedId)) {
-      lastMappedStates.set(mappedId, mappedState.state);
+    const fp = states[mappedId]?.state;
+    if (fp !== lastMappedStates.get(mappedId)) {
+      if (fp === undefined) lastMappedStates.delete(mappedId);
+      else lastMappedStates.set(mappedId, fp);
       changed = true;
     }
   }

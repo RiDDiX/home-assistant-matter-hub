@@ -290,7 +290,7 @@
     "customSerialNumberHelp": "Override the serial number reported to Matter controllers.",
     "dialog": {
       "doorPositionEntity": "Kapı kontak sensörü",
-      "doorPositionEntityHelp": "Fiziksel kapı konumunu bu sensörden alır (on = açık, off = kapalı). Kilit durumu ve komutları ayrı çalışır."
+      "doorPositionEntityHelp": "Fiziksel kapı konumunu bu sensörden alır (on = açık, off = kapalı). Kilit durumu yine kilitten gelir. Bir denetleyici otomatik kilitleme gecikmesi ayarlarsa, kapı kapandıktan sonra bu süre dolunca kilit kilitlenir. Sensör eklendikten veya kaldırıldıktan sonra kilidin denetleyicilerden kaldırılıp yeniden eklenmesi gerekebilir."
     }
   },
   "notFound": {

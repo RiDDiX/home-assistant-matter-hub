@@ -501,6 +501,33 @@ describe("locks with a usercode service", () => {
     for (const log of logs) log.mockRestore();
   });
 
+  it("says that a keypad lost its old PIN when a later keypad fails", async () => {
+    const { storage, callAction, actions } = await setup();
+    await storage.setCredential({ entityId, pinCode: "5678" });
+    const save = async (failingSlot: number) => {
+      callAction.mockImplementation(async (_domain, service, data) => {
+        const { code_slot } = data as { code_slot: number };
+        if (service === "set_lock_usercode" && code_slot === failingSlot) {
+          throw new Error("rejected");
+        }
+      });
+      const res = await request(
+        storage,
+        "PUT",
+        entityId,
+        { pinCode: "1234" },
+        () => [keypad, { ...keypad, lockUsercodeSlot: 4 }],
+        actions,
+      );
+      expect(res.status).toBe(502);
+      return (await res.json()).error;
+    };
+    expect(await save(4)).toContain("no longer hold the old PIN");
+    // the first keypad refused it, nothing was overwritten
+    expect(await save(3)).not.toContain("old PIN");
+    expect(await storage.verifyPin(entityId, "5678")).toBe(true);
+  });
+
   it("refuses a PIN for a disabled user instead of programming it", async () => {
     const { storage, callAction, actions } = await setup();
     await storage.setUser({ entityId, enabled: false });

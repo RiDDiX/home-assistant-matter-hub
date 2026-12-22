@@ -31,6 +31,8 @@ const KEYPAD_TOGGLE_ERROR =
   "This lock's PIN is programmed on its keypad and cannot be switched off. Delete it instead.";
 const KEYPAD_DISABLED_USER_ERROR =
   "A switched off PIN cannot be programmed on this lock's keypad. Switch the user on first, then set the PIN.";
+const KEYPAD_OVERWRITTEN_ERROR =
+  "Home Assistant could not program the PIN on every keypad of this lock. The keypads written before the failure no longer hold the old PIN. Set the PIN again.";
 
 // The PIN is stored once per entity, so it has to fit the bounds every bridge
 // mapping of that entity advertises (#418).
@@ -262,7 +264,11 @@ export function lockCredentialApi(
               for (const done of programmed) {
                 await clearKeypads(decodedEntityId, [done]).catch(() => {});
               }
-              return "failed";
+              return programmed.length > 0 &&
+                lockCredentialStorage.getCredential(decodedEntityId)
+                  ?.pinCodeHash
+                ? "overwritten"
+                : "failed";
             }
           }
           return lockCredentialStorage.setCredential({
@@ -281,6 +287,10 @@ export function lockCredentialApi(
       }
       if (credential === "disabled") {
         res.status(409).json({ error: KEYPAD_DISABLED_USER_ERROR });
+        return;
+      }
+      if (credential === "overwritten") {
+        res.status(502).json({ error: KEYPAD_OVERWRITTEN_ERROR });
         return;
       }
       if (credential === "failed") {

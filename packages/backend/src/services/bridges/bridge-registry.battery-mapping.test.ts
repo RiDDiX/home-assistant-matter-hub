@@ -451,3 +451,35 @@ describe("BridgeRegistry per-device lookup", () => {
     );
   });
 });
+
+describe("BridgeRegistry mergeExternalStates", () => {
+  const contact = "binary_sensor.door";
+  const battery = "sensor.battery";
+  const unsubscribed = "sensor.other_bridge";
+
+  function setup() {
+    const states = Object.fromEntries(
+      [contact, battery, unsubscribed].map((id) => [id, state(id, "1", {})]),
+    );
+    return { states, initial: { ...states }, registry: sut(states) };
+  }
+
+  it("drops an entity removed from Home Assistant and keeps the others", () => {
+    const { states, initial, registry } = setup();
+    registry.mergeExternalStates(
+      { [battery]: states[battery] },
+      new Set([contact]),
+    );
+    expect(states).toEqual({
+      [battery]: initial[battery],
+      [unsubscribed]: initial[unsubscribed],
+    });
+  });
+
+  it("drops nothing when the changed set is unknown", () => {
+    const { states, initial, registry } = setup();
+    const update = { [battery]: state(battery, "2", {}) };
+    registry.mergeExternalStates(update, null);
+    expect(states).toEqual({ ...initial, ...update });
+  });
+});

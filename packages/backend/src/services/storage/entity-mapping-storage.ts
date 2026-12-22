@@ -577,7 +577,7 @@ function sanitizeWindPresets(value: unknown): FanWindPresets | undefined {
   return presets.natural?.length || presets.sleep?.length ? presets : undefined;
 }
 
-function sanitizeDoorPositionEntity(lockId: string, value: unknown) {
+export function sanitizeDoorPositionEntity(lockId: string, value: unknown) {
   if (!lockId.startsWith("lock.") || typeof value !== "string") return;
   const entityId = value.trim();
   return /^binary_sensor\.[a-z0-9_]+$/.test(entityId) ? entityId : undefined;

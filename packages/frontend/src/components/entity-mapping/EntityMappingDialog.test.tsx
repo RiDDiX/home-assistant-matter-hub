@@ -77,6 +77,21 @@ describe("EntityMappingDialog", { timeout: 20_000 }, () => {
     expect(onSave.mock.calls[0][0].vacuumDirectModeChange).toBe(true);
   });
 
+  it.each([
+    ["lock.front", undefined, "binary_sensor.front_door"],
+    ["light.kitchen", undefined, undefined],
+    ["switch.relay", "door_lock", undefined],
+  ] as const)("saves the door contact of %s with type %s as %s", async (entityId, matterDeviceType, expected) => {
+    const onSave = render(entityId.split(".")[0], {
+      entityId,
+      matterDeviceType,
+      doorPositionEntity: "binary_sensor.front_door",
+    });
+    fireEvent.click(save());
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0].doorPositionEntity).toBe(expected);
+  });
+
   it("keeps the fan speed tag row mounted while its option is typed", () => {
     render("vacuum", { entityId: "vacuum.robot" });
     fireEvent.click(screen.getByRole("button", { name: "Add Tag Mapping" }));

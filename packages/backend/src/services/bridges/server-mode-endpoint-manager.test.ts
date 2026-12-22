@@ -886,6 +886,37 @@ describe("ServerModeEndpointManager (#301)", () => {
     expect(advertised).toBe(0x74);
   });
 
+  it("keeps the door contact of a lock as its own endpoint", async () => {
+    const lockId = "lock.front";
+    const contactId = "binary_sensor.front_door";
+    legacyCreate.mockImplementation(
+      async (_registry, entityId, mapping) =>
+        fakeEndpoint(entityId as string, {
+          mappedEntityIds: mapping?.doorPositionEntity
+            ? [mapping.doorPositionEntity]
+            : [],
+        }) as unknown as LegacyEndpoint,
+    );
+    const h = makeHarness([contactId, lockId]);
+    let doorPositionEntity: string | undefined = contactId;
+    h.mappingStorage.getMapping.mockImplementation((_bridge, id) =>
+      id === lockId ? { entityId: id, doorPositionEntity } : undefined,
+    );
+    await h.manager.refreshDevices();
+    await h.manager.refreshDevices();
+    const contact = h.manager.devices.find((d) => d.entityId === contactId);
+    expect(contact).toBeDefined();
+    expect(h.manager.devices).toHaveLength(2);
+    expect(h.manager.failedEntities).toEqual([]);
+
+    // the contact is reconciled first, the lock still maps it at that point
+    doorPositionEntity = undefined;
+    await h.manager.refreshDevices();
+    expect(h.manager.devices).toContain(contact);
+    expect(contact?.delete).not.toHaveBeenCalled();
+    expect(h.manager.failedEntities).toEqual([]);
+  });
+
   it("drops a standalone endpoint once the vacuum claims its entity (#498)", async () => {
     const h = makeHarness(["vacuum.robo", "sensor.vac_battery"], "vacuum.robo");
     await h.manager.refreshDevices();
