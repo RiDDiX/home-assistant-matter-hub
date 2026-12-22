@@ -19,6 +19,7 @@ import type {
   HomeAssistantStates,
 } from "../../../../services/home-assistant/home-assistant-registry.js";
 import { AggregatorEndpoint } from "../../aggregator-endpoint.js";
+import { UserComposedEndpoint } from "../../composed/user-composed-endpoint.js";
 import { LegacyEndpoint } from "../legacy-endpoint.js";
 import { LockDevice } from "./index.js";
 
@@ -105,6 +106,86 @@ describe("door lock supportedOperatingModes (matter spec)", () => {
 });
 
 describe("door position sensor", () => {
+  it.each([
+    true,
+    false,
+  ])("relocks a composed lock when only the contact changes (primary on parent: %s)", async (primaryOnParent) => {
+    const lockState = { ...lockEntity().state, state: "unlocked" };
+    const lockId = lockState.entity_id;
+    const latchId = "lock.latch";
+    const contactId = "binary_sensor.front_door";
+    const contact = {
+      ...lockState,
+      entity_id: contactId,
+      state: "off",
+      attributes: { device_class: "door" },
+    };
+    const states: HomeAssistantStates = {
+      [lockId]: lockState,
+      [latchId]: { ...lockState, entity_id: latchId },
+      [contactId]: contact,
+    };
+    const registry = {
+      areas: new Map(),
+      devices: {},
+      entities: Object.fromEntries(
+        Object.keys(states).map((id) => [id, { entity_id: id }]),
+      ),
+      labels: [],
+      states,
+    } as unknown as HomeAssistantRegistry;
+    const dataProvider = env.get(BridgeDataProvider);
+    vi.spyOn(
+      BridgeRegistry.prototype,
+      "isComposedPrimaryOnParentEnabled",
+    ).mockReturnValue(primaryOnParent);
+    const call = vi.fn();
+    env.set(HomeAssistantActions, { call } as unknown as HomeAssistantActions);
+    env.set(EntityStateProvider, new EntityStateProvider(registry));
+    try {
+      const endpoint = await UserComposedEndpoint.create({
+        registry: new BridgeRegistry(registry, dataProvider),
+        primaryEntityId: lockId,
+        mapping: {
+          entityId: lockId,
+          doorPositionEntity: contactId,
+          lockWithoutPin: true,
+        },
+        composedEntities: [{ entityId: latchId }],
+      });
+      if (!endpoint) throw new Error("Expected a composed lock");
+      await mount(endpoint);
+      const primary = primaryOnParent ? endpoint : [...endpoint.parts][0];
+      const doorState = () => primary.stateOf("doorLock").doorState;
+      expect(doorState()).toBe(DoorLock.DoorState.DoorClosed);
+      await primary.setStateOf("doorLock", { autoRelockTime: 1 });
+
+      vi.useFakeTimers();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(call).not.toHaveBeenCalled();
+
+      states[contactId] = { ...contact, state: "on" };
+      await endpoint.updateStates(states);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(doorState()).toBe(DoorLock.DoorState.DoorOpen);
+
+      states[contactId] = contact;
+      await endpoint.updateStates(states);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(doorState()).toBe(DoorLock.DoorState.DoorClosed);
+      expect(call).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(call).toHaveBeenCalledExactlyOnceWith(
+        { action: "lock.lock" },
+        lockId,
+      );
+      expect(endpoint.mappedEntityIds).toContain(contactId);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
   it.each([
     { withPin: true, withUnbolt: true },
     { withPin: true, withUnbolt: false },
