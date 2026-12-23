@@ -719,6 +719,11 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1052:**
+- **Locks** ([#597](https://github.com/RiDDiX/home-assistant-matter-hub/pull/597)): while Home Assistant reports `locking`, the lock keeps its previous state until it confirms. A jam is no longer shown as locked for a moment. A lock that succeeds after a jam sends its lock event, and a slow lock still names the controller that sent the command. After an unlock with timeout, locking again by hand more than 30 seconds later drops the timer. See [Lock events](https://riddix.github.io/home-assistant-matter-hub/devices/lock#lock-events).
+- **Removed entities**: an entity that disappears from Home Assistant reads as unreachable, also when it disappeared while the connection was down. A template or YAML reload that brings it back within 5 seconds is not shown.
+- **Entity mapping**: Door Lock can only be chosen for `lock` entities. A saved Door Lock mapping on any other entity is ignored with a warning in the log, and the device goes back to its default type. A broken saved mapping is skipped and no longer blocks the others.
+
 **v2.2.0-alpha.1051:**
 - **Door contact on locks**: a lock's entity mapping can name a door contact (`binary_sensor`). The lock then reports the open or closed door to controllers. Apple Home shows the door state and offers Lock After Closing: with a delay set there, the lock locks that long after the door closed, if the door was open since it was last locked. Unlocking without opening the door does not lock it again. Tested with Apple Home only so far. See [Door Position Sensor](https://riddix.github.io/home-assistant-matter-hub/devices/lock#door-position-sensor) ([#597](https://github.com/RiDDiX/home-assistant-matter-hub/pull/597), thanks @omerfaruk-aran).
 - **Lock Credentials**: when a PIN could not be programmed on every keypad of a lock, the error now says that the keypads written before the failure no longer hold the old PIN.
