@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.2 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1052 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1053 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -716,6 +716,13 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1053:**
+- **Custom service areas**: a robot vacuum with both custom service areas and the Home Assistant area mapping now shows the custom ones. Before, controllers showed the Home Assistant areas and selecting rooms cleaned nothing. See [Custom Service Areas](https://riddix.github.io/home-assistant-matter-hub/devices/robot-vacuum#custom-service-areas).
+- **Air purifiers**: restoring the fan speed on power on and the fan slider delay also work for a composed air purifier. The wind preset fields stay visible in the entity mapping when Air Purifier is selected.
+- **Flow sensors**: every Home Assistant flow rate unit is converted. Before, `m³/min`, `m³/s`, `L/s`, `mL/s`, `ft³/h`, `ft³/min`, `gal/h` and `gal/d` were read as `m³/h`, so those sensors now show different values.
+- **Entity mapping**: the web UI no longer asks for a bridge restart after saving a mapping, changes apply right away.
+- **API and plugins**: an unknown path under `/api` answers `404` instead of the web UI page. A plugin domain mapping also accepts `dimmable_plug_in_unit`.
 
 **v2.2.0-alpha.1052:**
 - **Locks** ([#597](https://github.com/RiDDiX/home-assistant-matter-hub/pull/597)): while Home Assistant reports `locking`, the lock keeps its previous state until it confirms. A jam is no longer shown as locked for a moment. A lock that succeeds after a jam sends its lock event, and a slow lock still names the controller that sent the command. After an unlock with timeout, locking again by hand more than 30 seconds later drops the timer. See [Lock events](https://riddix.github.io/home-assistant-matter-hub/devices/lock#lock-events).
