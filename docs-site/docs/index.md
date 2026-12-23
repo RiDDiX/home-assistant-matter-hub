@@ -623,7 +623,7 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 - ⏱️ Home Assistant WebSocket message timeout is now configurable, default raised to 60 s ([#341](https://github.com/RiDDiX/home-assistant-matter-hub/issues/341))
 - 🪟 `device_class=window` covers no longer emit `EndProductType.Unknown` ([#312](https://github.com/RiDDiX/home-assistant-matter-hub/issues/312))
 - 🖼️ Bridge-icon existence check now uses the `/exists` endpoint instead of a HEAD probe ([#336](https://github.com/RiDDiX/home-assistant-matter-hub/issues/336))
-- 🌍 Polish translation update, credited to [@MStankiewiczOfficial](https://github.com/MStankiewiczOfficial) ([#329](https://github.com/RiDDiX/home-assistant-matter-hub/pull/329))
+- 🌍 Polish translation update, credited to [@stankiewiczmichal](https://github.com/stankiewiczmichal) ([#329](https://github.com/RiDDiX/home-assistant-matter-hub/pull/329))
 
 **Previously in v2.0.43:**
 

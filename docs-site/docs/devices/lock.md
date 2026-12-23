@@ -50,16 +50,16 @@ You can set one PIN code per lock on the **Lock Credentials** page to require a 
 1. Open the **Lock Credentials** page
 2. Click **Add Lock Credential**
 3. Pick your lock entity
-4. Enter the PIN code and, if you like, a name
+4. Enter the PIN code and, if you like, a name. The PIN must be digits only, 4 to 8 by default. **Min PIN length** and **Max PIN length** in the entity mapping change that
 5. Save
 
-When PIN credentials are configured, controllers will prompt for a code before unlocking. The PIN is validated by the bridge, only matching codes will trigger the `lock.unlock` action in HA.
+When PIN credentials are configured, controllers will prompt for a code before unlocking. The PIN is validated by the bridge, only matching codes will trigger the unlock action in HA (`lock.unlock`, or `lock.open` when the entity supports `OPEN`).
 
 ### Lock without PIN
 
 Locking is always allowed without a PIN. Only the unlock action requires PIN entry when credentials are configured.
 
-Only enabled PINs count. Disabling the last enabled PIN, on the Lock Credentials page or from a controller, also turns off the PIN check for remote unlock.
+Only enabled PINs count. Disabling the last enabled PIN, on the Lock Credentials page or, since v2.2.0-alpha.1036, from a controller, also turns off the PIN check for remote unlock.
 
 ### Apple Home access code prompt
 
@@ -96,9 +96,9 @@ If you want a code that a controller sets or clears to also land on the physical
 
 The clear call is derived from the set service (`zwave_js.clear_lock_usercode`, `zha.clear_lock_user_code`). The slot number is passed verbatim; it defaults to `1` when only the service is set. The service targets the lock entity, so no separate target is needed.
 
-The physical program runs before the stored credential changes: a code the lock rejects fails the controller's command instead of being stored, and a clear the lock refuses keeps the credential instead of reporting it gone. This is independent of `disableLockPin`. Removing a user clears the physical slot also when the PIN was disabled in the web UI, and "clear all PIN credentials" (credential index 0xFFFE) clears all PINs. The physical slot is only cleared when HAMH holds a PIN for user 1, so a code set on the lock some other way stays.
+The physical program runs before the stored credential changes: a code the lock rejects fails the controller's command instead of being stored, and a clear the lock refuses keeps the credential instead of reporting it gone. This is independent of `disableLockPin`. Removing a user clears the physical slot also when the PIN was disabled in the web UI, and "clear all PIN credentials" (credential index 0xFFFE) clears all PINs. Since v2.2.0-alpha.1043 the physical slot is only cleared when HAMH holds a PIN for user 1, so a code set on the lock some other way stays. Earlier versions, including Stable up to v2.1.2, also clear the slot without a stored PIN when a controller clears a credential.
 
-A code on the keypad cannot be disabled, and HAMH keeps only a hash of the PIN, so it could not program the code again later. A controller that tries to disable that user, or to give a disabled user a PIN, gets an error.
+A code on the keypad cannot be disabled, and HAMH keeps only a hash of the PIN, so it could not program the code again later. Since v2.2.0-alpha.1043 a controller that tries to disable that user, or to give a disabled user a PIN, gets an error. Earlier versions, including Stable up to v2.1.2, give no error and the code keeps working on the keypad.
 
 Since v2.2.0-alpha.1043 the Lock Credentials page follows the same rules for user 1. Earlier versions, including Stable up to v2.1.2, change only the PIN in HAMH there and leave the keypad as it is. Saving a PIN programs the slot first and deleting the PIN clears the slot first. Switching the PIN off is refused, switching it on works: a PIN switched off by an earlier version was never removed from the keypad. To give a switched off user a new PIN, switch it on first. When several bridges map the lock with different slots, each slot is programmed and cleared. If a Home Assistant call fails, the stored PIN stays as it was and the page shows the error. A failed save takes its new code back off the slots it already programmed. Those slots no longer hold the old PIN either, so set the PIN again. A call that timed out may still have run in Home Assistant, so check the lock after a timeout.
 

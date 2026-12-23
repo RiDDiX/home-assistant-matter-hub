@@ -21,12 +21,14 @@ The thermostat type is automatically selected based on which HVAC modes your dev
 | `off` | Off |
 | `heat` | Heat |
 | `cool` | Cool |
-| `heat_cool` | Auto |
-| `auto` | Auto* |
+| `heat_cool` | Auto. Heat or Cool if the entity has no `heat` and no `cool` |
+| `auto` | Heat or Cool. Auto only if the entity also has `heat_cool` and `heat` or `cool` |
 | `dry` | Dry |
 | `fan_only` | FanOnly |
 
 > **Important:** Matter's "Auto" mode means automatic switching between heat/cool based on temperature. This matches HA's `heat_cool` mode, NOT the `auto` mode which typically means "device decides".
+
+For an entity with `heat`, `cool` and `auto` but no `heat_cool`, HAMH works out Heat or Cool from `hvac_action` and the temperatures. **Auto mode direction** (`climateAutoMode`) in **Entity Mapping** sets a fixed direction instead.
 
 ## Supported Attributes
 
@@ -65,7 +67,7 @@ Set `climateBlockOff` per entity in **Entity Mapping** to refuse Off from Matter
 
 A climate entity with a fan mode is exposed as a Matter **Room Air Conditioner** (0x0072). Aqara Home only knows that type since app 5.1.9 / controller firmware 4.3.5, older versions silently drop the endpoint. Set `disableClimateFanControl` in **Entity Mapping** to expose the entity as a plain **Thermostat** instead, which Aqara has long supported.
 
-The flag only takes effect after a **full HAMH restart** (restarting just the bridge is not enough), and Aqara caches the bridge's device list, so afterwards **remove the bridge from Aqara Home and pair it again**. Skipping either step leaves the old air conditioner endpoint in place and the device stays invisible ([#318](https://github.com/RiDDiX/home-assistant-matter-hub/issues/318), [#389](https://github.com/RiDDiX/home-assistant-matter-hub/issues/389)).
+The flag takes effect when you save the mapping (since v2.1.1, older versions need a **full HAMH restart**). Aqara caches the bridge's device list, so afterwards **remove the bridge from Aqara Home and pair it again**. Without that the device stays invisible ([#318](https://github.com/RiDDiX/home-assistant-matter-hub/issues/318), [#389](https://github.com/RiDDiX/home-assistant-matter-hub/issues/389)).
 
 ## Apple Adaptive Temperature (iOS 26+, opt-in)
 

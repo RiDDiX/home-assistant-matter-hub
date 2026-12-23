@@ -13,7 +13,7 @@
 [![License](https://img.shields.io/github/license/RiDDiX/home-assistant-matter-hub)](LICENSE)
 [![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/RiDDiX/badge.svg)](https://hub.xerj.org/contributors/RiDDiX.html)
 
-[📖 Documentation](https://riddix.github.io/home-assistant-matter-hub) • [� Discord](https://discord.gg/Kubv7sSGyW) • [�🐛 Report Bug](https://github.com/RiDDiX/home-assistant-matter-hub/issues/new?labels=bug) • [💡 Request Feature](https://github.com/RiDDiX/home-assistant-matter-hub/issues/new?labels=enhancement)
+[📖 Documentation](https://riddix.github.io/home-assistant-matter-hub) • [Discord](https://discord.gg/Kubv7sSGyW) • [🐛 Report Bug](https://github.com/RiDDiX/home-assistant-matter-hub/issues/new?labels=bug) • [💡 Request Feature](https://github.com/RiDDiX/home-assistant-matter-hub/issues/new?labels=enhancement)
 
 </div>
 
@@ -619,7 +619,7 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 - 🪟 `device_class=window` covers no longer emit `EndProductType.Unknown` ([#312](https://github.com/RiDDiX/home-assistant-matter-hub/issues/312))
 - 🖼️ Bridge-icon existence check now uses the `/exists` endpoint instead of a HEAD probe ([#336](https://github.com/RiDDiX/home-assistant-matter-hub/issues/336))
 - 🧩 JSON editor de-duplicates `@codemirror/state` ([#345](https://github.com/RiDDiX/home-assistant-matter-hub/issues/345))
-- 🌍 Polish translation update, credited to [@MStankiewiczOfficial](https://github.com/MStankiewiczOfficial) ([#329](https://github.com/RiDDiX/home-assistant-matter-hub/pull/329))
+- 🌍 Polish translation update, credited to [@stankiewiczmichal](https://github.com/stankiewiczmichal) ([#329](https://github.com/RiDDiX/home-assistant-matter-hub/pull/329))
 - ✅ Added regression test coverage for the session-max-age parser ([#287](https://github.com/RiDDiX/home-assistant-matter-hub/issues/287))
 - ⬆️ Dependency hygiene: transitive deps flagged by Dependabot patched, `serialize-javascript` bumped to 7.0.5 in docs-site
 
@@ -918,7 +918,7 @@ Matter Bridge, Multi-Fabric support, Health Monitoring, Bridge Wizard, AirQualit
 | `media_player` | Speaker, Basic Video Player for TVs | |
 | `valve` | Water Valve | |
 | `vacuum` | Robot Vacuum Cleaner | `serverMode`, `roomEntities`, `customServiceAreas`, `vacuumRoomSwitches`, `vacuumOnOff`, `batteryEntity`, `cleaningModeEntity`, `suctionLevelEntity`, `mopIntensityEntity`, `chargingStateEntity` ([#377](https://github.com/RiDDiX/home-assistant-matter-hub/issues/377)) |
-| `lawn_mower` | Robot Vacuum Cleaner, Matter has no mower type yet | Same flags as the vacuum ([#301](https://github.com/RiDDiX/home-assistant-matter-hub/issues/301)) |
+| `lawn_mower` | Robot Vacuum Cleaner, Matter has no mower type yet | `serverMode`, `batteryEntity` ([#301](https://github.com/RiDDiX/home-assistant-matter-hub/issues/301)) |
 | `water_heater` | Thermostat (heating) | Override: Matter 1.4 Water Heater (0x050F) with Boost |
 | `siren`, `remote` | On/Off Plug-in Unit | |
 | `weather` | Temperature Sensor with humidity and pressure | |
@@ -935,7 +935,7 @@ Filter rules match on these matcher types: `pattern`, `regex`, `domain`, `platfo
 
 ### Reliability & Health
 
-Configurable auto-recovery with failure timestamps in Settings, controller-compatibility warnings on each bridge page, per-entity device-health diagnostics on the health dashboard, and a warning when a bridge exposes device types its controller does not support.
+Auto-recovery you can configure in Settings, failure timestamps on the health dashboard and the bridge pages, controller-compatibility warnings on each bridge page, per-entity device-health diagnostics on the health dashboard, and a warning when a bridge exposes device types its controller does not support.
 
 ### Experimental: Camera Plugin
 
@@ -1094,6 +1094,8 @@ Migrating from the original `t0bst4r/home-assistant-matter-hub` is easy. **Your 
 
 ### Home Assistant Add-on
 
+> In the Terminal & SSH add-on since version 10.5.0 the folder `/addon_configs` is called `/app_configs`. Change the path in all commands below, `rm -rf` prints no error for a wrong path.
+
 1. **Backup your data:**
    ```bash
    cp -r /addon_configs/*_hamh /config/hamh-backup
@@ -1134,7 +1136,7 @@ ghcr.io/riddix/home-assistant-matter-hub:latest
 
 Your volume mounts stay the same - no data migration needed.
 
-> For detailed instructions, see the [full Migration Guide](https://riddix.github.io/home-assistant-matter-hub/migration-from-t0bst4r/).
+> For detailed instructions, see the [full Migration Guide](https://riddix.github.io/home-assistant-matter-hub/getting-started/migration-from-t0bst4r).
 
 ---
 
@@ -1154,7 +1156,7 @@ Newest first.
 | [@toineenzo](https://github.com/toineenzo) | 🌐 **Translator** - Dutch translation ([#503](https://github.com/RiDDiX/home-assistant-matter-hub/pull/503)) |
 | [@qbattersby](https://github.com/qbattersby) | 🤖 **Code Contributor** - LevelControl transitionTime patch for matter.js 0.17, so Google Home can dim already-on lights ([#383](https://github.com/RiDDiX/home-assistant-matter-hub/pull/383)) |
 | [@Yllelder](https://github.com/Yllelder) | 🌐 **Translator** - Spanish translation ([#314](https://github.com/RiDDiX/home-assistant-matter-hub/pull/314)) |
-| [@MStankiewiczOfficial](https://github.com/MStankiewiczOfficial) | 🌐 **Translator** - Polish translation ([#288](https://github.com/RiDDiX/home-assistant-matter-hub/pull/288), [#329](https://github.com/RiDDiX/home-assistant-matter-hub/pull/329)) |
+| [@stankiewiczmichal](https://github.com/stankiewiczmichal) | 🌐 **Translator** - Polish translation ([#288](https://github.com/RiDDiX/home-assistant-matter-hub/pull/288), [#329](https://github.com/RiDDiX/home-assistant-matter-hub/pull/329)) |
 | [@aetasoul](https://github.com/aetasoul) | 🤖 **Code Contributor** - Immediate force sync on startup to beat stale Alexa queues ([#282](https://github.com/RiDDiX/home-assistant-matter-hub/pull/282)) |
 | [@omerfaruk-aran](https://github.com/omerfaruk-aran) | 🌐 Turkish translation ([#260](https://github.com/RiDDiX/home-assistant-matter-hub/pull/260)) + 🔧 Network debugging for "No Response" issues ([#129](https://github.com/RiDDiX/home-assistant-matter-hub/issues/129)) |
 | [@gustavakerstrom](https://github.com/gustavakerstrom) | 🤖 **Code Contributor** - Custom fan speed mapping ([#226](https://github.com/RiDDiX/home-assistant-matter-hub/pull/226)), template description fix ([#215](https://github.com/RiDDiX/home-assistant-matter-hub/pull/215)) |

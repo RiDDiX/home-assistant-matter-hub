@@ -127,7 +127,7 @@ Matter `Type` and `EndProductType` are spec-defined as fixed attributes, control
 
 Check that your HA entity reports `current_position` correctly in Developer Tools → States. Some cover integrations don't report position during movement, the position will update once movement stops.
 
-A position outside 0 to 100 counts as unknown, the same as a missing one: the cover shows as fully open or fully closed from its `open` or `closed` state. Shelly Gen1 covers report `current_position: -1` until they are calibrated. Run the roller calibration in the Shelly app or web interface to get the real position.
+A position outside 0 to 100 counts as unknown, the same as a missing one: the cover shows as fully open or fully closed from its `open` or `closed` state. Shelly Gen1 covers report `current_position: -1` until they are calibrated. Run the roller calibration in the Shelly app or web interface to get the real position. This applies from v2.2.0-alpha.1045, Stable up to v2.1.2 does not have it yet.
 
 ### Garage door limitations
 
