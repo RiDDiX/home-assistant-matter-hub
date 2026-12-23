@@ -6,16 +6,20 @@ Home Assistant `lock` entities are mapped to Matter **DoorLock** devices with PI
 
 - **Lock**, Always allowed, no PIN required
 - **Unlock**, Requires PIN if credentials are configured
-- **Unlock with timeout**, Unlocks through Home Assistant like Unlock and locks again when the timeout runs out. The timer lives only in memory: if HAMH restarts before it runs out, the lock stays unlocked
+- **Unlock with timeout**, Unlocks through Home Assistant like Unlock and locks again when the timeout runs out. The timer lives only in memory: if HAMH restarts before it runs out, the lock stays unlocked. Since v2.2.0-alpha.1052 the timer is dropped if the lock reports locked again more than 30 seconds after the timed unlock, so it no longer locks after a later unlock
 - **Unlatch / Unbolt**, Available when the HA entity supports the `OPEN` feature. Unlatch (unlock) maps to `lock.open`, unbolt maps to `lock.unlock`. Apple Home has no Unlatch button, its Unlock opens the latch.
 
 ## State Mapping
 
 | HA State | Matter Lock State |
 |----------|------------------|
-| `locked` / `locking` | Locked |
+| `locked` | Locked |
 | `unlocked` / `unlocking` | Unlocked |
 | `open` / `opening` | Unlatched |
+| `locking` | Previous state since v2.2.0-alpha.1052, Locked in earlier versions |
+| Anything else, like `jammed` or `unavailable` | Not fully locked |
+
+Since v2.2.0-alpha.1052 the controller keeps showing the previous state while Home Assistant reports `locking`, until the lock confirms that it is locked. A jam during locking is not shown as locked. If HAMH starts while the lock is locking, it reads as unlocked. Earlier versions, including Stable up to v2.1.2, show `locking` as Locked right away.
 
 ### Door Position Sensor
 
@@ -29,13 +33,13 @@ Apple Home can show the door-left-open notification and an automatic locking del
 
 When a controller sets a delay, the countdown starts once the door is closed and the lock is unlocked, provided the door was open since the lock was last locked. It does not matter whether the contact or the lock reports first. If the door opens and closes while the lock still reads locked, the lock has to report unlocked within 30 seconds of the opening. Unlocking without opening the door does not start the countdown, so the lock then stays unlocked.
 
-The countdown stops when the door opens again, the contact reading becomes unknown or the lock is no longer unlocked. It starts from the beginning when the conditions are met again. Changing the delay or unlocking again from a controller restarts it. **Unlock with timeout** keeps its own timer and locks when the time is up, even with the door open. A door countdown checks the contact and the lock again right before it sends the lock command. If Home Assistant cannot take the lock command when the countdown ends, or fails to run a lock command from a controller, the countdown is not retried until the door or the lock changes again. A countdown in progress is lost on a restart and when the endpoint is rebuilt, for example after a mapping change, and the lock then stays unlocked.
+The countdown stops when the door opens again, the contact reading becomes unknown or the lock is no longer unlocked. It starts from the beginning when the conditions are met again. Changing the delay or unlocking again from a controller restarts it. **Unlock with timeout** keeps its own timer and locks when the time is up, even with the door open. Since v2.2.0-alpha.1052 that timer stops if the lock reports locked again more than 30 seconds after the timed unlock. A door countdown checks the contact and the lock again right before it sends the lock command. If Home Assistant cannot take the lock command when the countdown ends, or fails to run a lock command from a controller, the countdown is not retried until the door or the lock changes again. A countdown in progress is lost on a restart and when the endpoint is rebuilt, for example after a mapping change, and the lock then stays unlocked.
 
 After you add or remove the sensor, a controller may need the lock removed and added again. Door-position features in controller apps depend on the controller and its software version. So far they are tested with Apple Home only.
 
 ### Lock events
 
-Since v2.2.0-alpha.1038 every change between locked, unlocked and unlatched also goes out as a Matter lock operation event. A command from a controller names that controller as the source, the relock after an unlock with timeout or after the door closed is reported as automatic, and any other change (Home Assistant, keypad, thumb turn) has no source, because Home Assistant does not say who moved the lock. No event is sent at startup or when the entity comes back from `unavailable`. Whether a controller shows a notification for it is up to the controller.
+Since v2.2.0-alpha.1038 every change between locked, unlocked and unlatched also goes out as a Matter lock operation event. A command from a controller names that controller as the source, the relock after an unlock with timeout or after the door closed is reported as automatic, and any other change (Home Assistant, keypad, thumb turn) has no source, because Home Assistant does not say who moved the lock. No event is sent at startup, when the lock comes back from `unavailable`, or when the latch falls back from unlatched to unlocked. Since v2.2.0-alpha.1052 an event also follows a jam if the lock ends up in another state than before it, and a lock that was already locking when HAMH started sends one when it is done. Whether a controller shows a notification for it is up to the controller.
 
 ## PIN Credentials
 
