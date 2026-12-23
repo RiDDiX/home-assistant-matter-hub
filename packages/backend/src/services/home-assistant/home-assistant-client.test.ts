@@ -17,6 +17,7 @@ import {
 } from "home-assistant-js-websocket";
 import type { LoggerService } from "../../core/app/logger.js";
 import {
+  HA_RUNNING_EVENT,
   HomeAssistantClient,
   isTransientConnectError,
 } from "./home-assistant-client.js";
@@ -177,6 +178,7 @@ describe("HomeAssistantClient haRunning", () => {
   let listeners: Record<string, () => void>;
   // biome-ignore lint/suspicious/noExplicitAny: connection stub
   let sendMessage: any;
+  let fireEvent: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -185,8 +187,10 @@ describe("HomeAssistantClient haRunning", () => {
     // The running poll goes through sendHaMessage, so it lands on
     // sendMessagePromise rather than the library's getConfig helper.
     sendMessage = vi.fn(async () => ({ state: "RUNNING" }));
+    fireEvent = vi.fn();
     const connection = {
       close: vi.fn(),
+      fireEvent,
       sendMessagePromise: sendMessage,
       addEventListener: vi.fn((event: string, cb: () => void) => {
         listeners[event] = cb;
@@ -242,9 +246,11 @@ describe("HomeAssistantClient haRunning", () => {
     await vi.advanceTimersByTimeAsync(0);
     // First poll saw STARTING: the registry must not be trusted yet.
     expect(client.haRunning).toBe(false);
+    expect(fireEvent).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(5_000);
     expect(client.haRunning).toBe(true);
+    expect(fireEvent).toHaveBeenCalledExactlyOnceWith(HA_RUNNING_EVENT);
   });
 
   it("keeps polling when HA holds the socket open but never answers", async () => {
@@ -328,6 +334,7 @@ describe("HomeAssistantClient connection recovery", () => {
     vi.mocked(createConnection).mockResolvedValue({
       close: vi.fn(),
       closeRequested: false,
+      fireEvent: vi.fn(),
       sendMessagePromise: runningConfig,
       addEventListener: vi.fn((event: string, cb: () => void) => {
         listeners[event] = cb;
@@ -440,6 +447,7 @@ describe("HomeAssistantClient user lookup", () => {
     };
     vi.mocked(createConnection).mockResolvedValue({
       close: vi.fn(),
+      fireEvent: vi.fn(),
       sendMessagePromise: vi.fn(async () => ({ state: "RUNNING" })),
       addEventListener: vi.fn((event: string, cb: () => void) => {
         listeners[event] = cb;

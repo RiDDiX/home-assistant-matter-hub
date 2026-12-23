@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import { fitsDeviceType } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import { getSupportedPluginDeviceTypes } from "./plugin-device-factory.js";
 import type { PluginRegistry } from "./plugin-registry.js";
@@ -406,6 +407,12 @@ export class PluginManager {
           typeof mapping.matterDeviceType !== "string"
         ) {
           pluginLogger.warn("Invalid domain mapping, skipping");
+          return;
+        }
+        if (!fitsDeviceType(`${mapping.domain}.`, mapping.matterDeviceType)) {
+          pluginLogger.warn(
+            `Skipping domain mapping ${mapping.domain} → ${mapping.matterDeviceType}, only lock entities support it`,
+          );
           return;
         }
         if (this.domainMappings.has(mapping.domain)) {

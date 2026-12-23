@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Environment, VariableService } from "@matter/general";
+import { Environment, Logger, VariableService } from "@matter/general";
 import { StorageService } from "@matter/main";
 import express from "express";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -89,6 +89,72 @@ it("persists a door contact mapping and accepts only binary sensors for locks", 
   expect(reloaded.getMapping("b", "switch.relay")).toBeUndefined();
   await reloaded.dispose();
   await storage.dispose();
+});
+
+describe("Door Lock on an entity that is no lock", () => {
+  const door_lock = "door_lock" as const;
+  const mappings = [
+    { entityId: "switch.relay", matterDeviceType: door_lock, customName: "R" },
+    { entityId: "lock.front", matterDeviceType: door_lock },
+    {
+      entityId: "lock.back",
+      composedEntities: [
+        { entityId: "switch.sub", matterDeviceType: door_lock },
+        { entityId: "lock.sub", matterDeviceType: door_lock },
+        {
+          entityId: "switch.other",
+          matterDeviceType: "on_off_switch" as const,
+        },
+      ],
+    },
+  ];
+  const expectStripped = (storage: EntityMappingStorage) => {
+    const type = (id: string) => storage.getMapping("b", id)?.matterDeviceType;
+    expect(type("switch.relay")).toBeUndefined();
+    expect(storage.getMapping("b", "switch.relay")?.customName).toBe("R");
+    expect(type("lock.front")).toBe("door_lock");
+    expect(
+      storage
+        .getMapping("b", "lock.back")
+        ?.composedEntities?.map((e) => e.matterDeviceType),
+    ).toEqual([undefined, "door_lock", "on_off_switch"]);
+  };
+
+  it("is stripped when a mapping is applied", async () => {
+    const storage = new EntityMappingStorage(appStorage);
+    await storage.construction;
+    for (const mapping of mappings) {
+      await storage.setMapping({ bridgeId: "b", ...mapping });
+    }
+    expectStripped(storage);
+
+    await storage.setMapping({
+      bridgeId: "b",
+      entityId: "switch.relay",
+      matterDeviceType: door_lock,
+    });
+    expect(storage.getMapping("b", "switch.relay")).toBeUndefined();
+    await storage.dispose();
+  });
+
+  it("is stripped at load with one warning per entity", async () => {
+    await appStorage
+      .createContext("entity-mappings")
+      .set("data", { version: 1, mappings: { b: mappings } } as never);
+    const warn = vi.spyOn(Logger.prototype, "warn");
+
+    const storage = new EntityMappingStorage(appStorage);
+    await storage.construction;
+
+    expectStripped(storage);
+    const warnings = warn.mock.calls.map(([message]) => String(message));
+    warn.mockRestore();
+    expect(warnings).toEqual([
+      expect.stringContaining("[switch.relay]"),
+      expect.stringContaining("[switch.sub]"),
+    ]);
+    await storage.dispose();
+  });
 });
 
 describe("EntityMappingStorage orphan tombstone", () => {
@@ -344,6 +410,27 @@ describe("mapping validation on load and write", () => {
     const vacuum = storage.getMapping("b", "vacuum.v");
     expect(vacuum?.customFanSpeedTags).toBeUndefined();
     expect(vacuum?.customServiceAreas).toBeUndefined();
+  });
+
+  it("skips broken records and keeps the rest", async () => {
+    const sub = { entityId: "switch.sub" };
+    const storage = await load(
+      null as never,
+      { matterDeviceType: "door_lock" },
+      {
+        entityId: "light.l",
+        composedEntities: [
+          null,
+          { entityId: 5, matterDeviceType: "door_lock" },
+          sub,
+        ],
+      },
+      { entityId: "light.m", composedEntities: {} },
+    );
+    expect(storage.getMappingsForBridge("b")).toEqual([
+      { entityId: "light.l", composedEntities: [sub] },
+      { entityId: "light.m", composedEntities: undefined },
+    ]);
   });
 
   it("adds no keys to a mapping without them", async () => {

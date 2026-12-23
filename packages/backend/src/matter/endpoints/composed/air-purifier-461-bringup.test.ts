@@ -252,6 +252,23 @@ describe("#461 air purifier rebuild loop", () => {
     expect(flushed).toEqual([endpoint.id, `${endpoint.id}_air_purifier`]);
   });
 
+  it("pushes an empty state once when HA removes the fan", async () => {
+    const endpoint = await mountedPurifier();
+    const fan = state(FAN, "on", { supported_features: 56, percentage: 40 });
+    const push = async (states: HomeAssistantStates) => {
+      vi.mocked(updateEntityState).mockClear();
+      await endpoint.updateStates(states);
+      await delay(200);
+      return vi.mocked(updateEntityState).mock.calls.map(([, s]) => s);
+    };
+    expect(await push({})).toEqual([]);
+    expect(await push({ [FAN]: fan })).toEqual([fan, fan]);
+    const removed = { entity_id: FAN };
+    expect(await push({})).toEqual([removed, removed]);
+    expect(await push({})).toEqual([]);
+    expect(await push({ [FAN]: fan })).toEqual([fan, fan]);
+  });
+
   it("names the entity on a failed write and still rejects", async () => {
     const endpoint = await mountedPurifier();
     const warn = vi.spyOn(Logger.prototype, "warn");

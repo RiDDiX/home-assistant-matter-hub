@@ -9,12 +9,13 @@ import { Environment, VariableService } from "@matter/general";
 import { Endpoint, VendorId } from "@matter/main";
 import { DoorLock } from "@matter/main/clusters";
 import { ServerNode } from "@matter/main/node";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeDataProvider } from "../../../../services/bridges/bridge-data-provider.js";
 import {
   type HomeAssistantAction,
   HomeAssistantActions,
 } from "../../../../services/home-assistant/home-assistant-actions.js";
+import { HomeAssistantEntityBehavior } from "../../../behaviors/home-assistant-entity-behavior.js";
 import { AggregatorEndpoint } from "../../aggregator-endpoint.js";
 import { LockDevice } from "./index.js";
 
@@ -32,6 +33,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   for (const server of servers.splice(0)) {
     await server.close().catch(() => {});
   }
@@ -69,10 +71,13 @@ function makeEnv(): Environment {
   return env;
 }
 
-function lockEntity(supportedFeatures: number): HomeAssistantEntityInformation {
+function lockEntity(
+  supportedFeatures: number,
+  haState = "locked",
+): HomeAssistantEntityInformation {
   const state = {
     entity_id: "lock.front_door",
-    state: "locked",
+    state: haState,
     attributes: {
       friendly_name: "Front Door",
       supported_features: supportedFeatures,
@@ -117,8 +122,17 @@ async function mount(mapping?: EntityMappingConfig, supportedFeatures = 0) {
     });
   // biome-ignore lint/suspicious/noExplicitAny: inspect cluster state
   const lockState = () => (endpoint.state as any).doorLock.lockState;
-  return { server, command, lockState };
+  const push = (state: string) =>
+    endpoint.setStateOf(HomeAssistantEntityBehavior, {
+      entity: lockEntity(supportedFeatures, state),
+    });
+  return { server, command, lockState, push };
 }
+
+const withContact: EntityMappingConfig = {
+  ...noPin,
+  doorPositionEntity: "binary_sensor.front_door",
+};
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -158,4 +172,102 @@ describe("UnlockWithTimeout", () => {
     await sleep(1500);
     expect(calls).toEqual(["lock.unlock"]);
   }, 30_000);
+
+  // Every step is [seconds since the last one, HA state].
+  async function relocksAfter(
+    steps: [number, string][],
+    mapping?: EntityMappingConfig,
+    supportedFeatures = 0,
+  ) {
+    const timeout = 600;
+    const { command, push } = await mount(mapping, supportedFeatures);
+    vi.useFakeTimers();
+    await command("unlockWithTimeout", { timeout });
+    let left = timeout;
+    for (const [seconds, state] of steps) {
+      await vi.advanceTimersByTimeAsync(seconds * 1000);
+      left -= seconds;
+      await push(state);
+    }
+    await vi.advanceTimersByTimeAsync((left - 1) * 1000);
+    expect(calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2000);
+    return calls.slice(1);
+  }
+
+  it.each([
+    ["PIN", undefined, 0, "unlocked"],
+    ["PIN and unbolting", undefined, 1, "open"],
+    ["no PIN", noPin, 0, "unlocked"],
+    ["no PIN and unbolting", noPin, 1, "open"],
+    ["door contact", withContact, 0, "unlocked"],
+  ] as const)("drops the relock once the lock was locked again (%s)", async (_, mapping, features, unlocked) => {
+    const calls = await relocksAfter(
+      [
+        [1, unlocked],
+        [40, "locking"],
+        [1, "locked"],
+        [120, "unlocked"],
+      ],
+      mapping,
+      features,
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it.each<[string, [number, string][], string[]?]>([
+    [
+      "still relocks after a late locked report right after the unlock",
+      [
+        [1, "unlocked"],
+        [28, "locked"],
+        [1, "unlocked"],
+      ],
+    ],
+    [
+      "still relocks after unavailable then locked right after the unlock",
+      [
+        [1, "unlocked"],
+        [27, "unavailable"],
+        [1, "locked"],
+        [1, "unlocked"],
+      ],
+    ],
+    [
+      "drops the relock after unavailable then locked",
+      [
+        [1, "unlocked"],
+        [40, "unavailable"],
+        [1, "locked"],
+        [1, "unlocked"],
+      ],
+      [],
+    ],
+    [
+      "drops the relock after a jam then locked",
+      [
+        [1, "unlocked"],
+        [40, "jammed"],
+        [1, "locked"],
+        [1, "unlocked"],
+      ],
+      [],
+    ],
+    [
+      "still relocks after a jam while locking",
+      [
+        [1, "unlocked"],
+        [40, "locking"],
+        [1, "jammed"],
+        [1, "unlocked"],
+      ],
+    ],
+  ])("%s", async (_, steps, expected = ["lock.lock"]) => {
+    for (const mapping of [noPin, withContact]) {
+      calls = [];
+      expect(await relocksAfter(steps, mapping)).toEqual(expected);
+      vi.useRealTimers();
+      await servers.pop()?.close();
+    }
+  });
 });

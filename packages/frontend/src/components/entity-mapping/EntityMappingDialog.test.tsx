@@ -1,5 +1,5 @@
 import type { EntityMappingConfig } from "@home-assistant-matter-hub/common";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithProviders } from "../../test/render.tsx";
 import { EntityMappingDialog } from "./EntityMappingDialog.tsx";
@@ -90,6 +90,49 @@ describe("EntityMappingDialog", { timeout: 20_000 }, () => {
     fireEvent.click(save());
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     expect(onSave.mock.calls[0][0].doorPositionEntity).toBe(expected);
+    // Door Lock on a non-lock is never sent, the backend refuses it
+    expect(onSave.mock.calls[0][0].matterDeviceType).toBeUndefined();
+  });
+
+  it.each([
+    ["lock.front", true],
+    ["switch.relay", false],
+  ])("offers Door Lock for %s: %s", (entityId, offered) => {
+    render(entityId.split(".")[0], {
+      entityId,
+      composedEntities: [{ entityId }],
+    });
+    // the primary type first, then the one of the sub-entity
+    for (const index of [0, 1]) {
+      const select = screen
+        .getAllByRole("combobox", { hidden: true })
+        .filter((e) => e.getAttribute("aria-haspopup") === "listbox")
+        .filter((e) => e.tagName !== "INPUT")[index];
+      fireEvent.mouseDown(select);
+      const listbox = screen.getByRole("listbox");
+      expect(within(listbox).getByText("Window Covering")).toBeInTheDocument();
+      expect(within(listbox).queryAllByText("Door Lock")).toHaveLength(
+        offered ? 1 : 0,
+      );
+      fireEvent.click(within(listbox).getByText("Window Covering"));
+    }
+  });
+
+  it("drops Door Lock when the entity changes to another domain", async () => {
+    const onSave = render("lock", {
+      entityId: "lock.front",
+      composedEntities: [
+        { entityId: "lock.back", matterDeviceType: "door_lock" },
+      ],
+    });
+    fireEvent.change(screen.getByRole("combobox", { name: "Entity ID" }), {
+      target: { value: "switch.relay" },
+    });
+    fireEvent.click(save());
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0].composedEntities).toEqual([
+      { entityId: "switch.relay", matterDeviceType: undefined },
+    ]);
   });
 
   it("keeps the fan speed tag row mounted while its option is typed", () => {

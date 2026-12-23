@@ -504,6 +504,12 @@ describe("lock after closing", () => {
       ({ setState }) => setState(lockId, "locked"),
     ],
     [
+      "the lock is locking",
+      "debug",
+      /not needed, contact off, lock locking/,
+      ({ setState }) => setState(lockId, "locking"),
+    ],
+    [
       "Home Assistant is unavailable",
       "warn",
       /Could not relock lock\.front_door .*not reachable/,

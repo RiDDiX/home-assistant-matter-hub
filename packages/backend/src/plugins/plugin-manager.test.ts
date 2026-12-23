@@ -1286,6 +1286,26 @@ export default class TestPlugin {
       expect(pm.getDomainMappings().size).toBe(0);
     });
 
+    it("should reject door_lock for a domain that is no lock", async () => {
+      const pm = new PluginManager("bridge-1", storageDir);
+
+      await pm.registerBuiltIn(
+        createMockPlugin({
+          onStart: async (ctx: PluginContext) => {
+            for (const domain of ["number", "lockbox"]) {
+              ctx.registerDomainMapping({
+                domain,
+                matterDeviceType: "door_lock",
+              });
+            }
+          },
+        }),
+      );
+
+      await pm.startAll();
+      expect(pm.getDomainMappings().size).toBe(0);
+    });
+
     it("should return a copy from getDomainMappings", async () => {
       const pm = new PluginManager("bridge-1", storageDir);
 

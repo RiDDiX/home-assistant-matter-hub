@@ -129,6 +129,40 @@ it.each([
   if (status === 400) expect(body.error).toContain("doorPositionEntity");
 });
 
+it.each([
+  ["lock.front", { matterDeviceType: "door_lock" }, 200],
+  ["switch.relay", { matterDeviceType: "on_off_switch" }, 200],
+  ["switch.relay", { matterDeviceType: "door_lock" }, 400],
+  [
+    "lock.front",
+    {
+      composedEntities: [
+        { entityId: "lock.back", matterDeviceType: "door_lock" },
+      ],
+    },
+    200,
+  ],
+  [
+    "lock.front",
+    {
+      composedEntities: [
+        { entityId: "switch.relay", matterDeviceType: "door_lock" },
+      ],
+    },
+    400,
+  ],
+])("answers a PUT of %s with %j with %i", async (entityId, mapping, status) => {
+  const { res, body, setMapping } = await send(
+    "PUT",
+    `b1/${entityId}`,
+    async () => true,
+    mapping,
+  );
+  expect(res.status).toBe(status);
+  expect(setMapping).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  if (status === 400) expect(body.error).toContain("door_lock");
+});
+
 // #589: the table shows HA names next to the entity_id, the mapping stays as stored
 it("GET lists each mapping with the names of its entity", async () => {
   const stored = { bridgeId: "b1", entityId: "light.desk", customName: "Desk" };

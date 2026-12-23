@@ -9,6 +9,7 @@ import {
   TransactionDestroyedError,
 } from "@matter/general";
 import type { Endpoint } from "@matter/main";
+import type { HomeAssistantStates } from "../../services/home-assistant/home-assistant-registry.js";
 import { HomeAssistantEntityBehavior } from "../behaviors/home-assistant-entity-behavior.js";
 
 // One state write per endpoint at a time. Two overlapping setStateOf
@@ -41,7 +42,9 @@ export function isDetachedEndpointError(error: unknown): boolean {
 /**
  * Push one Home Assistant state onto an endpoint, serialized per endpoint.
  * Without a state the last one is pushed again, which puts every cluster back
- * on what HA reports after a failed call (#446).
+ * on what HA reports after a failed call (#446). An empty state means HA
+ * removed the entity: it goes unavailable but keeps its last attributes, the
+ * behaviors read them without a check.
  */
 export function updateEntityState(
   endpoint: Endpoint,
@@ -56,6 +59,19 @@ export function updateEntityState(
     next.catch(() => {}),
   );
   return next;
+}
+
+/**
+ * The state to push for an entity, an empty one once HA removed it. Without
+ * any state reported before (startup) there is nothing to push.
+ */
+export function stateOrRemoved(
+  states: HomeAssistantStates,
+  entityId: string,
+  reported: boolean,
+): HomeAssistantEntityState | undefined {
+  if (states[entityId] || !reported) return states[entityId];
+  return { entity_id: entityId } as HomeAssistantEntityState;
 }
 
 /**
@@ -156,10 +172,14 @@ async function writeState(
     await endpoint.setStateOf(HomeAssistantEntityBehavior, {
       entity: {
         ...current,
-        state: state ?? {
-          ...current.state,
-          last_updated: freshTimestamp(current.state.last_updated),
-        },
+        state:
+          state?.state !== undefined
+            ? state
+            : {
+                ...current.state,
+                ...(state && { state: "unavailable" }),
+                last_updated: freshTimestamp(current.state.last_updated),
+              },
       },
     });
   } catch (error) {

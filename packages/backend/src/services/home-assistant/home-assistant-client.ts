@@ -41,6 +41,11 @@ export function isTransientConnectError(reason: unknown): boolean {
 const PING_INTERVAL_MS = 30_000;
 const PONG_TIMEOUT_MS = 10_000;
 
+// Fired on the connection when HA runs again after a reconnect, listeners must
+// not trust an entity to be gone before that (#438). The library types only
+// its own event names, hence the cast.
+export const HA_RUNNING_EVENT = "hamh-running" as "ready";
+
 export interface HomeAssistantClientProps {
   readonly url: string;
   readonly accessToken: string;
@@ -272,6 +277,7 @@ export class HomeAssistantClient extends Service {
       if (config?.state === "RUNNING") {
         this.setRunning(true);
         this.log.infoCtx("Home Assistant is up and running again", {});
+        connection.fireEvent(HA_RUNNING_EVENT);
         return;
       }
       await new Promise((resolve) => setTimeout(resolve, 5000));

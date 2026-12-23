@@ -1,4 +1,7 @@
-import type { EntityMappingRequest } from "@home-assistant-matter-hub/common";
+import {
+  type EntityMappingRequest,
+  fitsDeviceType,
+} from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import express from "express";
 import {
@@ -83,6 +86,16 @@ export function entityMappingApi(
       res.status(400).json({
         error:
           "doorPositionEntity must be a binary_sensor entity id and needs a lock",
+      });
+      return;
+    }
+    if (
+      [{ ...body, entityId }, ...(body.composedEntities ?? [])].some(
+        (e) => !fitsDeviceType(e.entityId, e.matterDeviceType),
+      )
+    ) {
+      res.status(400).json({
+        error: "matterDeviceType door_lock needs a lock entity",
       });
       return;
     }

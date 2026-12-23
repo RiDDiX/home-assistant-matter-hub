@@ -9,6 +9,7 @@ import {
 } from "home-assistant-js-websocket";
 import type { Store } from "home-assistant-js-websocket/dist/store.js";
 import { atLeastHaVersion } from "home-assistant-js-websocket/dist/util.js";
+import { HA_RUNNING_EVENT } from "../home-assistant-client.js";
 
 const logger = Logger.get("SubscribeEntities");
 
@@ -45,7 +46,7 @@ interface StatesUpdates {
   /** remove */
   r?: string[]; // remove
   /** change */
-  c: Record<string, EntityDiff>;
+  c?: Record<string, EntityDiff>;
 }
 
 function processEvent(store: Store<HassEntities>, updates: StatesUpdates) {
@@ -131,18 +132,83 @@ function processEvent(store: Store<HassEntities>, updates: StatesUpdates) {
   store.setState(state, true);
 }
 
-const subscribeUpdates = (
+// A template or YAML reload removes its entities and adds them right back.
+const REMOVAL_GRACE_MS = 5_000;
+
+const subscribeUpdates = async (
   conn: Connection,
   store: Store<HassEntities>,
   entityIds: string[],
 ) => {
   if (entityIds && entityIds.length === 0) {
-    return Promise.resolve(async () => {});
+    return async () => {};
   }
-  return conn.subscribeMessage<StatesUpdates>((ev) => processEvent(store, ev), {
-    type: "subscribe_entities",
-    entity_ids: entityIds,
-  });
+
+  // After a reconnect HA lists every entity it has, but never names one that
+  // vanished meanwhile. A starting HA may still add the ids it left out, so
+  // they are only dropped once it runs. The list may come before or after that.
+  let resubscribed = false;
+  let running = false;
+  const missing = new Set<string>();
+  const dropMissing = () => {
+    if (missing.size === 0) return;
+    const removed = [...missing];
+    missing.clear();
+    processEvent(store, { r: removed });
+  };
+  const removals = new Map<string, NodeJS.Timeout>();
+  const cancelRemoval = (id: string) => {
+    clearTimeout(removals.get(id));
+    removals.delete(id);
+  };
+  const removeLater = (id: string) => {
+    cancelRemoval(id);
+    const timer = setTimeout(() => {
+      removals.delete(id);
+      processEvent(store, { r: [id] });
+    }, REMOVAL_GRACE_MS);
+    removals.set(id, timer);
+  };
+  const cancelRemovals = () => [...removals.keys()].forEach(cancelRemoval);
+  const onReady = () => {
+    cancelRemovals();
+    resubscribed = true;
+    running = false;
+    missing.clear();
+  };
+  const onRunning = () => {
+    running = true;
+    dropMissing();
+  };
+
+  const unsubscribe = await conn.subscribeMessage<StatesUpdates>(
+    (ev) => {
+      if (resubscribed) {
+        resubscribed = false;
+        for (const id in store.state ?? {}) missing.add(id);
+      }
+      for (const id in ev.a ?? {}) {
+        missing.delete(id);
+        cancelRemoval(id);
+      }
+      if (ev.a || ev.c) processEvent(store, { a: ev.a, c: ev.c });
+      ev.r?.forEach(removeLater);
+      if (running) dropMissing();
+    },
+    {
+      type: "subscribe_entities",
+      entity_ids: entityIds,
+    },
+  );
+  conn.addEventListener("ready", onReady);
+  conn.addEventListener(HA_RUNNING_EVENT, onRunning);
+  return async () => {
+    conn.removeEventListener("ready", onReady);
+    conn.removeEventListener(HA_RUNNING_EVENT, onRunning);
+    cancelRemovals();
+    // a last event can still come in meanwhile
+    await unsubscribe().finally(cancelRemovals);
+  };
 };
 
 function createEntitiesHash(entityIds: string[]): string {
@@ -169,8 +235,8 @@ export const entitiesColl = (conn: Connection, entityIds: string[]) => {
 // processEvent shallow-copies the state map and only swaps the object ref
 // for entities the HA diff actually touched, so a per-entity reference
 // compare yields the exact changed set in O(n) pointer checks. undefined
-// prev (first emit) returns null = "treat as all"; a reconnect rebuilds
-// every ref so the diff naturally covers everything.
+// prev (first emit) returns null = "treat as all"; a reconnect rebuilds the
+// ref of every entity HA still has, a vanished one follows once HA runs.
 export function diffEntityRefs(
   prev: HassEntities | undefined,
   next: HassEntities,

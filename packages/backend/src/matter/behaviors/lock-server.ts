@@ -835,15 +835,20 @@ interface PendingLockOperation {
   fabricIndex: FabricIndex | null;
   sourceNode: NodeId | null;
   at: number;
+  // HA reports locking for this lock call, a slow bolt may take its time
+  running?: boolean;
 }
 
 // Kept in matter.js' internal state, the behavior instance is new per interaction.
 type LockInternal = {
   autoRelockTimer?: Timer;
   pendingOperation?: PendingLockOperation;
+  // the state a jammed or still moving bolt came from
+  lockStateBefore?: LockState | null;
   // last door opening, cleared once the lock reports Locked
   doorOpenedAt?: number;
   doorRelockTimer?: Timer;
+  relockScheduledAt?: number;
 };
 
 const PENDING_OPERATION_MS = 30_000;
@@ -861,6 +866,7 @@ type LockOperationServer = {
   readonly context: Base["context"];
   readonly events: { lockOperation: Base["events"]["lockOperation"] };
   readonly features: { user?: boolean };
+  readonly state: { lockState: LockState | null };
 };
 
 // Called where a command handler hands its call to HA, so the event of the
@@ -886,12 +892,35 @@ function dropPendingOperation(this: { readonly internal: LockInternal }) {
 
 // HA is the only source of lockState, so LockOperation is emitted here on a
 // real transition. NotFullyLocked (unavailable, jammed) and the first state
-// after startup (null) emit nothing.
+// after startup (null) emit nothing. What follows a jam counts from the state
+// before it, HA was watching all the time, unlike with unavailable.
 function reportLockOperation(
   server: LockOperationServer,
-  previous: LockState | null,
-  next: LockState | null,
+  lastState: LockState | null,
+  haState: string,
 ) {
+  const { internal } = server;
+  const { Lock } = DoorLock.LockOperationType;
+  const next = server.state.lockState;
+  const previous = internal.lockStateBefore ?? lastState;
+  const locking = haState === "locking";
+  internal.lockStateBefore =
+    locking || haState === "jammed" ? previous : undefined;
+
+  let pending = internal.pendingOperation;
+  if (
+    pending &&
+    !pending.running &&
+    Time.nowMs - pending.at > PENDING_OPERATION_MS
+  ) {
+    pending = internal.pendingOperation = undefined;
+  }
+  if (pending) {
+    // the retry after a jam gets its own 30 s
+    if (pending.running && haState === "jammed") pending.at = Time.nowMs;
+    pending.running = locking && pending.type === Lock;
+  }
+
   const type = next === null ? undefined : lockOperationTypes[next];
   if (
     type === undefined ||
@@ -903,15 +932,11 @@ function reportLockOperation(
   ) {
     return;
   }
-  const pending = server.internal.pendingOperation;
-  server.internal.pendingOperation = undefined;
+  internal.pendingOperation = undefined;
   // Unlock and Unlatch match each other, integrations answer lock.open with
   // either state.
-  const { Lock } = DoorLock.LockOperationType;
   const origin =
-    pending !== undefined &&
-    (pending.type === Lock) === (type === Lock) &&
-    Time.nowMs - pending.at <= PENDING_OPERATION_MS
+    pending && (pending.type === Lock) === (type === Lock)
       ? pending
       : undefined;
   server.events.lockOperation.emit(
@@ -974,6 +999,7 @@ function scheduleRelock(
     Seconds(seconds),
     relock,
   ).start();
+  internal.relockScheduledAt = Time.nowMs;
   return internal.autoRelockTimer;
 }
 
@@ -1000,8 +1026,7 @@ function relockAfterClosing(server: RelockServer) {
 
 // The HA registry sees changes before the Matter endpoint's debounced report,
 // so it is asked again right before the lock call.
-function doorRelockCheck({ agent, env, state }: RelockServer) {
-  const { getLockState } = state.config;
+function doorRelockCheck({ agent, env }: RelockServer) {
   const homeAssistant = agent.get(HomeAssistantEntityBehavior);
   const { entityId } = homeAssistant;
   const contactId = homeAssistant.state.mapping?.doorPositionEntity;
@@ -1009,14 +1034,10 @@ function doorRelockCheck({ agent, env, state }: RelockServer) {
   const actions = env.get(HomeAssistantActions);
   return () => {
     const contact = contactId && states.getState(contactId)?.state;
-    const lock = states.getState(entityId);
-    if (
-      contact !== "off" ||
-      !lock ||
-      getLockState(lock, agent) !== LockState.Unlocked
-    ) {
+    const lock = states.getState(entityId)?.state;
+    if (contact !== "off" || (lock !== "unlocked" && lock !== "unlocking")) {
       logger.debug(
-        `Relock of ${entityId} not needed, contact ${contact}, lock ${lock?.state}`,
+        `Relock of ${entityId} not needed, contact ${contact}, lock ${lock}`,
       );
       return false;
     }
@@ -1062,6 +1083,18 @@ function lockStateChanged(
   relockAfterClosing(this);
 }
 
+// Someone locked again, so the timed unlock is over.
+function stopRelockOnceLocked(this: RelockServer, next: LockState | null) {
+  const { autoRelockTimer, relockScheduledAt = 0 } = this.internal;
+  if (
+    next === LockState.Locked &&
+    // sooner it can be the late echo of a lock call sent before the unlock
+    Time.nowMs - relockScheduledAt > PENDING_OPERATION_MS
+  ) {
+    autoRelockTimer?.stop();
+  }
+}
+
 function autoRelockTimeChanged(this: RelockServer) {
   this.internal.doorRelockTimer?.stop();
   relockAfterClosing(this);
@@ -1070,10 +1103,11 @@ function autoRelockTimeChanged(this: RelockServer) {
 class LockBase extends Base {
   override async initialize() {
     await super.initialize();
+    const events = this.events as DoorLockBaseServer["events"];
+    this.reactTo(events.lockState$Changed, stopRelockOnceLocked);
     if (!this.features.doorPositionSensor) {
       return;
     }
-    const events = this.events as DoorLockBaseServer["events"];
     this.reactTo(events.doorState$Changed, doorStateChanged);
     this.reactTo(events.lockState$Changed, lockStateChanged);
     this.maybeReactTo(events.autoRelockTime$Changed, autoRelockTimeChanged);
@@ -1130,11 +1164,8 @@ class LockServerBase extends PlainBase {
       return;
     }
     const previous = this.state.lockState;
-    applyPatchState(
-      this.state,
-      plainLockState(this.state.config, entity, this.agent),
-    );
-    reportLockOperation(this, previous, this.state.lockState);
+    applyPatchState(this.state, plainLockState(this.state, entity, this.agent));
+    reportLockOperation(this, previous, entity.state.state);
   }
 
   override lockDoor() {
@@ -1168,7 +1199,7 @@ namespace LockServerBase {
 }
 
 function plainLockState(
-  config: LockServerConfig,
+  { config, lockState }: RelockServer["state"],
   entity: HomeAssistantEntityInformation,
   agent: Base["agent"],
 ) {
@@ -1183,8 +1214,10 @@ function plainLockState(
       : contactState === "off"
         ? DoorLock.DoorState.DoorClosed
         : null;
+  // The bolt can still jam, so the last state stays until HA confirms the lock.
+  const held = entity.state.state === "locking" ? lockState : null;
   return {
-    lockState: config.getLockState(entity.state, agent),
+    lockState: held ?? config.getLockState(entity.state, agent),
     ...(contactId && { doorState }),
     lockType: DoorLock.LockType.DeadBolt,
     operatingMode: DoorLock.OperatingMode.Normal,
@@ -1225,11 +1258,8 @@ class LockServerWithUnboltBase extends UnboltBase {
       return;
     }
     const previous = this.state.lockState;
-    applyPatchState(
-      this.state,
-      plainLockState(this.state.config, entity, this.agent),
-    );
-    reportLockOperation(this, previous, this.state.lockState);
+    applyPatchState(this.state, plainLockState(this.state, entity, this.agent));
+    reportLockOperation(this, previous, entity.state.state);
   }
 
   override lockDoor() {
@@ -1313,7 +1343,7 @@ function pinLockState(
   const pinLengths = effectivePinCodeLengths(homeAssistant.state.mapping);
   const capacity = pinSlotCapacity(homeAssistant);
   return {
-    ...plainLockState(server.state.config, entity, server.agent),
+    ...plainLockState(server.state, entity, server.agent),
     numberOfPinUsersSupported: capacity,
     numberOfTotalUsersSupported: capacity,
     numberOfCredentialsSupportedPerUser: 1,
@@ -1448,7 +1478,7 @@ class LockServerWithPinBase extends PinCredentialBase {
     }
     const previous = this.state.lockState;
     applyPatchState(this.state, pinLockState(this, entity));
-    reportLockOperation(this, previous, this.state.lockState);
+    reportLockOperation(this, previous, entity.state.state);
   }
 
   override lockDoor(request: DoorLock.LockDoorRequest) {
@@ -1662,7 +1692,7 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
     }
     const previous = this.state.lockState;
     applyPatchState(this.state, pinLockState(this, entity));
-    reportLockOperation(this, previous, this.state.lockState);
+    reportLockOperation(this, previous, entity.state.state);
   }
 
   override lockDoor(request: DoorLock.LockDoorRequest) {

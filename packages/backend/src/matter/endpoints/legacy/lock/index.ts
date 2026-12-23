@@ -21,7 +21,8 @@ import { DefaultPowerSourceServer } from "../../../behaviors/power-source-server
 
 const mapHAState: Record<string, DoorLock.LockState> = {
   locked: DoorLock.LockState.Locked,
-  locking: DoorLock.LockState.Locked,
+  // only a confirmed lock reads as locked
+  locking: DoorLock.LockState.Unlocked,
   unlocked: DoorLock.LockState.Unlocked,
   unlocking: DoorLock.LockState.Unlocked,
   open: DoorLock.LockState.Unlatched,

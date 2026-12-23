@@ -65,6 +65,14 @@ export interface ComposedSubEntity {
   readonly matterDeviceType?: MatterDeviceType;
 }
 
+/** The lock endpoint reads lock states and calls lock actions on its entity. */
+export function fitsDeviceType(
+  entityId: string,
+  matterDeviceType: string | undefined,
+): boolean {
+  return matterDeviceType !== "door_lock" || entityId.startsWith("lock.");
+}
+
 export type ClimateAutoMode = "heat" | "cool";
 
 export interface FanWindPresets {

@@ -335,7 +335,7 @@ async onStart(context) {
 }
 ```
 
-The `matterDeviceType` must be one of the [Supported Device Types](#supported-device-types). Plugin domain mappings are checked after user-configured overrides but before the built-in domain table, they only apply to domains that HAMH does not already handle.
+The `matterDeviceType` must be one of the [Supported Device Types](#supported-device-types). Plugin domain mappings are checked after user-configured overrides but before the built-in domain table, they only apply to domains that HAMH does not already handle. `door_lock` is refused here, it only works for `lock` entities.
 
 If multiple plugins register the same domain, the last one wins (a warning is logged).
 

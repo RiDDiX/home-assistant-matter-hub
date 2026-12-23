@@ -4,6 +4,7 @@ import {
   type CustomServiceArea,
   domainToDefaultMatterTypes,
   type EntityMappingConfig,
+  fitsDeviceType,
   type MatterDeviceType,
   matterDeviceTypeLabels,
   RvcCleanModeModeTag,
@@ -140,9 +141,9 @@ export function EntityMappingDialog({
 }: EntityMappingDialogProps) {
   const { t } = useTranslation();
   const [editEntityId, setEditEntityId] = useState(entityId);
-  const [matterDeviceType, setMatterDeviceType] = useState<
-    MatterDeviceType | ""
-  >("");
+  const [selectedType, setMatterDeviceType] = useState<MatterDeviceType | "">(
+    "",
+  );
   const [customName, setCustomName] = useState("");
   const [customProductName, setCustomProductName] = useState("");
   const [customVendorName, setCustomVendorName] = useState("");
@@ -409,10 +410,13 @@ export function EntityMappingDialog({
   }, [open, entityId, domain]);
 
   const currentDomain = editEntityId.split(".")[0] || domain;
+  // The entity id of a new mapping can still change after the type was picked
+  const matterDeviceType = fitsDeviceType(editEntityId, selectedType)
+    ? selectedType
+    : "";
 
   // Show PIN disable option for locks
-  const showLockPinField =
-    matterDeviceType === "door_lock" || currentDomain === "lock";
+  const showLockPinField = currentDomain === "lock";
   // The backend takes a door contact for lock entities only
   const showDoorPositionField = currentDomain === "lock";
 
@@ -805,7 +809,11 @@ export function EntityMappingDialog({
               <MenuItem disabled>{t("mapping.dialog.allTypes")}</MenuItem>
             )}
             {availableTypes
-              .filter(([key]) => !suggestedTypes.includes(key))
+              .filter(
+                ([key]) =>
+                  !suggestedTypes.includes(key) &&
+                  fitsDeviceType(editEntityId, key),
+              )
               .map(([key, label]) => (
                 <MenuItem key={key} value={key}>
                   {label}
@@ -1908,7 +1916,16 @@ export function EntityMappingDialog({
                   value={sub.entityId}
                   onChange={(val) => {
                     const updated = [...composedEntities];
-                    updated[index] = { ...sub, entityId: val };
+                    updated[index] = {
+                      ...sub,
+                      entityId: val,
+                      matterDeviceType: fitsDeviceType(
+                        val,
+                        sub.matterDeviceType,
+                      )
+                        ? sub.matterDeviceType
+                        : undefined,
+                    };
                     setComposedEntities(updated);
                   }}
                   label={t("mapping.entityId")}
@@ -1933,16 +1950,13 @@ export function EntityMappingDialog({
                   <MenuItem value="">
                     <em>{t("mapping.autoDetect")}</em>
                   </MenuItem>
-                  {(
-                    Object.entries(matterDeviceTypeLabels) as [
-                      MatterDeviceType,
-                      string,
-                    ][]
-                  ).map(([key, label]) => (
-                    <MenuItem key={key} value={key}>
-                      {label}
-                    </MenuItem>
-                  ))}
+                  {availableTypes
+                    .filter(([key]) => fitsDeviceType(sub.entityId, key))
+                    .map(([key, label]) => (
+                      <MenuItem key={key} value={key}>
+                        {label}
+                      </MenuItem>
+                    ))}
                 </Select>
               </FormControl>
               <IconButton

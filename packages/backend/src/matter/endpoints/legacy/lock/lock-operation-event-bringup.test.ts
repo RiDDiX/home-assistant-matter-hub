@@ -143,7 +143,9 @@ async function mount(
     });
   const summary = () =>
     events.map((e) => [e.lockOperationType, e.operationSource, e.fabricIndex]);
-  return { events, push, command, summary };
+  // biome-ignore lint/suspicious/noExplicitAny: inspect cluster state
+  const lockState = () => (endpoint.state as any).doorLock.lockState;
+  return { events, push, command, summary, lockState };
 }
 
 describe("LockOperation events (#586)", () => {
@@ -189,6 +191,60 @@ describe("LockOperation events (#586)", () => {
     expect(summary()).toEqual([]);
   });
 
+  it("reports the lock that succeeds after a jam", async () => {
+    const { push, command, summary } = await mount("unlocked", noPin);
+    await command("lockDoor");
+    for (const state of ["locking", "jammed", "locking", "locked"]) {
+      await push(state);
+    }
+    expect(summary()).toEqual([[Lock, Remote, null]]);
+    // HA may have missed what happened while it was unavailable
+    for (const state of ["jammed", "unavailable", "unlocked"]) {
+      await push(state);
+    }
+    expect(summary()).toHaveLength(1);
+    // back where it was before the jam
+    await push("jammed");
+    await push("unlocked");
+    expect(summary()).toHaveLength(1);
+  });
+
+  it("keeps the controller as the source of a slow lock", async () => {
+    const { push, command, summary } = await mount("unlocked", noPin);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const wait = (s: number) => vi.setSystemTime(Date.now() + s * 1000);
+    await command("lockDoor");
+    await push("locking");
+    wait(45);
+    await push("locked");
+    expect(summary()).toEqual([[Lock, Remote, null]]);
+
+    // a retry after a late jam still belongs to the command
+    await push("unlocked");
+    await command("lockDoor");
+    await push("locking");
+    wait(45);
+    await push("jammed");
+    wait(5);
+    await push("locking");
+    await push("locked");
+    expect(summary().slice(2)).toEqual([[Lock, Remote, null]]);
+
+    // HA gave up on this one, the later lock is somebody else's
+    await push("unlocked");
+    await command("lockDoor");
+    await push("locking");
+    wait(45);
+    await push("unlocked");
+    wait(5);
+    await push("locking");
+    await push("locked");
+    expect(summary().slice(3)).toEqual([
+      [Unlock, Unspecified, null],
+      [Lock, Unspecified, null],
+    ]);
+  });
+
   it("drops a command HA never echoed within 30 s", async () => {
     const { push, command, summary } = await mount("locked", noPin);
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
@@ -226,11 +282,89 @@ describe("LockOperation events (#586)", () => {
     await expect
       .poll(() => calls, { timeout: 3000 })
       .toEqual(["lock.unlock", "lock.lock"]);
+    await push("locking");
     await push("locked");
     expect(summary()).toEqual([
       [Unlock, Remote, null],
       [Lock, Auto, null],
     ]);
+  });
+
+  it.each([
+    "locking",
+    "unlocking",
+  ])("starts unlocked while %s", async (state) => {
+    for (const mapping of [undefined, noPin]) {
+      const { events, lockState } = await mount(state, mapping);
+      expect(lockState()).toBe(DoorLock.LockState.Unlocked);
+      expect(events).toEqual([]);
+      await servers.pop()?.close();
+    }
+  });
+
+  it("reports the lock that finishes after a start while locking", async () => {
+    const { push, summary, lockState } = await mount("locking", noPin);
+    await push("locked");
+    expect(lockState()).toBe(DoorLock.LockState.Locked);
+    expect(summary()).toEqual([[Lock, Unspecified, null]]);
+  });
+
+  it.each([
+    ["PIN", undefined, 0],
+    ["PIN and unbolting", undefined, 1],
+    ["no PIN", noPin, 0],
+    ["no PIN and unbolting", noPin, 1],
+  ] as const)("does not report a jam while locking as locked (%s)", async (_, mapping, features) => {
+    const { push, command, summary, lockState } = await mount(
+      "unlocked",
+      mapping,
+      features,
+    );
+    await command("lockDoor");
+    await push("locking");
+    expect(lockState()).toBe(DoorLock.LockState.Unlocked);
+    await push("jammed");
+    expect(lockState()).toBe(DoorLock.LockState.NotFullyLocked);
+    expect(summary()).toEqual([]);
+  });
+
+  it("reports an unlock at unlocking and a lock once HA confirms it", async () => {
+    const { push, command, summary, lockState } = await mount("locked", noPin);
+    await push("unlocking");
+    expect(lockState()).toBe(DoorLock.LockState.Unlocked);
+    expect(summary()).toEqual([[Unlock, Unspecified, null]]);
+    await push("unlocked");
+    expect(summary()).toHaveLength(1);
+    await command("lockDoor");
+    await push("locking");
+    expect(summary()).toHaveLength(1);
+    await push("locked");
+    expect(lockState()).toBe(DoorLock.LockState.Locked);
+    expect(summary()).toEqual([
+      [Unlock, Unspecified, null],
+      [Lock, Remote, null],
+    ]);
+  });
+
+  it.each([
+    ["locked", DoorLock.LockState.Locked],
+    ["open", DoorLock.LockState.Unlatched],
+    ["unavailable", DoorLock.LockState.NotFullyLocked],
+  ])("keeps %s while HA reports locking, not unlocking", async (state, expected) => {
+    const { push, summary, lockState } = await mount(state, noPin, 1);
+    await push("locking");
+    expect(lockState()).toBe(expected);
+    expect(summary()).toEqual([]);
+    await push("unlocking");
+    expect(lockState()).toBe(DoorLock.LockState.Unlocked);
+  });
+
+  it("reports opening as Unlatch without waiting for open", async () => {
+    const { push, summary, lockState } = await mount("locked", noPin, 1);
+    await push("opening");
+    expect(lockState()).toBe(DoorLock.LockState.Unlatched);
+    await push("unlocked");
+    expect(summary()).toEqual([[Unlatch, Unspecified, null]]);
   });
 
   it("reports HA transitions on a PIN lock with null credentials", async () => {

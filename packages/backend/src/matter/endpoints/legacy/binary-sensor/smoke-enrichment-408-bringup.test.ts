@@ -6,11 +6,11 @@ import {
   type HomeAssistantEntityRegistry,
   type HomeAssistantEntityState,
 } from "@home-assistant-matter-hub/common";
-import { Environment, VariableService } from "@matter/general";
+import { Environment, Logger, VariableService } from "@matter/general";
 import { VendorId } from "@matter/main";
 import { PowerSource, SmokeCoAlarm } from "@matter/main/clusters";
 import { DeviceTypeConformanceService, ServerNode } from "@matter/main/node";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeDataProvider } from "../../../../services/bridges/bridge-data-provider.js";
 import { BridgeRegistry } from "../../../../services/bridges/bridge-registry.js";
 import { EntityStateProvider } from "../../../../services/bridges/entity-state-provider.js";
@@ -289,6 +289,25 @@ describe("smoke/CO alarm enrichment (#408)", () => {
     expect(s.batteryAlert).toBe(SmokeCoAlarm.AlarmState.Normal);
     expect(s.hardwareFaultAlert).toBe(false);
     expect(s.expressedState).toBe(SmokeCoAlarm.ExpressedState.Normal);
+  });
+
+  // The alarm reads the attributes unchecked, an empty state threw in there and
+  // left the device reachable.
+  it("goes unreachable without an error when HA removes the entity", async () => {
+    const endpoint = await create(registry({ smoke: "off" }));
+    await mount(endpoint);
+    await deliver(endpoint, { smoke: "off" });
+    const reachable = () =>
+      // biome-ignore lint/suspicious/noExplicitAny: read cluster state off endpoint
+      (endpoint.state as any).bridgedDeviceBasicInformation.reachable;
+    expect(reachable()).toBe(true);
+    const error = vi.spyOn(Logger.prototype, "error");
+
+    await endpoint.updateStates({});
+
+    await settled(reachable).toBe(false);
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
   });
 
   // SmokeCoAlarm mandates a PowerSource component. Without a battery the alarm

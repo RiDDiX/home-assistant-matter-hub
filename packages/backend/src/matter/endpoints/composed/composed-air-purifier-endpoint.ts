@@ -5,7 +5,7 @@ import type {
   HomeAssistantEntityState,
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
-import { Endpoint, type EndpointType } from "@matter/main";
+import { Endpoint } from "@matter/main";
 import { FixedLabelServer } from "@matter/main/behaviors";
 import {
   AirPurifierDevice,
@@ -13,7 +13,6 @@ import {
   TemperatureSensorDevice,
 } from "@matter/main/devices";
 import { BridgedNodeEndpoint } from "@matter/main/endpoints";
-import debounce from "debounce";
 import type { BridgeRegistry } from "../../../services/bridges/bridge-registry.js";
 import { EntityStateProvider } from "../../../services/bridges/entity-state-provider.js";
 import type { HomeAssistantStates } from "../../../services/home-assistant/home-assistant-registry.js";
@@ -33,19 +32,13 @@ import { IdentifyServer } from "../../behaviors/identify-server.js";
 import { PowerSourceServer } from "../../behaviors/power-source-server.js";
 import { HaPowerTopologyServer } from "../../behaviors/power-topology-server.js";
 import { TemperatureMeasurementServer } from "../../behaviors/temperature-measurement-server.js";
-import {
-  createEndpointId,
-  mappedNonSubStateChanged,
-} from "../entity-endpoint.js";
+import { createEndpointId } from "../entity-endpoint.js";
 import { AirPurifierHepaFilterMonitoringServer } from "../legacy/air-purifier/behaviors/air-purifier-hepa-filter-monitoring-server.js";
 import { FanFanControlServer } from "../legacy/fan/behaviors/fan-fan-control-server.js";
 import { FanOnOffServer } from "../legacy/fan/behaviors/fan-on-off-server.js";
 import { fanControlFeatures } from "../legacy/fan/index.js";
 import { temperatureSensorConfig } from "../legacy/sensor/devices/temperature-sensor.js";
-import {
-  updateEntityState,
-  warnOnFailedUpdate,
-} from "../update-entity-state.js";
+import { ComposedEndpoint } from "./composed-endpoint.js";
 
 const logger = Logger.get("ComposedAirPurifierEndpoint");
 
@@ -155,19 +148,7 @@ export interface ComposedAirPurifierConfig {
  *     ├── TemperatureSensorDevice (sub-endpoint, if mapped)
  *     └── HumiditySensorDevice (sub-endpoint, if mapped)
  */
-export class ComposedAirPurifierEndpoint extends Endpoint {
-  readonly entityId: string;
-  readonly mappedEntityIds: string[];
-  private subEndpoints = new Map<string, Endpoint>();
-  private lastStates = new Map<string, string>();
-  private lastMappedStates = new Map<string, string>();
-  private debouncedUpdates = new Map<
-    string,
-    ReturnType<
-      typeof debounce<(ep: Endpoint, s: HomeAssistantEntityState) => void>
-    >
-  >();
-
+export class ComposedAirPurifierEndpoint extends ComposedEndpoint {
   static async create(
     config: ComposedAirPurifierConfig,
   ): Promise<ComposedAirPurifierEndpoint | undefined> {
@@ -370,27 +351,10 @@ export class ComposedAirPurifierEndpoint extends Endpoint {
     return endpoint;
   }
 
-  private constructor(
-    type: EndpointType,
-    entityId: string,
-    id: string,
-    parts: Endpoint[],
-    mappedEntityIds: string[],
-  ) {
-    super(type, { id, parts });
-    this.entityId = entityId;
-    this.mappedEntityIds = mappedEntityIds;
-  }
-
   async updateStates(states: HomeAssistantStates): Promise<void> {
     // battery, power and energy live on the parent, filter life on the purifier
     // sub, and both only re-read when the primary writes
-    const mappedChanged = mappedNonSubStateChanged(
-      this.mappedEntityIds,
-      this.subEndpoints,
-      states,
-      this.lastMappedStates,
-    );
+    const mappedChanged = this.mappedStateChanged(states);
 
     // Update parent (BasicInformationServer reachable state, battery, etc.)
     this.scheduleUpdate(this, this.entityId, states, mappedChanged);
@@ -403,68 +367,6 @@ export class ComposedAirPurifierEndpoint extends Endpoint {
         states,
         mappedChanged && entityId === this.entityId,
       );
-    }
-  }
-
-  private scheduleUpdate(
-    endpoint: Endpoint,
-    entityId: string,
-    states: HomeAssistantStates,
-    force = false,
-  ) {
-    const state = states[entityId];
-    if (!state) return;
-
-    // Use endpoint-specific key: the parent and air purifier sub-endpoint
-    // share the same entityId, so a plain entityId key causes the
-    // sub-endpoint update to be de-duped after the parent consumed the slot.
-    const key = endpoint === this ? `_parent_:${entityId}` : entityId;
-
-    const stateJson = JSON.stringify({
-      s: state.state,
-      a: state.attributes,
-    });
-    if (!force && this.lastStates.get(key) === stateJson) return;
-    this.lastStates.set(key, stateJson);
-
-    // The primary state is unchanged when only a mapped entity moved, so bump
-    // last_updated to force the entity$Changed its clusters react to.
-    const effectiveState = force
-      ? { ...state, last_updated: new Date().toISOString() }
-      : state;
-
-    let debouncedFn = this.debouncedUpdates.get(key);
-    if (!debouncedFn) {
-      debouncedFn = debounce(
-        (ep: Endpoint, s: HomeAssistantEntityState) => this.flushUpdate(ep, s),
-        50,
-      );
-      this.debouncedUpdates.set(key, debouncedFn);
-    }
-    debouncedFn(endpoint, effectiveState);
-  }
-
-  private flushUpdate(endpoint: Endpoint, state: HomeAssistantEntityState) {
-    return warnOnFailedUpdate(
-      state.entity_id,
-      updateEntityState(endpoint, state),
-    );
-  }
-
-  // a rebuild goes through close(), the queued flush must not outlive it (#461)
-  override async close() {
-    this.clearPendingUpdates();
-    await super.close();
-  }
-
-  override async delete() {
-    this.clearPendingUpdates();
-    await super.delete();
-  }
-
-  private clearPendingUpdates() {
-    for (const fn of this.debouncedUpdates.values()) {
-      fn.clear();
     }
   }
 }

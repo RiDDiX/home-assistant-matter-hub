@@ -2,13 +2,11 @@ import type {
   ComposedSubEntity,
   EntityMappingConfig,
   HomeAssistantEntityInformation,
-  HomeAssistantEntityState,
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import { Endpoint, type EndpointType } from "@matter/main";
 import { FixedLabelServer } from "@matter/main/behaviors";
 import { BridgedNodeEndpoint } from "@matter/main/endpoints";
-import debounce from "debounce";
 import type { BridgeRegistry } from "../../../services/bridges/bridge-registry.js";
 import type { HomeAssistantStates } from "../../../services/home-assistant/home-assistant-registry.js";
 import { trimToLength } from "../../../utils/trim-to-length.js";
@@ -20,18 +18,12 @@ import {
   withoutWiredPowerSource,
 } from "../../behaviors/power-source-server.js";
 import { duplicateNumberTags, setNumberTag } from "../duplicate-tags.js";
-import {
-  createEndpointId,
-  mappedNonSubStateChanged,
-} from "../entity-endpoint.js";
+import { createEndpointId } from "../entity-endpoint.js";
 import {
   createLegacyEndpointType,
   resolveCleaningModeOptions,
 } from "../legacy/create-legacy-endpoint-type.js";
-import {
-  updateEntityState,
-  warnOnFailedUpdate,
-} from "../update-entity-state.js";
+import { ComposedEndpoint } from "./composed-endpoint.js";
 
 const logger = Logger.get("UserComposedEndpoint");
 
@@ -106,19 +98,8 @@ export interface UserComposedConfig {
  *     ├── SubDevice1 (sub-endpoint from composed entity 1)
  *     └── SubDevice2 (sub-endpoint from composed entity 2)
  */
-export class UserComposedEndpoint extends Endpoint {
-  readonly entityId: string;
-  readonly mappedEntityIds: string[];
-  private subEndpoints = new Map<string, Endpoint>();
-  private lastStates = new Map<string, string>();
-  private lastMappedStates = new Map<string, string>();
+export class UserComposedEndpoint extends ComposedEndpoint {
   private lastDoorPosition?: string;
-  private debouncedUpdates = new Map<
-    string,
-    ReturnType<
-      typeof debounce<(ep: Endpoint, s: HomeAssistantEntityState) => void>
-    >
-  >();
 
   static async create(
     config: UserComposedConfig,
@@ -364,9 +345,7 @@ export class UserComposedEndpoint extends Endpoint {
     mappedEntityIds: string[],
     private readonly doorPositionEntity?: string,
   ) {
-    super(type, { id, parts });
-    this.entityId = entityId;
-    this.mappedEntityIds = mappedEntityIds;
+    super(type, entityId, id, parts, mappedEntityIds);
   }
 
   async updateStates(states: HomeAssistantStates): Promise<void> {
@@ -375,12 +354,7 @@ export class UserComposedEndpoint extends Endpoint {
     // cluster would stay stale. Mirror the standalone path: force the parent
     // update so HomeAssistantEntityBehavior fires entity$Changed and PowerSource
     // re-reads the battery.
-    const mappedChanged = mappedNonSubStateChanged(
-      this.mappedEntityIds,
-      this.subEndpoints,
-      states,
-      this.lastMappedStates,
-    );
+    const mappedChanged = this.mappedStateChanged(states);
     const doorPosition = this.doorPositionEntity
       ? states[this.doorPositionEntity]?.state
       : undefined;
@@ -403,66 +377,6 @@ export class UserComposedEndpoint extends Endpoint {
         states,
         doorPositionChanged && entityId === this.entityId,
       );
-    }
-  }
-
-  private scheduleUpdate(
-    endpoint: Endpoint,
-    entityId: string,
-    states: HomeAssistantStates,
-    force = false,
-  ) {
-    const state = states[entityId];
-    if (!state) return;
-
-    const key = endpoint === this ? `_parent_:${entityId}` : entityId;
-
-    const stateJson = JSON.stringify({
-      s: state.state,
-      a: state.attributes,
-    });
-    if (!force && this.lastStates.get(key) === stateJson) return;
-    this.lastStates.set(key, stateJson);
-
-    // When only a mapped entity (e.g. battery) changed the primary state is
-    // structurally identical, so matter.js would skip the setStateOf. Bump
-    // last_updated to force the entity$Changed the PowerSource reacts to.
-    const effectiveState = force
-      ? { ...state, last_updated: new Date().toISOString() }
-      : state;
-
-    let debouncedFn = this.debouncedUpdates.get(key);
-    if (!debouncedFn) {
-      debouncedFn = debounce(
-        (ep: Endpoint, s: HomeAssistantEntityState) => this.flushUpdate(ep, s),
-        50,
-      );
-      this.debouncedUpdates.set(key, debouncedFn);
-    }
-    debouncedFn(endpoint, effectiveState);
-  }
-
-  private flushUpdate(endpoint: Endpoint, state: HomeAssistantEntityState) {
-    return warnOnFailedUpdate(
-      state.entity_id,
-      updateEntityState(endpoint, state),
-    );
-  }
-
-  // a rebuild goes through close(), the queued flush must not outlive it (#461)
-  override async close() {
-    this.clearPendingUpdates();
-    await super.close();
-  }
-
-  override async delete() {
-    this.clearPendingUpdates();
-    await super.delete();
-  }
-
-  private clearPendingUpdates() {
-    for (const fn of this.debouncedUpdates.values()) {
-      fn.clear();
     }
   }
 }
