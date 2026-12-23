@@ -267,7 +267,7 @@
     "addMapping": "Añadir mapeo",
     "editMapping": "Editar mapeo",
     "deleteMapping": "Eliminar mapeo",
-    "saved": "Mapeo guardado para {{entityId}}. Reinicia el bridge para aplicar los cambios.",
+    "saved": "Mapeo guardado para {{entityId}}.",
     "saveFailed": "No se pudo guardar el mapeo: {{error}}",
     "deleted": "Mapeo eliminado para {{entityId}}.",
     "deleteFailed": "No se pudo eliminar el mapeo.",

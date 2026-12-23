@@ -439,6 +439,43 @@ describe("temperature sensor humidity discovery (#505)", () => {
   });
 });
 
+describe("plain thermostat flag (#389)", () => {
+  it("swaps the device type on a refresh and keeps the number", async () => {
+    const AC = "climate.ac";
+    const ha = makeHa(false);
+    ha.entities = { [AC]: { entity_id: AC, device_id: "dev1" } };
+    ha.states = {
+      [AC]: st(AC, "cool", {
+        supported_features: 9,
+        hvac_modes: ["off", "cool", "heat"],
+        fan_modes: ["low", "high"],
+        fan_mode: "low",
+        temperature: 21,
+        current_temperature: 22,
+        min_temp: 16,
+        max_temp: 30,
+      }),
+    };
+    const mapping: {
+      -readonly [K in keyof EntityMappingConfig]: EntityMappingConfig[K];
+    } = { entityId: AC, customName: "AC" };
+    const { manager } = await buildManager(ha, "climate.*", {}, mapping);
+    const types = () =>
+      // biome-ignore lint/suspicious/noExplicitAny: read descriptor state
+      (part(manager, AC).state as any).descriptor.deviceTypeList.map(
+        (t: { deviceType: number }) => t.deviceType,
+      );
+    const { number } = part(manager, AC);
+    expect(types()).toContain(0x0072);
+
+    mapping.disableClimateFanControl = true;
+    await manager.refreshDevices();
+    expect(types()).toContain(0x0301);
+    expect(types()).not.toContain(0x0072);
+    expect(part(manager, AC).number).toBe(number);
+  });
+});
+
 describe("stored companions (#505)", () => {
   const flags = { autoComposedDevices: true };
 

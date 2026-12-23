@@ -48,6 +48,7 @@ async function serve(
     anonymous = false,
     allowedHosts = [] as string[],
     basePath = "/",
+    webUiDist = undefined as string | undefined,
   } = {},
 ) {
   cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
@@ -78,6 +79,7 @@ async function serve(
       version: "test",
       storageLocation: dir,
       basePath,
+      webUiDist,
       auth: stored || anonymous ? undefined : auth,
     },
   );
@@ -346,6 +348,23 @@ describe("WebApi auth", () => {
     expect(malformed.status).toBe(400);
     expect(malformed.headers.get("content-type")).toMatch(/json/);
     expect(await malformed.json()).toHaveProperty("error");
+  });
+
+  it("answers an unknown api path with 404 instead of the web UI", async () => {
+    const webUiDist = mkdtempSync(join(tmpdir(), "hamh-web-ui-"));
+    cleanup.push(async () => rmSync(webUiDist, { recursive: true }));
+    writeFileSync(join(webUiDist, "index.html"), "<html></html>");
+    const host = await serve(undefined, { webUiDist });
+    const authorization = basic("admin", "secret");
+    for (const path of ["/api/nope", "/api/health/nope", "/api"]) {
+      const res = await fetch(`http://${host}${path}`, {
+        headers: { authorization },
+      });
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: "Not found" });
+    }
+    expect(await get(host, "/api/settings/auth", authorization)).toBe(200);
+    expect(await get(host, "/bridges/b1", authorization)).toBe(200);
   });
 
   it.each([

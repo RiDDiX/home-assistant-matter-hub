@@ -1,8 +1,10 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { matterDeviceTypeLabels } from "@home-assistant-matter-hub/common";
 import { OnOffLightDevice } from "@matter/main/devices";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { getSupportedPluginDeviceTypes } from "./plugin-device-factory.js";
 import {
   PLUGIN_API_VERSION,
   PluginManager,
@@ -1304,6 +1306,33 @@ export default class TestPlugin {
 
       await pm.startAll();
       expect(pm.getDomainMappings().size).toBe(0);
+    });
+
+    it("should accept every documented device type key", async () => {
+      const pm = new PluginManager("bridge-1", storageDir);
+      const types = getSupportedPluginDeviceTypes().filter(
+        (type) => type !== "door_lock",
+      );
+
+      await pm.registerBuiltIn(
+        createMockPlugin({
+          onStart: async (ctx: PluginContext) => {
+            for (const type of types) {
+              ctx.registerDomainMapping({
+                domain: `domain_${type}`,
+                matterDeviceType: type,
+              });
+            }
+          },
+        }),
+      );
+
+      await pm.startAll();
+      const mapped = [...pm.getDomainMappings().values()].map(
+        (m) => m.matterDeviceType,
+      );
+      expect(mapped).toHaveLength(types.length);
+      expect(mapped.filter((t) => !(t in matterDeviceTypeLabels))).toEqual([]);
     });
 
     it("should return a copy from getDomainMappings", async () => {

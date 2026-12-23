@@ -284,7 +284,7 @@
     "addMapping": "Hozzárendelés hozzáadása",
     "editMapping": "Hozzárendelés szerkesztése",
     "deleteMapping": "Hozzárendelés törlése",
-    "saved": "Hozzárendelés mentve a következőhöz: {{entityId}}. A módosítások alkalmazásához indítsa újra a Bridge-et.",
+    "saved": "Hozzárendelés mentve a következőhöz: {{entityId}}.",
     "saveFailed": "Nem sikerült menteni a hozzárendelést: {{error}}",
     "deleted": "Hozzárendelés törölve a következőhöz: {{entityId}}.",
     "deleteFailed": "Nem sikerült törölni a hozzárendelést.",

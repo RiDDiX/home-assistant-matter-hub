@@ -19,6 +19,7 @@ import type {
   HomeAssistantRegistry,
   HomeAssistantStates,
 } from "../../../services/home-assistant/home-assistant-registry.js";
+import { HomeAssistantEntityBehavior } from "../../behaviors/home-assistant-entity-behavior.js";
 import { AggregatorEndpoint } from "../aggregator-endpoint.js";
 import { updateEntityState } from "../update-entity-state.js";
 import { ComposedAirPurifierEndpoint } from "./composed-air-purifier-endpoint.js";
@@ -285,6 +286,29 @@ describe("#461 air purifier rebuild loop", () => {
     ).rejects.toBe(error);
     expect(warn).toHaveBeenCalledWith(`State update failed for ${FAN}:`, error);
     warn.mockRestore();
+  });
+
+  it("hands the fan options to the purifier sub-endpoint", async () => {
+    const options = {
+      filterLifeEntity: FILTER_LIFE,
+      fanWindPresets: { natural: ["Breeze"] },
+      fanRestoreSpeedOnPowerOn: true,
+      fanSliderDebounceMs: 300,
+    };
+    const endpoint = await ComposedAirPurifierEndpoint.create({
+      registry: bridgeRegistry(),
+      primaryEntityId: FAN,
+      temperatureEntityId: TEMPERATURE,
+      mapping: { entityId: FAN, ...options },
+    });
+    await mount(endpoint!);
+    const purifier = [...endpoint!.parts].find((p) =>
+      p.id.endsWith("_air_purifier"),
+    );
+    expect(purifier?.stateOf(HomeAssistantEntityBehavior).mapping).toEqual({
+      entityId: FAN,
+      ...options,
+    });
   });
 
   it("drops a queued update when the endpoint is closed", async () => {

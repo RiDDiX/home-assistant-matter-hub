@@ -267,7 +267,7 @@
     "addMapping": "Lägg till mappning",
     "editMapping": "Redigera mappning",
     "deleteMapping": "Radera mappning",
-    "saved": "Mappning sparad för {{entityId}}. Starta om bridgen för att tillämpa ändringar.",
+    "saved": "Mappning sparad för {{entityId}}.",
     "saveFailed": "Kunde inte spara mappning: {{error}}",
     "deleted": "Mappning raderad för {{entityId}}.",
     "deleteFailed": "Kunde inte radera mappning.",

@@ -315,7 +315,7 @@
     "addMapping": "Toewijzing toevoegen",
     "editMapping": "Toewijzing bewerken",
     "deleteMapping": "Toewijzing verwijderen",
-    "saved": "Toewijzing voor {{entityId}} opgeslagen. Herstart de bridge om de wijzigingen toe te passen.",
+    "saved": "Toewijzing voor {{entityId}} opgeslagen.",
     "saveFailed": "Toewijzing kon niet worden opgeslagen: {{error}}",
     "deleted": "Toewijzing voor {{entityId}} verwijderd.",
     "deleteFailed": "Toewijzing kon niet worden verwijderd.",

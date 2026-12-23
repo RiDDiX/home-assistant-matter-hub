@@ -233,7 +233,7 @@
     "addMapping": "添加映射",
     "editMapping": "编辑映射",
     "deleteMapping": "删除映射",
-    "saved": "已为 {{entityId}} 保存映射。重启 Bridge 以应用更改。",
+    "saved": "已为 {{entityId}} 保存映射。",
     "saveFailed": "无法保存映射：{{error}}",
     "deleted": "已删除 {{entityId}} 的映射。",
     "deleteFailed": "无法删除映射。",

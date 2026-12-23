@@ -307,7 +307,7 @@ const featureFlagSchema: JSONSchema7 = {
         "Add an OnOff cluster to robot vacuum endpoints. " +
         "Alexa REQUIRES this (PowerController) to show robotic vacuums in the app. " +
         "Without it, Alexa commissions the device but never displays it. " +
-        "In Server Mode this is enabled automatically, only check this for bridge mode. " +
+        "Off by default, also in Server Mode. " +
         "WARNING: OnOff is NOT part of the Matter RVC device type specification. " +
         "Enabling this may break Apple Home (shows 'Updating') and Google Home.",
       type: "boolean",

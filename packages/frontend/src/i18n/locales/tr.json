@@ -267,7 +267,7 @@
     "addMapping": "Eşleme ekle",
     "editMapping": "Eşlemeyi düzenle",
     "deleteMapping": "Eşlemeyi sil",
-    "saved": "Mapping saved for {{entityId}}. Restart the bridge to apply changes.",
+    "saved": "Mapping saved for {{entityId}}.",
     "saveFailed": "Failed to save mapping: {{error}}",
     "deleted": "Mapping deleted for {{entityId}}.",
     "deleteFailed": "Silme başarısız",

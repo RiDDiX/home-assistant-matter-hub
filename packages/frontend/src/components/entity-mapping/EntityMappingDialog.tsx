@@ -649,7 +649,9 @@ export function EntityMappingDialog({
   // Show wind preset mapping for fans (localized natural/sleep names, #387)
   const showFanWindPresetFields =
     currentDomain === "fan" &&
-    (!matterDeviceType || matterDeviceType === "fan");
+    (!matterDeviceType ||
+      matterDeviceType === "fan" ||
+      matterDeviceType === "air_purifier");
 
   // Show cleaning mode entity field for vacuums
   const showCleaningModeField = currentDomain === "vacuum";

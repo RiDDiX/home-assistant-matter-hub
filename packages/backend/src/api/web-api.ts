@@ -235,7 +235,11 @@ export class WebApi extends Service {
           this.props.mdnsInterface,
           this.props.mdnsIpv4 ?? true,
         ),
-      );
+      )
+      // otherwise the web UI answers an unknown path with 200 and its page
+      .use((_req, res) => {
+        res.status(404).json({ error: "Not found" });
+      });
 
     const proxyPrefix = supportProxyPrefix(this.log);
     const middlewares: express.Handler[] = [

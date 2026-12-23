@@ -420,7 +420,14 @@ export class PluginManager {
             `Domain "${mapping.domain}" already mapped by another plugin, overwriting`,
           );
         }
-        this.domainMappings.set(mapping.domain, mapping);
+        this.domainMappings.set(mapping.domain, {
+          ...mapping,
+          // registerDevice spells this one differently from entity mappings
+          matterDeviceType:
+            mapping.matterDeviceType === "dimmable_plug_in_unit"
+              ? "dimmable_plugin_unit"
+              : mapping.matterDeviceType,
+        });
         this.domainMappingOwners.set(mapping.domain, plugin.name);
         pluginLogger.info(
           `Registered domain mapping: ${mapping.domain} → ${mapping.matterDeviceType}`,

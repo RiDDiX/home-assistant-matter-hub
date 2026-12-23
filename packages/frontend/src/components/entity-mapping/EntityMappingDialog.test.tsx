@@ -135,6 +135,18 @@ describe("EntityMappingDialog", { timeout: 20_000 }, () => {
     ]);
   });
 
+  it.each([
+    "fan",
+    "air_purifier",
+  ] as const)("shows the wind presets of a fan mapped as %s", (matterDeviceType) => {
+    render("fan", {
+      entityId: "fan.purifier",
+      matterDeviceType,
+      fanWindPresets: { natural: ["Breeze"] },
+    });
+    expect(screen.getByDisplayValue("Breeze")).toBeInTheDocument();
+  });
+
   it("keeps the fan speed tag row mounted while its option is typed", () => {
     render("vacuum", { entityId: "vacuum.robot" });
     fireEvent.click(screen.getByRole("button", { name: "Add Tag Mapping" }));

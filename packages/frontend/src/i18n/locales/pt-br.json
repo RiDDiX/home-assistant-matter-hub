@@ -302,7 +302,7 @@
     "addMapping": "Adicionar Mapeamento",
     "editMapping": "Editar Mapeamento",
     "deleteMapping": "Excluir Mapeamento",
-    "saved": "Mapeamento salvo para {{entityId}}. Reinicie a bridge para aplicar as alterações.",
+    "saved": "Mapeamento salvo para {{entityId}}.",
     "saveFailed": "Falha ao salvar mapeamento: {{error}}",
     "deleted": "Mapeamento excluído para {{entityId}}.",
     "deleteFailed": "Falha ao excluir mapeamento",

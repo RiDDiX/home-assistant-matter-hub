@@ -184,16 +184,14 @@ export class ComposedAirPurifierEndpoint extends ComposedEndpoint {
       );
     }
 
-    // Mapping for the air purifier sub-endpoint (filter life sensor, and the
-    // wind presets the Wind feature above was picked from)
+    // Mapping for the air purifier sub-endpoint: everything its fan control
+    // and filter servers read
     const airPurifierMapping: EntityMappingConfig = {
       entityId: primaryEntityId,
-      ...(config.mapping?.filterLifeEntity
-        ? { filterLifeEntity: config.mapping.filterLifeEntity }
-        : {}),
-      ...(config.mapping?.fanWindPresets
-        ? { fanWindPresets: config.mapping.fanWindPresets }
-        : {}),
+      filterLifeEntity: config.mapping?.filterLifeEntity,
+      fanWindPresets: config.mapping?.fanWindPresets,
+      fanRestoreSpeedOnPowerOn: config.mapping?.fanRestoreSpeedOnPowerOn,
+      fanSliderDebounceMs: config.mapping?.fanSliderDebounceMs,
     };
 
     // Build parent type (BridgedNodeEndpoint with BasicInfo + optional battery)
