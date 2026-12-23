@@ -63,7 +63,7 @@ Each include or exclude rule has a `type` and a `value`. By default, an entity o
 
 Since v2.2.0-alpha.1040, importing an exported bridge preserves `includeMode`. The import preview also lets you select individual bridges from older files without IDs. If two entries have the same ID, remove the duplicate before importing. Leave **Overwrite existing bridges** off to skip bridges already in HAMH.
 
-Cloning creates a new bridge ID and assigns an available port. The copy keeps the original session age limit, serial number suffix and unique ID suffix. HAMH shortens long names to leave room for ` (Copy)` within the 32-character limit.
+Cloning creates a new bridge ID and assigns an available port. Since v2.2.0-alpha.1040 the copy keeps the original session age limit, serial number suffix and unique ID suffix, and HAMH shortens long names to leave room for ` (Copy)` within the 32-character limit. Earlier versions, including Stable up to v2.1.2, do neither.
 
 ## Filter Types
 
@@ -113,10 +113,10 @@ entity_id=... domain=... platform=... area=... entity_category=... device_class=
 To express AND, stack lookaheads. To express OR, use alternation. Example: include lights in the `living_room` area **or** switches carrying the `voice` label:
 
 ```
-(?=.*\bdomain=light\b)(?=.*\barea=living_room\b)|(?=.*\bdomain=switch\b)(?=.*\bentity_labels=.*\bvoice\b)
+(?=.*\bdomain=light\b)(?=.*\barea=living_room\b)|(?=.*\bdomain=switch\b)(?=.*\bentity_labels=[^ ]*\bvoice\b)
 ```
 
-`\b` anchors keep `domain=light` from matching `domain=lightning`. The same matcher also works in the `exclude` list, just give it the inverse pattern.
+`\b` anchors keep `domain=light` from matching `domain=lightning`. `[^ ]*` keeps the label match inside `entity_labels`, a plain `.*` would also match a device label or name. The same matcher also works in the `exclude` list, just give it the inverse pattern.
 
 ### Device Name Filter
 
@@ -159,9 +159,9 @@ You can use either the **display name** (e.g. `My Smart Lights`) or the **slug**
 > [!TIP]
 > Use the **Filter Reference** page in the web UI to browse all available filter values (domains, platforms, entity categories, device classes, device names, product names, labels, and areas) with click-to-copy functionality.
 
-> [!WARNING]
-> When performing changes on entities, like adding or removing a label, you need to refresh the matter-hub application
-> for the changes to take effect (e.g. edit the bridge or restart the addon).
+> [!NOTE]
+> Changes in Home Assistant, like adding or removing a label, are picked up automatically with the next registry
+> refresh, every 60 seconds by default (`--home-assistant-refresh-interval`).
 
 ## Examples
 
@@ -320,9 +320,15 @@ Feature flags control advanced behavior of the bridge. Configure them in the **B
 | `preferEntityRegistryName` | Use the entity registry name (or `original_name`) as `nodeLabel` instead of the composed `friendly_name`. HA 2026.4 prefixes `friendly_name` with the device name, breaking voice commands that relied on the short entity name. `customName` still wins. Without it the registry name (or `original_name`) is only used when `friendly_name` is missing. The flag only changes the name sent to Matter: since v2.2.0-alpha.1044 the web UI shows the entity name either way. | `false` |
 | `preferEntityAlias` | Use the Home Assistant entity alias (entity settings, Voice assistants, Aliases) as `nodeLabel`. With several aliases the first one is used. Home Assistant before 2026.4 does not keep alias order, so use a single alias there. `customName` still wins, the alias ranks above `preferEntityRegistryName`, entities without an alias keep their normal name ([#555](https://github.com/RiDDiX/home-assistant-matter-hub/issues/555)) | `false` |
 | `vacuumOnOff` | Add OnOff cluster to vacuum endpoints. Some Alexa setups need this for the vacuum to be discovered. Disabled by default in both Bridge Mode and Server Mode. | `false` |
+| `alexaPreserveBrightnessOnTurnOn` | Ignore a 100% brightness command from Alexa within 200 ms of a turn-on for the same light. Workaround for Alexa resetting the brightness to 100% | `false` |
+| `useHaRegistrySerial` | Use the Home Assistant device `serial_number` as the Matter serial number when the entity has no `customSerialNumber`. Changing it after pairing can confuse controllers | `false` |
+| `coverSliderDebounceMs` | Milliseconds to wait after the last cover position write before it goes to Home Assistant, 0 to 5000. 0 keeps the built-in delay (400 ms, then 150 ms). A value on the cover itself wins | `0` |
+| `fanSliderDebounceMs` | Milliseconds to wait after the last fan speed write before it goes to Home Assistant, 0 to 10000. 0 sends every write right away. A value on the fan or climate entity itself wins | `0` |
 | `advertiseSpecVersion151` | Alexa pairing diagnostic: mask the Matter version identifiers as 1.5.1 in BasicInformation and the session parameters; the data model stays 1.6. Use on a dedicated test bridge, restart and re-pair after changing ([#449](https://github.com/RiDDiX/home-assistant-matter-hub/issues/449)) | `false` |
 | `supportTermsAndConditions` | Alexa pairing diagnostic: advertise the Matter 1.4 TermsAndConditions feature and accept `SetTcAcknowledgements` instead of rejecting it. No terms are enforced. Restart and re-pair after changing ([#449](https://github.com/RiDDiX/home-assistant-matter-hub/issues/449)) | `false` |
 | `enableMatterTcp` | Alexa pairing diagnostic: open a Matter TCP listener and advertise TCP next to UDP. Camera bridges do this automatically. Restart and re-pair after enabling, disabling needs a matterhub restart ([#449](https://github.com/RiDDiX/home-assistant-matter-hub/issues/449)) | `false` |
+| `fastSessionRecovery` | When a controller drops all subscriptions, clean up the dead session and re-announce after 5 seconds instead of 60. For Google Home devices that go offline after a cancelled subscription ([#386](https://github.com/RiDDiX/home-assistant-matter-hub/issues/386)) | `false` |
+| `wedgeWatchdog` | Rotate a session that still has subscriptions while its controller has sent no request for about 45 minutes. For stuck Alexa bridges and older Apple systems, not for Google Home. See [Wedge Watchdog](../devices/robot-vacuum.md#wedge-watchdog) | `false` |
 | `composedPrimaryOnParent` | Applies to devices you group yourself with **Composed Sub-Entities** in the entity mapping, and needs `autoComposedDevices` on as well. Puts the primary entity on the parent endpoint instead of on an extra sub-endpoint, so the accessory announces its own device type. Without it the parent is a bare bridged node and Apple Home takes the accessory icon from one of the grouped entities, for example an outlet for a composed light. Automatically composed sensors, air purifiers and climate/fan devices are not affected. Changes the endpoint layout, so restart and re-add the grouped devices in your controller, and try it on one bridge first: Apple Home has been seen to stop listing the grouped entities once the parent carries its own device type ([#469](https://github.com/RiDDiX/home-assistant-matter-hub/issues/469)) | `false` |
 
 ## Issues with labels

@@ -2,6 +2,8 @@
 
 All endpoints return JSON unless otherwise noted. Default port: `8482`.
 
+An unknown path under `/api` answers `404`. Before v2.2.0-alpha.1053 a GET there returns the web UI page with `200`.
+
 ## Base URL
 
 When using Home Assistant Ingress, endpoints are relative to the ingress URL:
@@ -16,7 +18,18 @@ http://localhost:8482/api/...
 
 ## Authentication
 
-If configured, the API uses HTTP Basic Authentication. Set credentials via the Settings page or environment variables.
+Once a login is set, on the Settings page or with `HAMH_HTTP_AUTH_USERNAME` and `HAMH_HTTP_AUTH_PASSWORD`, the API uses HTTP Basic Authentication and answers `401` without valid credentials. Requests through Home Assistant ingress need no login.
+
+Without a login, the API only answers Home Assistant ingress, addresses in `--http-ip-whitelist` and local requests from the machine running HAMH (`http://localhost:8482`). Everything else gets `403`.
+
+Two checks answer `403` with and without a login:
+
+- With `--http-ip-whitelist` set, every address that is not in the list is refused, also with a valid login.
+- A `Host` name that is not local and a browser request from another `Origin` are refused, unless the name is listed in `--http-allowed-hosts`. See [Host and Origin checks](./reverse-proxy.md#host-and-origin-checks).
+
+Since v2.1.1, installing, uploading, linking or uninstalling plugins needs a login even from the machine running HAMH, unless the request comes through Home Assistant ingress or from a whitelisted address. Some calls of the [Backup API](#backup-api) are guarded the same way.
+
+`/api/health/live` and `/api/health/ready` need no login. Local requests to them also pass the whitelist.
 
 ---
 
@@ -62,6 +75,25 @@ Kubernetes readiness probe. Returns `200` if Home Assistant is connected, `503` 
 
 Base path: `/api/settings`
 
+### GET /api/settings/auth
+
+Returns the web login state: `enabled` (boolean), `username` when a login is set, and `source` (`environment`, `storage` or `none`). The password is never returned.
+
+### PUT /api/settings/auth
+
+Sets or replaces the web login. Answers `409` when the login comes from environment variables.
+
+**Request:**
+```json
+{ "username": "admin", "password": "secret" }
+```
+
+The username cannot contain a colon, the password cannot start or end with a space. Since v2.2.0-alpha.1049, both take at most 256 characters and no line breaks or control characters.
+
+### DELETE /api/settings/auth
+
+Removes the web login. Answers `409` when the login comes from environment variables, or when the client could not get in without a login.
+
 ### GET /api/settings/recovery
 
 Returns the auto-recovery settings: `autoRecoveryEnabled` (boolean) and `recoveryIntervalMs` (number).
@@ -89,6 +121,10 @@ POST and DELETE work on the stored list and run one after the other, so two clie
 ## Matter / Bridge API
 
 Base path: `/api/matter`
+
+### GET /api/matter
+
+Returns an empty JSON object.
 
 ### GET /api/matter/bridges
 
@@ -133,6 +169,7 @@ Delete a bridge. Returns `204 No Content`.
 | `/api/matter/bridges/:bridgeId/actions/factory-reset` | POST | Factory reset (removes fabrics). Answers 409 when the bridge is not running. Since v2.1.0 a failed reset answers 500, keeps the device identities and leaves the bridge Failed |
 | `/api/matter/bridges/:bridgeId/actions/force-sync` | POST | Push current states to controllers. Since v2.2.0-alpha.1040, this includes unchanged states even with `autoForceSync` off. |
 | `/api/matter/bridges/:bridgeId/actions/open-commissioning-window` | POST | Open pairing window for multi-fabric |
+| `/api/matter/bridges/:bridgeId/actions/cleanup-orphans` | POST | Delete orphaned entries, see [orphans](#get-apimatterbridgesorphans). Body: `{ "identityKeys": ["..."] }` with keys from that list. Keys that are no longer orphaned are skipped. Returns `results` with `deleted` per key |
 | `/api/matter/bridges/actions/start-all` | POST | Start all bridges |
 | `/api/matter/bridges/actions/stop-all` | POST | Stop all bridges |
 | `/api/matter/bridges/actions/restart-all` | POST | Restart all bridges |
@@ -154,6 +191,10 @@ Clone a bridge configuration with a fresh ID and an available port. Since v2.2.0
 
 Get all Matter devices exposed by a bridge.
 
+### GET /api/matter/bridges/:bridgeId/orphans
+
+List saved device identities and entity mappings whose entity has been gone from Home Assistant for at least 7 days. Returns `candidates` with `identityKey`, `lastEntityId`, `missingSince`, `hasMapping` and `kind` (`identity` or `mapping`).
+
 ### GET /api/matter/next-port
 
 Get the next available port for a new bridge.
@@ -170,9 +211,13 @@ Get Home Assistant labels.
 
 Get Home Assistant areas.
 
+### GET /api/matter/areas/summary
+
+Get every area with `entityCount` and the entity count per domain in `domains`. Only supported domains count, disabled and unavailable entities are left out.
+
 ### GET /api/matter/filter-values
 
-Get available filter values (domains, labels, areas).
+Get available filter values (domains, platforms, entity categories, device classes, device names, product names).
 
 ---
 
@@ -230,6 +275,10 @@ Base path: `/api/entity-mappings`
 
 Get all entity mappings for a bridge.
 
+### GET /api/entity-mappings/:bridgeId/:entityId
+
+Get the mapping of one entity. Returns `404` if it has none.
+
 ### PUT /api/entity-mappings/:bridgeId/:entityId
 
 Create or update a mapping for a specific entity.
@@ -237,7 +286,7 @@ Create or update a mapping for a specific entity.
 **Request:**
 ```json
 {
-  "matterDeviceType": "DimmableLight",
+  "matterDeviceType": "dimmable_light",
   "customName": "Custom Name",
   "disabled": false
 }
@@ -250,6 +299,39 @@ Delete a specific entity mapping.
 ### DELETE /api/entity-mappings/:bridgeId
 
 Delete all mappings for a bridge. Since v2.2.0-alpha.1040, this refreshes the bridge and keeps its saved device identities.
+
+---
+
+## Mapping Profile API
+
+Base path: `/api/mapping-profiles`
+
+### GET /api/mapping-profiles/export/:bridgeId
+
+Export the entity mappings of a bridge as a profile. Returns `404` if there are none to export.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `name` | string | `Unnamed Profile` | Name of the profile |
+| `entityIds` | string | all | Comma-separated entity ids to export |
+
+### POST /api/mapping-profiles/import/preview/:bridgeId
+
+Show which entities a profile would match, without changing anything. An entry matches the same entity id first, then the only available entity of its domain.
+
+**Request:**
+```json
+{ "profile": { }, "availableEntityIds": ["light.kitchen"] }
+```
+
+### POST /api/mapping-profiles/import/apply/:bridgeId
+
+Apply a profile to the selected entities. `selectedEntityIds` takes the `matchedEntityId` values of the preview. Returns `applied`, `skipped` and `errors`.
+
+**Request:**
+```json
+{ "profile": { }, "selectedEntityIds": ["light.kitchen"] }
+```
 
 ---
 
@@ -286,6 +368,55 @@ Import bridge configurations. Imported bridges are created and started right awa
 
 ---
 
+## Bridge Icon API
+
+Base path: `/api/bridge-icons`
+
+### POST /api/bridge-icons/:bridgeId
+
+Upload an icon for a bridge, it replaces the previous one. Upload as `multipart/form-data` with `icon` field. Takes `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` and `.svg` up to 5 MB.
+
+### GET /api/bridge-icons/:bridgeId
+
+Get the icon image. Returns `404` if the bridge has none.
+
+### GET /api/bridge-icons/:bridgeId/exists
+
+Returns `{ "exists": true }` or `{ "exists": false }`.
+
+### DELETE /api/bridge-icons/:bridgeId
+
+Delete the icon.
+
+---
+
+## Device Image API
+
+Base path: `/api/device-images`
+
+### POST /api/device-images/resolve
+
+Look up which image each entity has. Returns `source` per entity: `custom` (uploaded), `z2m` (a zigbee2mqtt.io link built from the device model, in `z2mUrl`) or `none`.
+
+**Request:**
+```json
+{ "entityIds": ["light.kitchen"] }
+```
+
+### POST /api/device-images/:entityId
+
+Upload an image for an entity, it replaces the previous one. Upload as `multipart/form-data` with `image` field. Same file types and size limit as bridge icons.
+
+### GET /api/device-images/:entityId
+
+Get the uploaded image, or a redirect to the zigbee2mqtt.io image. Returns `404` if there is neither.
+
+### DELETE /api/device-images/:entityId
+
+Delete the uploaded image.
+
+---
+
 ## Backup API
 
 Base path: `/api/backup`
@@ -306,14 +437,53 @@ Preview a backup restore. Upload as `multipart/form-data` with `file` field.
 
 ### POST /api/backup/restore
 
-Restore from a backup. Upload as `multipart/form-data` with `file` and `options` fields.
+Restore from a backup. Upload as `multipart/form-data` with `file` and `options` fields. `options` is a JSON object:
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `bridgeIds` | string[] | all | Bridges to restore |
+| `overwriteExisting` | boolean | `false` | Replace bridges that already exist. Otherwise they are skipped. |
+| `restoreIdentity` | boolean | `true` | Restore the Matter pairing files and plugin configuration if the backup has them. The app restarts when pairing files were restored. |
+| `includeMappings` | boolean | `true` | Restore entity mappings |
+| `restoreAppData` | boolean | `false` | Restore app-wide data, see below |
+
 Since v2.1.0-alpha.1002, set `restoreAppData: true` in the JSON options to restore the app-wide web login, settings, lock credentials, and saved device identities. Older versions restore this data with every restore that brings back Matter identities. This can restart the app and affect bridges outside the chosen selection. The option defaults to `false` for both uploads and stored backup restores.
 
-Since v2.2.0-alpha.1040, `includeMappings` defaults to `true` and replaces the mappings of each restored bridge, including when its backup has no mappings. Set `includeMappings` to `false` to keep existing mappings. Full backups also include external plugin settings. With `restoreAppData` enabled, HAMH applies them only to packages already installed on the destination.
+Since v2.2.0-alpha.1040, `includeMappings` replaces the mappings of each restored bridge, including when its backup has no mappings. Earlier versions merge them into the existing ones. Set `includeMappings` to `false` to keep existing mappings. Full backups also include external plugin settings. With `restoreAppData` enabled, HAMH applies them only to packages already installed on the destination.
+
+Answers `207` when no bridge was restored and there were errors, see `errors` in the response.
 
 ### POST /api/backup/restart
 
 Restart the application after a restore.
+
+### GET /api/backup/snapshots
+
+List the stored backups, newest first, with `filename`, `version`, `createdAt`, `sizeBytes` and `auto`.
+
+### POST /api/backup/snapshots/create
+
+Create a stored backup. It always includes the Matter identity.
+
+### GET /api/backup/snapshots/:filename/download
+
+Download a stored backup as ZIP.
+
+### POST /api/backup/snapshots/:filename/restore
+
+Restore a stored backup. The JSON body takes the same options as `POST /api/backup/restore`.
+
+### DELETE /api/backup/snapshots/:filename
+
+Delete a stored backup.
+
+### GET /api/backup/settings
+
+Returns the backup settings: `autoBackup` (boolean) and `backupRetentionCount` (number of automatic backups to keep).
+
+### PUT /api/backup/settings
+
+Updates the backup settings. Body accepts `autoBackup` and `backupRetentionCount` (1-100).
 
 ---
 
@@ -323,7 +493,11 @@ Base path: `/api/plugins`
 
 ### GET /api/plugins
 
-List installed plugin packages and active plugins per bridge.
+List the plugins of each bridge with their config, devices and circuit breaker state. Bridges in Server Mode are left out.
+
+### GET /api/plugins/installed
+
+List installed plugin packages. Built-in plugins are not in this list.
 
 ### POST /api/plugins/install
 
@@ -405,9 +579,23 @@ Get credential for a specific lock entity. Returns `404` when the slot holds no 
 
 Create or update a lock credential (PIN code). Always sets slot 1. Returns `400` with `PIN is already used by another user of this lock` when another slot of the lock has the same PIN.
 
+**Request:**
+```json
+{ "pinCode": "1234", "name": "Front door", "enabled": true }
+```
+
+Only `pinCode` is required, a string of digits.
+
+When HAMH also programs the PIN on the lock's keypad (since v2.2.0-alpha.1043), the call returns `502` if the lock did not take the code and `409` if the user is or would be disabled, because a code on the keypad cannot be.
+
 ### PATCH /api/lock-credentials/:entityId/enabled
 
-Enable or disable a lock credential.
+Enable or disable a lock credential. Returns `404` when the slot holds no credential, and since v2.2.0-alpha.1043 `409` when the PIN is also on the lock's keypad and would be disabled.
+
+**Request:**
+```json
+{ "enabled": false }
+```
 
 **Query Parameters:**
 
@@ -427,7 +615,7 @@ Set or clear the display name of a slot without its PIN. Exists since v2.2.0-alp
 
 ### DELETE /api/lock-credentials/:entityId
 
-Delete a lock credential.
+Delete a lock credential. Since v2.2.0-alpha.1043 it returns `502` and keeps the credential when the PIN could not be cleared from the lock's keypad.
 
 **Query Parameters:**
 
@@ -449,7 +637,10 @@ Retrieve logs with optional filtering.
 |-----------|------|---------|-------------|
 | `level` | string | - | Comma-separated levels (e.g. `error,warn`) |
 | `search` | string | - | Search in log messages |
+| `category` | string | - | Comma-separated categories. Matter traffic lines have `matter-traffic`, other lines have none. |
+| `facility` | string | - | Part of the matter.js log facility (e.g. `CaseServer`) |
 | `limit` | number | 100 | Max entries (1-500) |
+| `offset` | number | 0 | Pagination offset |
 
 ### GET /api/logs/levels
 
@@ -509,6 +700,37 @@ Base path: `/api/system`
 
 Returns system information (hostname, platform, memory, network interfaces, storage).
 
+### GET /api/system/update-check
+
+Asks GitHub for the newest stable release. Returns `currentVersion`, `latestVersion`, `updateAvailable`, `releaseUrl`, `publishedAt`, `releaseNotes` and `environment`. Answers `502` or `500` when the check fails.
+
+---
+
+## Diagnostic API
+
+Base path: `/api/diagnostic`
+
+### GET /api/diagnostic/export
+
+Download a JSON report with system info, bridges, sessions, network checks and recent logs.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `anonymize` | boolean | `true` | Mask bridge names, entity ids, IP and MAC addresses. `false` turns it off. |
+| `logLimit` | number | 1000 | Number of newest log lines (1-1000) |
+
+Since v2.2.0-alpha.1044, entity ids are also masked in the endpoint list, the failure reasons and the logs, and so are controller labels. Earlier versions, including Stable up to v2.1.2, leave them readable there. Room names can still appear in log lines.
+
+---
+
+## Network API
+
+Base path: `/api/network`
+
+### GET /api/network
+
+Returns the network interfaces, the mDNS settings (`matterConfig`) and `checks` with a `status` of `pass`, `warn` or `fail`. The checks cover the interfaces, IPv6 and IPv4, the mDNS settings and whether port 80 is in use.
+
 ---
 
 ## WebSocket API
@@ -557,16 +779,18 @@ ws.onmessage = (event) => {
 };
 
 // Subscribe to live diagnostics
-ws.send(JSON.stringify({ type: 'subscribe_diagnostics' }));
+ws.onopen = () => ws.send(JSON.stringify({ type: 'subscribe_diagnostics' }));
 ```
 
 ---
 
 ## Error Responses
 
-All endpoints return errors as:
+Most errors are returned as:
 ```json
 { "error": "Error message description" }
 ```
 
-Common status codes: `400` Bad Request, `404` Not Found, `500` Internal Server Error, `503` Service Unavailable.
+Some `400`, `401`, `403` and `404` answers are plain text or empty instead.
+
+Common status codes: `400` Bad Request, `401` Unauthorized, `403` Forbidden, `404` Not Found, `409` Conflict, `413` Content Too Large, `500` Internal Server Error, `502` Bad Gateway, `503` Service Unavailable.

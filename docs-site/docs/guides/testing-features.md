@@ -21,11 +21,8 @@ This guide covers features available in the Testing branch (`testing`) of Home-A
 
 ### Home Assistant Add-on
 
-Currently, there is no dedicated Testing add-on. To test:
-
-1. Use the Alpha add-on repository: `https://github.com/riddix/home-assistant-addons`
-2. Manually update to the testing Docker tag if available
-3. Or build from source using the `testing` branch
+1. Add the repository: `https://github.com/riddix/home-assistant-addons`
+2. Install **Home-Assistant-Matter-Hub (Testing)** from the Add-on Store
 
 ### Docker
 
@@ -38,6 +35,8 @@ docker run -d \
   -v /path/to/data:/data \
   -e HAMH_HOME_ASSISTANT_URL=http://homeassistant.local:8123 \
   -e HAMH_HOME_ASSISTANT_ACCESS_TOKEN=your_token \
+  -e HAMH_HTTP_AUTH_USERNAME="admin" \
+  -e HAMH_HTTP_AUTH_PASSWORD="change-me" \
   ghcr.io/riddix/home-assistant-matter-hub:testing
 ```
 
@@ -55,13 +54,12 @@ pnpm run build
 
 ## Current Testing Features
 
-Testing contains all Alpha features plus experimental changes being actively developed.
+Testing holds experimental changes being actively developed and can lag behind Alpha.
 
 ### Features Currently in Testing
 
 | Feature | Status | Description |
 |---------|--------|-------------|
-| All Alpha Features | ✅ Included | Everything from the Alpha branch |
 | Experimental Fixes | 🧪 Testing | Bug fixes being validated before Alpha |
 | New Device Types | 🧪 Testing | Device types being evaluated |
 
@@ -72,7 +70,7 @@ Testing contains all Alpha features plus experimental changes being actively dev
 When reporting issues from the Testing branch:
 
 1. **Use the `testing` label** on GitHub issues
-2. **Include the exact version** (e.g., `v2.0.0-testing.6`)
+2. **Include the exact version** (e.g., `v4.1.0-testing.27`)
 3. **Provide full logs** - Testing issues need more context
 4. **Describe expected vs actual behavior**
 5. **Note if it worked in Alpha/Stable**
@@ -80,7 +78,7 @@ When reporting issues from the Testing branch:
 ### Issue Template for Testing
 
 ```markdown
-**Testing Version:** v2.0.0-testing.X
+**Testing Version:** v4.1.0-testing.X
 **Previous Working Version:** (if applicable)
 **Controller:** Apple Home / Google Home / Alexa
 
@@ -124,7 +122,7 @@ If you encounter critical issues:
 
 1. Stop the Testing container/add-on
 2. Switch to Alpha or Stable version
-3. Your configuration should be compatible
+3. With Docker, keep the same data directory. The Testing add-on has its own data, so move your configuration with a backup
 4. Report the issue on GitHub with full details
 
 ```bash
@@ -163,7 +161,7 @@ When testing a new feature, please verify:
 
 ## Changelog
 
-### v2.0.0-testing.7 (Latest)
+### v2.0.0-testing.7
 - Thermostat mode change fix using pre-commit reactor
 - Hidden entity filter fix for scripts
 - README documentation updates

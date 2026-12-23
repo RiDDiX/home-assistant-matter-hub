@@ -8,7 +8,7 @@ All device types Home-Assistant-Matter-Hub supports, with their capabilities, co
 
 | Home Assistant Domain | Matter Device Type |
 |-----------------------|-------------------|
-| `light` | Light (OnOff / Dimmable / Color Temperature / Extended Color) |
+| `light` | Light (OnOff / Dimmable / Extended Color) |
 | `switch`, `input_boolean` | On/Off Plug-in Unit (switch overrides: Dishwasher, Laundry Washer, Laundry Dryer, EV Charger, Pump, Water Valve) |
 | `lock` | Door Lock |
 | `cover` | Window Covering |
@@ -53,12 +53,12 @@ Home Assistant lights are mapped to the appropriate Matter light type based on s
 |-------------|-------------------|--------------|
 | On/Off only | OnOffLight | Power control |
 | Brightness | DimmableLight | Power + brightness |
-| Color temp | ColorTemperatureLight | Power + brightness + temperature |
+| Color temp | ExtendedColorLight | Power + brightness + temperature |
 | RGB/HS/XY | ExtendedColorLight | Full color control |
 
 **Supported Attributes:**
 - `brightness` (0-255) → Matter Level (0-254)
-- `color_temp` (mireds) → Matter Color Temperature (Kelvin)
+- `color_temp_kelvin` → Matter Color Temperature (mireds)
 - `rgb_color` / `hs_color` / `xy_color` → Matter Hue/Saturation or XY
 
 **Power & Energy Measurement:**
@@ -151,6 +151,7 @@ Mapped to **WindowCovering** supporting position and tilt control.
 - `shade`
 - `shutter`
 - `awning`
+- `window`
 - `garage` (limited support)
 
 See [Cover Guide](./devices/cover.md) for percentage mapping, feature flags, and troubleshooting.
@@ -159,7 +160,7 @@ See [Cover Guide](./devices/cover.md) for percentage mapping, feature flags, and
 
 ### Climate (`climate`)
 
-Mapped to **Thermostat** with heating, cooling, and auto modes.
+Mapped to **Room Air Conditioner** when the entity has fan modes, otherwise to **Thermostat**, with heating, cooling, and auto modes.
 
 **Supported HVAC Modes:**
 | HA Mode | Matter SystemMode |
@@ -168,7 +169,7 @@ Mapped to **Thermostat** with heating, cooling, and auto modes.
 | `heat` | Heat |
 | `cool` | Cool |
 | `heat_cool` | Auto |
-| `auto` | Auto* |
+| `auto` | Heat or Cool, Auto only if the entity also has `heat_cool` plus `heat` or `cool` |
 | `dry` | Dry |
 | `fan_only` | FanOnly |
 
@@ -176,6 +177,7 @@ Mapped to **Thermostat** with heating, cooling, and auto modes.
 
 **Supported Attributes:**
 - `current_temperature` → Local Temperature (falls back to setpoint if unavailable)
+- `temperature` → Setpoint (single setpoint modes)
 - `target_temp_high` / `target_temp_low` → Setpoints
 - `hvac_action` → Running State (active heating/cooling display)
 - `min_temp` / `max_temp` → Thermostat limits
@@ -234,7 +236,7 @@ Mapped to **Fan** device with speed and direction control.
 
 ### Sensors (`sensor`)
 
-Various sensor types mapped based on `device_class` and `unit_of_measurement`.
+Various sensor types mapped based on `device_class`. `unit_of_measurement` is only used to convert values. Besides the types below, `power`, `energy`, `voltage` and `current` sensors are exposed as ElectricalMeter and `battery` sensors as BatteryStorage.
 
 #### Temperature Sensor
 - **Device Class:** `temperature`
@@ -242,7 +244,7 @@ Various sensor types mapped based on `device_class` and `unit_of_measurement`.
 - **Matter Type:** TemperatureSensor
 
 #### Humidity Sensor
-- **Device Class:** `humidity`
+- **Device Class:** `humidity`, `moisture`
 - **Units:** `%`
 - **Matter Type:** HumiditySensor
 
@@ -253,7 +255,7 @@ Various sensor types mapped based on `device_class` and `unit_of_measurement`.
 
 #### Flow Sensor
 - **Device Class:** `volume_flow_rate`
-- **Units:** `m³/h`, `L/min`, `gal/min`
+- **Units:** `m³/h`, `L/min`, `L/h`, `gal/min`, `gpm`. Since v2.2.0-alpha.1053 also `m³/min`, `m³/s`, `L/s`, `mL/s`, `ft³/h`, `ft³/min`, `gal/h`, `gal/d`. Older versions read those as `m³/h`
 - **Matter Type:** FlowSensor
 
 #### Illuminance Sensor
@@ -265,10 +267,15 @@ Various sensor types mapped based on `device_class` and `unit_of_measurement`.
 | Device Class | Matter Cluster |
 |--------------|----------------|
 | `aqi` | AirQuality |
+| `pm1` | PM1 Concentration |
 | `pm25` | PM2.5 Concentration |
 | `pm10` | PM10 Concentration |
-| `co2` | CO2 Concentration |
-| `volatile_organic_compounds` | TVOC Concentration |
+| `carbon_dioxide` | CO2 Concentration |
+| `carbon_monoxide` | CO Concentration |
+| `nitrogen_dioxide` | NO2 Concentration |
+| `ozone` | Ozone Concentration |
+| `radon` | Radon Concentration |
+| `volatile_organic_compounds`, `volatile_organic_compounds_parts` | TVOC Concentration |
 
 #### Auto Sensor Grouping
 
@@ -333,12 +340,12 @@ Mapped based on `device_class` attribute.
 
 ### Media Players (`media_player`)
 
-Mapped to **Speaker** device with volume and playback control.
+Mapped to **Speaker** with volume and playback control, TVs (`device_class: tv`) to **Basic Video Player**.
 
 **Supported Features:**
 - On/Off
-- Volume control (0-100%)
-- Mute
+- Volume control (0-100%, on the Speaker type)
+- Mute (on the Speaker type it takes the place of On/Off, only when the player does not support both turn on and turn off)
 - Play/Pause
 - Stop
 - Next/Previous track
@@ -400,7 +407,7 @@ Mapped to **OnOffPlugInUnit**.
 - Turning "on" executes the script
 - State always shows as "off" (scripts are momentary actions)
 
-> **Note:** Scripts that are hidden in Home Assistant (`hidden_by: user`) will still be included if explicitly matched by your filter configuration.
+> **Note:** Scripts that are hidden in Home Assistant are skipped, unless **Include Hidden Entities** (`includeHiddenEntities`) is on for the bridge.
 
 ---
 
@@ -460,13 +467,13 @@ Mapped to **RoboticVacuumCleaner**.
 
 **Important Limitations:**
 - **Server Mode recommended** - For full voice command support (Siri, Alexa)
-- **Server Mode = one device per bridge** - The vacuum must be the only device
+- **Server Mode = up to 10 devices per bridge** - The first one sets the node name and type. More than one is experimental, so keep the vacuum alone for Apple Home and Alexa
 - **Apple Home** requires iOS/tvOS/AudioOS 18.4+ on all Home hubs
 - **Google Home** has limited RVC support, basic start/stop works, room selection and cleaning modes may vary
 
 See [Robot Vacuum Guide](./devices/robot-vacuum.md) for detailed setup instructions.
 
-> **Note:** `lawn_mower` entities reuse the RVC mapping (start/pause/dock, battery, charging state) via the `robotic_lawn_mower` override ([#301](https://github.com/RiDDiX/home-assistant-matter-hub/issues/301)).
+> **Note:** `lawn_mower` entities are mapped to the RVC automatically (start/pause/dock, battery) ([#301](https://github.com/RiDDiX/home-assistant-matter-hub/issues/301)).
 
 ---
 
@@ -485,7 +492,7 @@ Mapped to **ModeSelectDevice** (0x0027). Each alarm state becomes a selectable m
 **Behavior:**
 - Changing mode from a controller calls the corresponding `alarm_control_panel.alarm_*` action in HA
 - Current mode reflects the entity's current alarm state
-- For Apple Home compatibility, an OnOff fallback is included: turning "on" arms the alarm, turning "off" disarms it
+- For controllers without ModeSelect support, such as Apple Home, set the Matter Device Type to On/Off Plug-in Unit: turning "on" arms the alarm, turning "off" disarms it
 
 **Controller Notes:**
 - Matter does not have a native alarm panel device type, so ModeSelect is used as the closest match
@@ -595,7 +602,7 @@ You can override the default device type mapping per entity using the Entity Map
 - DimmableLight
 - ColorTemperatureLight
 - ExtendedColorLight
-- OnOffPlugInUnit
+- OnOffPlugInUnit, DimmablePlugInUnit
 - OnOffSwitch (now produces a real 0x0100 On/Off Light with an OnOff server that controllers render as a switch, instead of the old no-op plug; opt-in users need a one-time re-pair. All controllers treat 0x0100 as a light, so Alexa's "turn off all lights" will toggle it too) ([#380](https://github.com/RiDDiX/home-assistant-matter-hub/issues/380))
 - MountedOnOffControl (experimental Matter 1.4 type 0x010F. SmartThings and Aqara show it as a real switch; Apple, Google and Alexa don't know the type yet and are expected to fall back to the plug subset the endpoint also advertises, not yet verified on real devices) ([#380](https://github.com/RiDDiX/home-assistant-matter-hub/issues/380))
 - DoorLock (since v2.2.0-alpha.1052 only for `lock` entities)
@@ -603,20 +610,23 @@ You can override the default device type mapping per entity using the Entity Map
 - Thermostat
 - Fan
 - AirPurifier
-- RobotVacuumCleaner
+- RobotVacuumCleaner, RoboticLawnMower (shows up as a robot vacuum)
 - Humidifier/Dehumidifier
 - Speaker
 - BasicVideoPlayer
 - HumiditySensor, TemperatureSensor, PressureSensor, LightSensor, FlowSensor
+- ContactSensor, MotionSensor, OccupancySensor
 - AirQualitySensor, BatteryStorage, TVOCSensor
-- PM2.5 Sensor, PM10 Sensor, Carbon Dioxide (CO₂) Sensor (Air Quality Sensor endpoints carrying the single concentration cluster, for `sensor` entities that report one pollutant. Google, Aqara and SmartThings show them, Alexa partially; Apple shows the reading for CO, CO₂, PM2.5, PM10, TVOC, NO₂ and ozone, and only the air quality for the others)
+- PM1 Sensor, PM2.5 Sensor, PM10 Sensor, Carbon Dioxide (CO₂) Sensor, Carbon Monoxide (CO) Sensor, Nitrogen Dioxide (NO₂) Sensor, Ozone (O₃) Sensor, Formaldehyde (HCHO) Sensor, Radon Sensor (Air Quality Sensor endpoints carrying the single concentration cluster, for `sensor` entities that report one pollutant. Google, Aqara and SmartThings show them, Alexa partially; Apple shows the reading for CO, CO₂, PM2.5, PM10, TVOC, NO₂ and ozone, and only the air quality for the others)
+- ElectricalMeter, ElectricalUtilityMeter, SolarPower (and the older ElectricalSensor, which does the same)
+- EV Charger (EVSE)
 - WaterValve, Pump
 - WaterHeater
 - WaterHeaterManagement, "Water Heater with Boost (Matter 1.4)", the 0x050F device type with the WaterHeaterManagement (Boost / CancelBoost), WaterHeaterMode and heating Thermostat clusters. Opt-in: Aqara and SmartThings list 0x050F, the other controllers don't, and switching an already-paired entity to it needs a re-pair
 - Dishwasher, Laundry Washer, Laundry Dryer
-- GenericSwitch
+- GenericSwitch, ModeSelect
 - Doorbell (experimental 0x148 for `event` entities. Google Home lists it; other controllers don't know the type yet and fall back to the momentary Switch cluster the endpoint also carries. Switching an already-paired entity needs a re-pair)
-- SmokeCO Alarm, Water Leak Detector, Water Freeze Detector
+- SmokeCO Alarm, Water Leak Detector, Water Freeze Detector, Rain Sensor
 
 **Use Cases:**
 - Map a `media_player` to OnOffPlugInUnit for simple on/off switch in Alexa
@@ -637,7 +647,7 @@ You can override the default device type mapping per entity using the Entity Map
 
 **Issue:** When a light has been off for several minutes (typically 5+), turning it on via Google Home may set brightness to 100% instead of the last used value.
 
-**Cause:** This is a Google Home / Matter.js interaction issue. Google Home sends brightness commands without the required `transitionTime` field after subscription renewals, causing validation errors in Matter.js before the bridge can process the command.
+**Cause:** This is Google Home behavior after a subscription renewal. The bridge accepts Google's brightness commands without the `transitionTime` field, so it carries out what Google sends.
 
 **Workaround - Home Assistant Blueprint:**
 
@@ -686,10 +696,12 @@ mode: restart
 trigger:
   - platform: state
     entity_id: !input light_target
+    from: "on"
     to: "off"
     id: turned_off
   - platform: state
     entity_id: !input light_target
+    from: "off"
     to: "on"
     id: turned_on
 
@@ -706,7 +718,7 @@ action:
             id: turned_off
         sequence:
           - variables:
-              prev_brightness: "{{ state_attr(light_entity, 'brightness') }}"
+              prev_brightness: "{{ trigger.from_state.attributes.get('brightness') }}"
           - condition: template
             value_template: "{{ prev_brightness is number and prev_brightness|int > 0 }}"
           - service: input_number.set_value
@@ -721,13 +733,14 @@ action:
           - delay: "00:00:02"
           - variables:
               was_off_seconds: >
-                {{ (as_timestamp(now()) - as_timestamp(states[light_entity].last_changed)) | int }}
+                {{ (trigger.to_state.last_changed - trigger.from_state.last_changed).total_seconds() | int }}
               threshold_seconds: "{{ (minutes_threshold | int) * 60 }}"
               current_brightness: "{{ state_attr(light_entity, 'brightness') | int(0) }}"
               saved_brightness: "{{ states(store_entity) | int(0) }}"
           - condition: template
             value_template: >
-              {{ saved_brightness > 0 and (not only_if_100 or current_brightness >= 250) }}
+              {{ was_off_seconds >= threshold_seconds and saved_brightness > 0
+              and (not only_if_100 or current_brightness >= 250) }}
           - service: light.turn_on
             target:
               entity_id: "{{ light_entity }}"
@@ -738,7 +751,7 @@ action:
 </details>
 
 **Setup:**
-1. Create an `input_number` helper for each light (range 1-255)
+1. Create an `input_number` helper for each light (range 1-255) and set it to the brightness to use until the light has been turned off once
 2. Import the blueprint or create an automation with the YAML above
 3. Configure: select your light entity and the corresponding helper
 

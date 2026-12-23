@@ -92,13 +92,15 @@ Currently supported sensor types:
 - Pressure
 - Flow
 - Illuminance (Light)
-- Air Quality (AQI, PM2.5, PM10, CO2, TVOC)
+- Air Quality (AQI, PM1, PM2.5, PM10, CO, CO2, NO2, ozone, radon, TVOC)
+- Electrical Meter (power, energy, voltage, current)
+- Battery
 
 See [Temperature & Humidity Sensor](./devices/temperature-humidity-sensor.md) for how temperature, humidity, pressure, and battery readings of one sensor are exposed.
 
 ## The app keeps crashing or restarting on my HA Yellow / Raspberry Pi / VM
 
-Low-resource devices (1-2 GB RAM) or VMs with limited memory allocation can run out of memory. HAMH dynamically sizes the Node.js heap to 50% of the available system memory (clamped between 256 MB and 2048 MB), and the add-on takes a `heap_size_mb` option to override that. The startup log shows the calculated value: `Memory: total=4096MB, available=1024MB, cgroup=noneMB → heap: 512MB`. The total process memory (including matter.js cluster definitions, SQLite, and V8 overhead) can reach 400-600 MB even before bridges start.
+Low-resource devices (1-2 GB RAM) or VMs with limited memory allocation can run out of memory. The add-on and the Docker image size the Node.js heap to 50% of the available system memory (clamped between 256 MB and 2048 MB), and the add-on takes a `heap_size_mb` option to override that. An npm install uses the Node.js default. The startup log shows the calculated value: `Memory: total=4096MB, available=1024MB, cgroup=noneMB -> heap: 512MB`. The add-on line also names the value it used. The total process memory (including matter.js cluster definitions, SQLite, and V8 overhead) can reach 400-600 MB even before bridges start.
 
 The telltale sign of an OOM kill is the log showing `Killed` with no error message or stack trace, this means the Linux kernel terminated the process.
 
@@ -137,8 +139,8 @@ It depends on how you open HAMH:
 |-------------------|---------------|
 | Add-on, from the Home Assistant sidebar | No, Home Assistant has already checked who you are. Since v2.1.2 and v2.2.0-alpha.1037 a login set under **Settings** is skipped there. v2.1.1 and older ask for it and the page may not load. After an update to v2.1.2 the page opens again, and you can keep the login or remove it. |
 | Add-on, through `allow_local_access` | Only when `local_api_password` or a login under **Settings** is set, see [the next section](#how-can-an-integration-on-the-same-host-reach-the-add-on-api). |
-| Docker or standalone, in a browser on the same machine | Only for installing, uploading or removing plugins, restoring a backup, restarting the app and downloading a backup with the Matter identity. |
-| Docker or standalone, from another device | Yes, or list the address of the device in `--http-ip-whitelist`. |
+| Docker or standalone, at `http://localhost:8482` on the same machine | Only for installing, uploading or removing plugins, restoring a backup, restarting the app and downloading a backup with the Matter identity. |
+| Docker or standalone, from another device or through the LAN address of the machine | Yes, or list the address of the device in `--http-ip-whitelist`. |
 
 How to set a login, remove it or get back in after a lockout is described under [Configuration options](./getting-started/installation.md#23-configuration-options).
 
@@ -195,7 +197,7 @@ See [#107](https://github.com/RiDDiX/home-assistant-matter-hub/issues/107), [#10
 
 ## Battery shows as a separate device instead of being part of the sensor
 
-HAMH has **Auto Battery Mapping** which automatically finds battery sensors on the same HA device and combines them with the primary sensor (temperature, climate, fan, vacuum). This feature is **disabled by default**. If batteries show separately:
+HAMH has **Auto Battery Mapping** which automatically finds battery sensors on the same HA device and combines them with the primary sensor (temperature, climate, fan, vacuum). This feature is **disabled by default**, except for vacuums, which always get it. If batteries show separately:
 
 1. Check that the battery entity belongs to the same HA _device_ as the primary entity
 2. Make sure `autoBatteryMapping` is enabled in your Bridge Settings → Feature Flags
@@ -269,7 +271,7 @@ Since v2.0.26, `select` and `input_select` entities are automatically mapped to 
 
 ## How do I expose my alarm control panel to Matter?
 
-Since v2.0.27, `alarm_control_panel` entities are automatically exposed as Matter **ModeSelectDevice**. Each alarm state (Disarmed, Armed Home, Armed Away, etc.) becomes a selectable mode. An OnOff fallback is also included for Apple Home compatibility, turning "on" arms the alarm, turning "off" disarms it. See [#209](https://github.com/RiDDiX/home-assistant-matter-hub/issues/209).
+Since v2.0.27, `alarm_control_panel` entities are automatically exposed as Matter **ModeSelectDevice**. Each alarm state (Disarmed, Armed Home, Armed Away, etc.) becomes a selectable mode. For controllers without ModeSelect support, such as Apple Home, set the device type to **On/Off Plug-in Unit** in Entity Mapping: turning "on" arms the alarm, turning "off" disarms it. See [#209](https://github.com/RiDDiX/home-assistant-matter-hub/issues/209).
 
 ## My Valetudo vacuum rooms aren't working
 
@@ -353,14 +355,26 @@ Clearing the data directory first ensures the add-on starts with no bridges, giv
 
 ### Clearing old data via SSH / CLI
 
-Connect to your Home Assistant host via SSH (e.g., the **Terminal & SSH** add-on) and remove the target add-on's data directory:
+Connect to your Home Assistant host via SSH (e.g., the **Terminal & SSH** add-on) and look at the folders first. Only one of the two paths exists:
+
+```bash
+# Terminal & SSH add-on since version 10.5.0
+ls -d /app_configs/*_hamh*
+
+# Older versions and other SSH add-ons
+ls -d /addon_configs/*_hamh*
+```
+
+The folder that ends in `_hamh` belongs to Stable, the one that ends in `_hamh-alpha` to Alpha. If two folders end in `_hamh`, one of them belongs to another repository, for example the original t0bst4r add-on. Then use the full folder name instead of `*_hamh`.
+
+Stop the target add-on and remove its data directory. If your folders are in `/addon_configs`, change the path first. `rm -rf` prints no error for a wrong path:
 
 ```bash
 # When switching from Alpha → Stable, clear the Stable data:
-rm -rf /addon_configs/hamh/data
+rm -rf /app_configs/*_hamh/data
 
 # When switching from Stable → Alpha, clear the Alpha data:
-rm -rf /addon_configs/hamh-alpha/data
+rm -rf /app_configs/*_hamh-alpha/data
 ```
 
 Then start the add-on, restore the backup via the WebUI, and restart.

@@ -24,6 +24,8 @@ docker run -d \
   -v /path/to/data:/data \
   -e HAMH_HOME_ASSISTANT_URL=http://homeassistant.local:8123 \
   -e HAMH_HOME_ASSISTANT_ACCESS_TOKEN=your_token \
+  -e HAMH_HTTP_AUTH_USERNAME="admin" \
+  -e HAMH_HTTP_AUTH_PASSWORD="change-me" \
   ghcr.io/riddix/home-assistant-matter-hub:alpha
 ```
 
@@ -32,6 +34,8 @@ docker run -d \
 ## Current Alpha Features
 
 Alpha is ahead of Stable (v2.1.2). Controllers that support it can set up to ten PIN users on a lock, and the Lock Credentials page lists, disables and deletes them and can give each one a display name, see [Several PINs](../devices/lock.md#several-pins). Standalone Devices graduated to Stable in v2.0.47, see [Standalone Devices](../getting-started/standalone-devices.md).
+
+Since v2.2.0-alpha.1051 a lock can report its door contact, and a controller can set a delay to lock again after the door closes, see [Door Position Sensor](../devices/lock.md#door-position-sensor).
 
 Since v2.2.0-alpha.1040, **Force Sync** works with automatic syncing off, and repeated button presses and volume steps reach Home Assistant individually. [Importing a bridge](../getting-started/bridge-configuration.md#importing-and-copying-bridges) also keeps filters that require all include rules to match.
 
@@ -52,7 +56,9 @@ Before upgrading to Alpha, backup your configuration:
 cp -r /path/to/data /path/to/data-backup
 
 # Home Assistant Add-on
-# Data is stored in /config/home-assistant-matter-hub
+# Stable: /addon_configs/*_hamh/data
+# Alpha: /addon_configs/*_hamh-alpha/data
+# In the Terminal & SSH add-on since version 10.5.0 use /app_configs instead of /addon_configs
 ```
 
 ### Run Alpha Separately
@@ -95,8 +101,8 @@ If you encounter issues with Alpha:
 
 1. Stop the Alpha add-on/container
 2. Install the Stable version
-3. Your paired devices should reconnect automatically
+3. With Docker and the same data directory, your paired devices should reconnect automatically
 4. Some new features may not be available
 
 > [!NOTE]
-> Configuration data is compatible between versions. Your bridges and settings will be preserved.
+> With Docker, keep the same data directory and your bridges stay. The Alpha and Stable add-ons have separate data, so move your configuration with a backup, see [switching between Alpha and Stable](../faq.md#i-switched-from-alpha-to-stable-or-vice-versa-and-lost-all-my-devices--custom-names).

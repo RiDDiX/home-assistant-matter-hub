@@ -8,9 +8,9 @@ Home Assistant lights are automatically mapped to the appropriate Matter light t
 |----------------|-------------------|
 | None / `onoff` only | OnOffLight |
 | `brightness` (no color/temp) | DimmableLight |
-| `color_temp` (no HS/RGB/XY) | ExtendedColorLight (ColorTemperature feature) |
-| `hs`, `rgb`, `xy`, `rgbw`, `rgbww` | ExtendedColorLight (HueSaturation feature) |
-| `color_temp` + any color mode | ExtendedColorLight (both features) |
+| `color_temp` (no HS/RGB/XY) | ExtendedColorLight (XY + ColorTemperature) |
+| `hs`, `rgb`, `xy`, `rgbw`, `rgbww` | ExtendedColorLight (XY + ColorTemperature + HueSaturation) |
+| `color_temp` + any color mode | ExtendedColorLight (XY + ColorTemperature + HueSaturation) |
 
 > **Note:** Color-temperature-only lights use `ExtendedColorLight` internally (not `ColorTemperatureLightDevice`) to avoid Matter.js initialization issues. The behavior is identical, controllers still show a color temperature slider.
 
@@ -18,7 +18,7 @@ Home Assistant lights are automatically mapped to the appropriate Matter light t
 
 - **On/Off**, Power control via `light.turn_on` / `light.turn_off`
 - **Brightness**, HA brightness (0-255) mapped to Matter Level (0-254)
-- **Color Temperature**, HA mireds/Kelvin mapped to Matter Color Temperature. Min/max range taken from `min_color_temp_kelvin` / `max_color_temp_kelvin` attributes
+- **Color Temperature**, HA `color_temp_kelvin` mapped to Matter Color Temperature (mireds). Min/max range taken from `min_color_temp_kelvin` / `max_color_temp_kelvin` attributes
 - **Color (Hue/Saturation)**, HA `hs_color`, `rgb_color`, `xy_color`, `rgbw_color`, or `rgbww_color` converted to Matter Hue/Saturation
 - **Battery**, Optional battery level from entity attribute or mapped sensor
 - **Adaptive Lighting**, Color changes while light is off are staged and merged on turn-on (`executeIfOff` + `pendingColorStaging`)
@@ -43,7 +43,7 @@ Apple's Energy view only lists devices paired directly, so bridged devices count
 
 | Option | Description |
 |--------|-------------|
-| `batteryEntity` | Battery sensor entity ID (auto-detected or manual) |
+| `batteryEntity` | Battery sensor entity ID (manual, or auto-detected with `autoBatteryMapping`) |
 | `powerEntity` | Power measurement sensor entity ID (manual only, not auto-mapped for lights, see #374) |
 | `energyEntity` | Energy measurement sensor entity ID (manual only, not auto-mapped for lights, see #374) |
 

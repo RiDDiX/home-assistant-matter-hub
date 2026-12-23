@@ -2,7 +2,7 @@
 
 Robot vacuums are exposed as Matter **Robotic Vacuum Cleaner** devices with the following capabilities:
 
-- **On/Off** - Start and stop cleaning
+- **On/Off** - Start and stop cleaning. Only with the `vacuumOnOff` feature flag, which is off by default, also in Server Mode
 - **RVC Operational State** - Current state (idle, running, docked, error)
 - **RVC Run Mode** - Cleaning modes including room-specific cleaning
 - **Service Area** - Room selection for Apple Home (Matter 1.4), with multi-floor map support
@@ -101,7 +101,7 @@ The RVC Clean Mode cluster allows selecting the cleaning type. This is auto-enab
 Matter needs at least two cleaning modes. A vacuum with nothing to choose gets an extra "Auto" mode next to Vacuum. Picking it is refused and nothing reaches Home Assistant. Apple Home lists it as "Automatic".
 
 :::note
-**Fallback behavior (v2.0.26+):** If your cleaning mode entity doesn't have a dedicated "Vacuum Then Mop" option, HAMH automatically falls back to the "Vacuum & Mop" option. So you only need `vacuum`, `mop`, and `vacuum_and_mop` in your cleaning mode entity.
+Vacuum Then Mop is only offered when your cleaning mode entity has such an option, for example `vacuum_then_mop`. With only `vacuum`, `mop` and `vacuum_and_mop` it does not appear. If the entity had no options yet when HAMH created the vacuum, all four modes are offered and Vacuum Then Mop falls back to Vacuum & Mop.
 :::
 
 ### Auto-Detection (Dreame, Ecovacs)
@@ -228,10 +228,10 @@ Replace `vacuum.roborock_s7_maxv` and `select.roborock_s7_maxv_mop_intensity` wi
 #### Step 4: Configure in HAMH
 
 1. Go to **Entity Mappings** → Edit your vacuum
-2. Set **Cleaning Mode Entity** to `select.roborock_cleaning_mode_hamh` (the template select)
+2. Set **Cleaning Mode Entity** to `select.roborock_cleaning_mode` (the template select)
 3. Set **Mop Intensity Entity** to `select.roborock_s7_maxv_mop_intensity`
 
-After this setup, Apple Home will show Vacuum, Mop, Vacuum & Mop, and Deep Clean (Vacuum Then Mop) as cleaning modes. The automation will apply the correct settings when you switch modes.
+After this setup, Apple Home will show Vacuum, Mop and Vacuum & Mop as cleaning modes. The automation will apply the correct settings when you switch modes. To get Deep Clean (Vacuum Then Mop) too, add a `vacuum_then_mop` option to the helper and the template select, and a branch for it to the automation.
 
 ---
 
@@ -355,7 +355,7 @@ Starting with Home Assistant 2026.3, vacuums that support the **Clean Area** fea
 This is the **preferred method** when available, as it works with any vacuum integration that supports `CLEAN_AREA` (currently Ecovacs, Roborock, and Matter-based vacuums in HA 2026.3+).
 
 :::note
-When `CLEAN_AREA` mapping is detected, it takes priority over all vendor-specific room detection methods (Valetudo segments, Roborock `get_maps`, Dreame rooms, etc.). The vendor-specific methods remain as fallback for vacuums without `CLEAN_AREA` support.
+When `CLEAN_AREA` mapping is detected, it takes priority over all vendor-specific room detection methods (Valetudo segments, Roborock `get_maps`, Dreame rooms, etc.). The vendor-specific methods remain as fallback for vacuums without `CLEAN_AREA` support. Since v2.2.0-alpha.1053 [custom service areas](#custom-service-areas) win over the `CLEAN_AREA` mapping.
 :::
 
 ### 2. Service Area Cluster (Apple Home)
@@ -368,9 +368,9 @@ Picking rooms while a job runs keeps the current room list until the next start.
 
 ### 3. RVC Run Mode (Google Home, Alexa, etc.)
 
-Each room is also added as a run mode named after the room, e.g. "Kitchen", "Living Room". Picking one starts a clean of that room only. Since v2.1.1, rooms with ids from 156 up, for example Dreame rooms on a second floor, also get a run mode. Existing mode numbers stay the same.
+Each room is also added as a run mode named after the room, e.g. "Kitchen", "Living Room". Picking one starts a clean of that room only. Rooms set only through **Room Button Entities** get no run mode. Since v2.1.1, rooms with ids from 156 up, for example Dreame rooms on a second floor, also get a run mode. Existing mode numbers stay the same.
 
-Google Home lists run and clean modes by their number (0, 1, 101, ...), not by name, even for the fixed Idle and Cleaning modes ([#516](https://github.com/RiDDiX/home-assistant-matter-hub/issues/516)). HAMH sends the names, the Google Home app does not show them. Picking a number still runs that mode: 101 and up are the rooms in alphabetical order.
+Google Home lists run and clean modes by their number (0, 1, 101, ...), not by name, even for the fixed Idle and Cleaning modes ([#516](https://github.com/RiDDiX/home-assistant-matter-hub/issues/516)). HAMH sends the names, the Google Home app does not show them. Picking a number still runs that mode. With HA areas or custom service areas, 101 and up are the rooms in alphabetical order. For rooms the vacuum reports itself, the number is usually 100 plus the room id.
 
 For rooms with names in Google Home, turn on **Expose one momentary switch per area** in the vacuum's entity mapping (bridge mode only). Every room then shows up as its own switch named after the room, and turning it on cleans that room. Rename a switch in Google Home if its name clashes with a Google room name in voice commands.
 
@@ -426,8 +426,8 @@ rooms:
 | **Roborock (Official)** | Auto via CLEAN_AREA (HA 2026.3+) or `roborock.get_maps` | Via helper (see above) | `select.*_mop_intensity` | CLEAN_AREA preferred when configured |
 | **Roborock (Xiaomi Miot)** | `rooms` or `segments` attribute | - | - | Native room support |
 | **Dreame** | `rooms` attribute | Auto-detected | Auto-detected | Full auto-detection |
-| **Ecovacs** | Auto via CLEAN_AREA (HA 2026.3+) or `rooms` attribute | Via `cleaningModeEntity` | Auto-detected | CLEAN_AREA preferred when configured |
-| **Valetudo** | `segments` attribute | Auto-detected | - | Native support since v2.0.27 via `mqtt.publish` segment_cleanup ([#205](https://github.com/RiDDiX/home-assistant-matter-hub/issues/205)) |
+| **Ecovacs** | Auto via CLEAN_AREA (HA 2026.3+) or `rooms` attribute | Auto-detected | Auto-detected | CLEAN_AREA preferred when configured |
+| **Valetudo** | `sensor.*_map_segments` or `segments` attribute | Auto-detected | Auto-detected (`select.*_water`) | Native support since v2.0.27 via `mqtt.publish` segment_cleanup ([#205](https://github.com/RiDDiX/home-assistant-matter-hub/issues/205)) |
 | **Xiaomi** | `rooms` attribute | - | - | May require custom integration |
 | **iRobot Roomba** | - | - | - | Basic start/stop, use `batteryEntity` mapping |
 
@@ -467,6 +467,17 @@ You can also create **multi-room scenes** in the Roborock app and map those butt
 | `batteryEntity` | Sensor entity for battery level | Auto-detected; override if auto-detection fails |
 | `roomEntities` | Array of button entity IDs for room cleaning | Only if `roborock.get_maps` and room attributes fail |
 | `customServiceAreas` | Custom room/zone definitions for generic robots | When your vacuum has no native room support ([#177](https://github.com/RiDDiX/home-assistant-matter-hub/issues/177)) |
+| `currentRoomEntity` | Sensor with the room the vacuum is in | Room progress. Auto-detected for `sensor.*_current_room` |
+| `cleanedAreaEntity` | Sensor with the total cleaned area in m² | Room progress without a room sensor. Needs batch dispatch and a size (`sizeSqm`) on every selected custom area |
+| `chargingStateEntity` | Charging state sensor | Auto-detected; override if the charging state is wrong |
+| `vacuumAscendingRoomOrder` | Follow ascending area IDs instead of the order the rooms were picked in | When the vacuum ignores the picked order, like Roborock batch cleaning |
+| `vacuumRoomSwitches` | One momentary switch per area, bridge mode only | [Rooms with names in Google Home](#3-rvc-run-mode-google-home-alexa-etc) |
+| `disableCustomAreaRoomModes` | Don't add rooms as run modes | [Apple Home only setups](#3-rvc-run-mode-google-home-alexa-etc) |
+| `vacuumDirectModeChange` | Let controllers change the suction during a run | See [Changing Suction While Cleaning](#changing-suction-while-cleaning-vacuumdirectmodechange) |
+| `customFanSpeedTags` | Matter tag per fan speed | To choose which speed Apple Home uses, see [Automatic Tag Selection](#apple-home-labels-and-automatic-tag-selection) |
+| `readinessEntity` | Sensor that says if the vacuum can start | See [Readiness sensor](#readiness-sensor-optional) |
+| `faultEntity` | Error sensor | Auto-detected for Roborock, see [operational errors](#native-roborock-operational-errors) |
+| `valetudoIdentifier` | Valetudo MQTT identifier | When it differs from the entity ID, see [Valetudo Support](#valetudo-support) |
 
 ---
 
@@ -476,8 +487,8 @@ Since v2.0.27, HAMH has **native Valetudo support**. Valetudo-based vacuums (Dre
 
 ### How It Works
 
-1. HAMH detects Valetudo select entities (e.g., `select.*_fan_speed`, `select.*_water_grade`) automatically
-2. Room segments are read from the vacuum entity's `segments` attribute
+1. HAMH detects Valetudo select entities (e.g., `select.*_fan`, `select.*_water`, `select.*_mode`) automatically
+2. Room segments are read from the vacuum entity's `segments` attribute, or from the `sensor.*_map_segments` entity on the same device
 3. Room cleaning commands are sent via `mqtt.publish` to avoid HA entity targeting issues
 4. No manual configuration needed, just add your Valetudo vacuum to a Server Mode bridge
 
@@ -487,7 +498,7 @@ A renamed robot whose entity id no longer starts with `vacuum.valetudo_` needs i
 
 - Valetudo firmware with MQTT autodiscovery enabled
 - Home Assistant MQTT integration configured
-- Vacuum entity exposes `segments` attribute with room data
+- A `sensor.*_map_segments` entity on the vacuum's device, or a `segments` attribute on the vacuum, with room data
 
 ---
 
@@ -496,6 +507,8 @@ A renamed robot whose entity id no longer starts with `vacuum.valetudo_` needs i
 Since v2.0.27, you can define **custom room/zone names** for generic zone-based robots that don't expose native room data. This is useful for vacuums controlled via IR remotes, generic Tuya integrations, or any robot where HAMH can't auto-detect rooms.
 
 Configure `customServiceAreas` in the Entity Mapping for your vacuum. Each entry defines a room name and the service call to trigger cleaning for that zone. Entries without a name or service are ignored when the mapping loads.
+
+Since v2.2.0-alpha.1053 custom service areas win over the Home Assistant area mapping (`CLEAN_AREA`). Earlier versions, including Stable up to v2.1.2, show the HA areas when both are set, and selecting rooms then cleans nothing.
 
 See [#177](https://github.com/RiDDiX/home-assistant-matter-hub/issues/177) for details.
 
@@ -647,7 +660,7 @@ operational errors. Controllers decide notification text and delivery.
 ### Room selection not working
 
 1. Check the logs for errors when selecting a room
-2. Verify the vacuum integration supports `vacuum.send_command` with `app_segment_clean`
+2. Check that HAMH has a way to clean rooms on your vacuum: HA area mapping, custom service areas, room buttons, or a Dreame, Roborock, Xiaomi Miot, Ecovacs or Valetudo vacuum that reports its rooms
 3. For Roborock: rooms are triggered via the Roborock cloud, ensure cloud connectivity
 
 ### Mop intensity not showing in Apple Home
@@ -704,7 +717,7 @@ The vacuum will beep briefly each time. If you can grab a `sysdiagnose` from a M
 
 ### "Deep Clean" mode doesn't work
 
-Since v2.0.26, "Vacuum Then Mop" (shown as "Deep Clean" in Apple Home) falls back to "Vacuum & Mop" when your cleaning mode entity doesn't have a dedicated option. If it still fails, check that your cleaning mode entity includes `vacuum_and_mop` as an option.
+"Vacuum Then Mop" (shown as "Deep Clean" in Apple Home) needs its own option in your cleaning mode entity, for example `vacuum_then_mop`. After you add one, restart the add-on or container. Restarting a single bridge keeps the existing vacuum device. If the mode is offered without such an option, HAMH falls back to "Vacuum & Mop", so check that your cleaning mode entity includes `vacuum_and_mop`.
 
 ### Intensity options look the same for Vacuum and Mop mode
 

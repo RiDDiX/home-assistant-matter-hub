@@ -1,13 +1,13 @@
 # Air Purifier
 
-Air Purifiers from Home Assistant's `fan` domain can be exposed to Matter controllers as Air Purifier devices.
+Air Purifiers from Home Assistant's `fan` domain can be exposed to Matter controllers as Air Purifier devices. By default a `fan` entity shows up as a fan. Set **Matter Device Type** to **Air Purifier** in its Entity Mapping.
 
 ## Features
 
 - **On/Off Control** - Turn the air purifier on or off
 - **Speed Control** - Adjust fan speed (if supported)
 - **Preset Modes** - Auto mode and other presets (if supported)
-- **Oscillation (Rocking)** - Maps `oscillating` attribute to Matter Rocking feature (v2.0.27+)
+- **Oscillation (Rocking)** - Maps fan oscillation to the Matter Rocking feature (v2.0.27+)
 - **Wind Modes** - Natural Wind and Sleep Wind preset modes (v2.0.27+)
 - **HEPA Filter Life Monitoring** - Show filter life remaining in Matter controllers
 
@@ -41,17 +41,9 @@ The sensor should provide a percentage value (0-100).
 
 ### Template Sensor Workaround
 
-If you prefer to add filter life as an attribute directly to your fan entity, you can use Home Assistant's customization:
+If your sensor does not report a percentage, create a template sensor that does and set it as **Filter Life Sensor** in the Entity Mapping.
 
-```yaml
-# configuration.yaml
-homeassistant:
-  customize:
-    fan.air_purifier:
-      filter_life: "{{ states('sensor.air_purifier_filter_life') | int }}"
-```
-
-Or create a template fan entity that includes the filter life attribute.
+Do not add `filter_life` to the fan through `homeassistant.customize`. Home Assistant does not evaluate templates there, so the filter stays at 100%.
 
 ## Change Indication
 
@@ -60,8 +52,8 @@ The filter monitoring automatically sets the `changeIndication` attribute based 
 | Filter Life | Change Indication | Meaning |
 |-------------|-------------------|---------|
 | > 20% | **Ok** | Filter is fine |
-| 5% - 20% | **Warning** | Filter life is low |
-| < 5% | **Critical** | Filter needs immediate replacement |
+| 6% - 20% | **Warning** | Filter life is low |
+| 5% or less | **Critical** | Filter needs immediate replacement |
 
 ## Example Entity
 
@@ -90,9 +82,11 @@ fan.living_room_air_purifier:
 
 ## Composed Air Purifier
 
-Since v2.0.27, air purifiers that share a Home Assistant device with thermostat or humidity sensors can be exposed as a **Matter Composed Device** (per Matter spec section 9.4.4). This creates a parent Air Purifier endpoint with sub-endpoints for temperature and humidity, allowing controllers to display all readings in one unified device.
+Since v2.0.27, air purifiers that share a Home Assistant device with temperature or humidity sensors can be exposed as a **Matter Composed Device** (per Matter spec section 9.4.4). This creates a parent endpoint with sub-endpoints for the air purifier, temperature and humidity, allowing controllers to display all readings in one unified device.
 
-Composed air purifiers are automatically created when `autoComposedDevices` is enabled in Bridge Settings and the air purifier entity shares a device with temperature/humidity sensors.
+Composed air purifiers are automatically created when `autoComposedDevices` is enabled in Bridge Settings, the fan is mapped as Air Purifier, and it shares a device with temperature/humidity sensors or has them set in its Entity Mapping.
+
+Since v2.2.0-alpha.1053 the options to restore the fan speed on power on (`fanRestoreSpeedOnPowerOn`) and to delay the fan slider (`fanSliderDebounceMs`) also work for a composed air purifier. Earlier versions, including Stable up to v2.1.2, ignore them there.
 
 ---
 
@@ -100,9 +94,11 @@ Composed air purifiers are automatically created when `autoComposedDevices` is e
 
 Since v2.0.27, air purifiers properly support:
 
-- **Oscillation (Rocking)**, If your fan entity has the `oscillating` attribute, it is exposed as the Matter Rocking feature
-- **Natural Wind**, Maps the "Natural" preset mode to Matter's naturalWind feature
+- **Oscillation (Rocking)**, If your fan supports oscillation (`OSCILLATE` in `supported_features`), it is exposed as the Matter Rocking feature
+- **Natural Wind**, Maps the "Natural" or "Nature" preset mode to Matter's naturalWind feature
 - **Sleep Wind**, Maps the "Sleep" preset mode to Matter's sleepWind feature
+
+Other preset names can be mapped with **Natural Wind Presets** and **Sleep Wind Presets** in the Entity Mapping (`fanWindPresets`). Before v2.2.0-alpha.1053, including Stable up to v2.1.2, the dialog hides both fields once **Air Purifier** is selected. Fill them in first there, the values are kept.
 
 These features were previously missing from the air purifier device type.
 

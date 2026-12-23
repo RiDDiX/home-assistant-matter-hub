@@ -623,7 +623,7 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 - ⏱️ Home Assistant WebSocket message timeout is now configurable, default raised to 60 s ([#341](https://github.com/RiDDiX/home-assistant-matter-hub/issues/341))
 - 🪟 `device_class=window` covers no longer emit `EndProductType.Unknown` ([#312](https://github.com/RiDDiX/home-assistant-matter-hub/issues/312))
 - 🖼️ Bridge-icon existence check now uses the `/exists` endpoint instead of a HEAD probe ([#336](https://github.com/RiDDiX/home-assistant-matter-hub/issues/336))
-- 🌍 Polish translation update, credited to [@MStankiewiczOfficial](https://github.com/MStankiewiczOfficial) ([#329](https://github.com/RiDDiX/home-assistant-matter-hub/pull/329))
+- 🌍 Polish translation update, credited to [@stankiewiczmichal](https://github.com/stankiewiczmichal) ([#329](https://github.com/RiDDiX/home-assistant-matter-hub/pull/329))
 
 **Previously in v2.0.43:**
 
@@ -718,6 +718,13 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
+
+**v2.2.0-alpha.1053:**
+- **Custom service areas**: a robot vacuum with both custom service areas and the Home Assistant area mapping now shows the custom ones. Before, controllers showed the Home Assistant areas and selecting rooms cleaned nothing. See [Custom Service Areas](https://riddix.github.io/home-assistant-matter-hub/devices/robot-vacuum#custom-service-areas).
+- **Air purifiers**: restoring the fan speed on power on and the fan slider delay also work for a composed air purifier. The wind preset fields stay visible in the entity mapping when Air Purifier is selected.
+- **Flow sensors**: every Home Assistant flow rate unit is converted. Before, `m³/min`, `m³/s`, `L/s`, `mL/s`, `ft³/h`, `ft³/min`, `gal/h` and `gal/d` were read as `m³/h`, so those sensors now show different values.
+- **Entity mapping**: the web UI no longer asks for a bridge restart after saving a mapping, changes apply right away.
+- **API and plugins**: an unknown path under `/api` answers `404` instead of the web UI page. A plugin domain mapping also accepts `dimmable_plug_in_unit`.
 
 **v2.2.0-alpha.1052:**
 - **Locks** ([#597](https://github.com/RiDDiX/home-assistant-matter-hub/pull/597)): while Home Assistant reports `locking`, the lock keeps its previous state until it confirms. A jam is no longer shown as locked for a moment. A lock that succeeds after a jam sends its lock event, and a slow lock still names the controller that sent the command. After an unlock with timeout, locking again by hand more than 30 seconds later drops the timer. See [Lock events](https://riddix.github.io/home-assistant-matter-hub/devices/lock#lock-events).

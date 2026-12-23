@@ -17,7 +17,7 @@ The storage format is fully compatible between both versions. Your Matter fabric
 
 #### Step 1: Backup Storage Data
 
-1. Access your Home Assistant via SSH or Terminal
+1. Access your Home Assistant via SSH or Terminal. In the Terminal & SSH add-on since version 10.5.0 the folder `/addon_configs` is called `/app_configs`, change the path in all commands below
 2. Copy the storage directory:
    ```bash
    cp -r /addon_configs/*_hamh /config/hamh-backup
@@ -94,12 +94,14 @@ docker run -d \
   -v ~/.home-assistant-matter-hub:/data \
   -e HAMH_HOME_ASSISTANT_URL="http://homeassistant.local:8123" \
   -e HAMH_HOME_ASSISTANT_ACCESS_TOKEN="your-token" \
+  -e HAMH_HTTP_AUTH_USERNAME="admin" \
+  -e HAMH_HTTP_AUTH_PASSWORD="change-me" \
   ghcr.io/riddix/home-assistant-matter-hub:latest
 ```
 
 #### Step 4: Verify
 
-Your Matter connections should work immediately without recommissioning.
+Your Matter connections should work immediately without recommissioning. The web UI asks for the login you set above.
 
 ---
 
@@ -136,8 +138,8 @@ If your Matter controllers don't reconnect:
 1. **Wait 2-3 minutes** - Matter devices may need time to re-establish connections
 2. **Check logs** for errors:
    ```bash
-   # Add-on
-   ha addon logs hamh
+   # Add-on, <id>_hamh is the name of its folder in /addon_configs
+   ha addons logs <id>_hamh
 
    # Docker
    docker logs home-assistant-matter-hub
@@ -155,7 +157,9 @@ sudo chown -R $(whoami):$(whoami) ~/.home-assistant-matter-hub
 
 ### Configuration Differences
 
-The RiDDiX fork is fully backwards-compatible with t0bst4r configuration. New features (like `--json-logs`) are optional.
+The RiDDiX fork accepts the t0bst4r configuration options. New features (like `--json-logs`) are optional.
+
+One thing is different with Docker and standalone: since v2.1.0, opening the web UI from another device needs a login. Set both `HAMH_HTTP_AUTH_USERNAME` and `HAMH_HTTP_AUTH_PASSWORD`, see [Configuration options](./installation.md#23-configuration-options). Without a login or an address in `HAMH_HTTP_IP_WHITELIST` your bridges keep working, but the web UI answers other devices with `403`.
 
 ---
 
