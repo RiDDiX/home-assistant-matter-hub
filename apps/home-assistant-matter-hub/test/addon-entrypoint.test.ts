@@ -27,8 +27,8 @@ bashio::config() {
 bashio::config.true() { [ "$(bashio::config "$1")" = "true" ]; }
 bashio::log.info() { echo "LOG: $*" >&2; }
 bashio::log.warning() { echo "WARN: $*" >&2; }
-bashio::addon.version() { echo 1.0.0; }
-bashio::addon.ingress_port() { echo 8482; }
+bashio::app.version() { echo 1.0.0; }
+bashio::app.ingress_port() { echo 8482; }
 `;
 
 describe.skipIf(process.platform === "win32")(

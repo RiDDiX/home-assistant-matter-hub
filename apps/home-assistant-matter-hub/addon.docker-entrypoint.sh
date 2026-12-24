@@ -85,7 +85,7 @@ case "${NODE_OPTIONS:-}" in
     ;;
 esac
 export NODE_OPTIONS="--max-old-space-size=${heap_size}${NODE_OPTIONS:+ ${NODE_OPTIONS}}"
-export APP_VERSION="${APP_VERSION:-$(bashio::addon.version)}"
+export APP_VERSION="${APP_VERSION:-$(bashio::app.version)}"
 
 # A user token talks to Core directly: the Supervisor proxy runs every call as
 # its own "Supervisor" user and does not pass an add-on's token on.
@@ -116,9 +116,9 @@ if bashio::config.true 'allow_local_access'; then
   if [ -n "$local_api_password" ]; then
     export HAMH_HTTP_AUTH_USERNAME="hamh"
     export HAMH_HTTP_AUTH_PASSWORD="$local_api_password"
-    bashio::log.info "Local API: http://127.0.0.1:$(bashio::addon.ingress_port) with user name hamh"
+    bashio::log.info "Local API: http://127.0.0.1:$(bashio::app.ingress_port) with user name hamh"
   else
-    bashio::log.warning "Local API: http://127.0.0.1:$(bashio::addon.ingress_port) without a password, every process on this host has full control"
+    bashio::log.warning "Local API: http://127.0.0.1:$(bashio::app.ingress_port) without a password, every process on this host has full control"
   fi
 elif [ -n "$local_api_password" ]; then
   bashio::log.warning "local_api_password is set but allow_local_access is off, the local API stays closed"
@@ -139,7 +139,7 @@ exec home-assistant-matter-hub start \
   --mdns-network-interface="$mdns_interface" \
   --mdns-strip-global-ipv6=$(bashio::config 'mdns_strip_global_ipv6' 'false') \
   --storage-location=/config/data \
-  --web-port=$(bashio::addon.ingress_port) \
+  --web-port=$(bashio::app.ingress_port) \
   --home-assistant-url="$ha_url" \
   --http-ip-whitelist="172.30.32.2" \
   ${local_args[@]+"${local_args[@]}"}

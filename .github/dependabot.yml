@@ -14,3 +14,11 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: "/apps/home-assistant-matter-hub"
+    schedule:
+      interval: "weekly"
+    groups:
+      docker:
+        patterns: ["*"]
