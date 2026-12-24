@@ -1,7 +1,8 @@
-import type {
-  EntityMappingConfig,
-  HomeAssistantEntityInformation,
-  LockCredential,
+import {
+  classifyController,
+  type EntityMappingConfig,
+  type HomeAssistantEntityInformation,
+  type LockCredential,
 } from "@home-assistant-matter-hub/common";
 import { Logger, Seconds, Time, type Timer, Timestamp } from "@matter/general";
 import type { ClusterBehavior } from "@matter/main";
@@ -87,6 +88,40 @@ export interface LockServerConfig {
   lock: ValueSetter<void>;
   unlock: ValueSetter<void>;
   unlatch?: ValueSetter<void>;
+}
+
+/** Source is derived from the authenticated Matter fabric, never a request field. */
+function callSourcedLockAction(
+  server: { context: Base["context"]; env: Base["env"] },
+  entity: HomeAssistantEntityBehavior,
+  action: HomeAssistantAction,
+) {
+  const context = server.context;
+  if (
+    context.fabric === undefined ||
+    !("subject" in context) ||
+    context.subject?.kind !== "node"
+  ) {
+    entity.callAction(action);
+    return;
+  }
+  const fabric = server.env.maybeGet(FabricManager)?.maybeFor(context.fabric);
+  const vendor = fabric?.rootVendorId;
+  const controller =
+    vendor === undefined ? undefined : classifyController(vendor);
+  const labels = {
+    google: "Google",
+    alexa: "Alexa",
+    apple: "Apple Home",
+    aqara: "Aqara Home",
+    smartthings: "SmartThings",
+  } as const;
+  const source = controller
+    ? labels[controller]
+    : vendor === undefined
+      ? "Matter controller"
+      : `Matter controller (vendor ${vendor})`;
+  entity.callAction({ ...action, source });
 }
 
 // Keypad passthrough programs one configured physical slot. Bridge-managed
@@ -1171,7 +1206,7 @@ class LockServerBase extends PlainBase {
   override lockDoor() {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const action = this.state.config.lock(void 0, this.agent);
-    homeAssistant.callAction(action);
+    callSourcedLockAction(this, homeAssistant, action);
     expectLockOperation(this, DoorLock.LockOperationType.Lock);
     scheduleRelock(this);
   }
@@ -1179,7 +1214,7 @@ class LockServerBase extends PlainBase {
   override unlockDoor() {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const action = this.state.config.unlock(void 0, this.agent);
-    homeAssistant.callAction(action);
+    callSourcedLockAction(this, homeAssistant, action);
     expectLockOperation(this, DoorLock.LockOperationType.Unlock);
     scheduleRelock(this);
     relockAfterClosing(this);
@@ -1264,7 +1299,11 @@ class LockServerWithUnboltBase extends UnboltBase {
 
   override lockDoor() {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
-    homeAssistant.callAction(this.state.config.lock(void 0, this.agent));
+    callSourcedLockAction(
+      this,
+      homeAssistant,
+      this.state.config.lock(void 0, this.agent),
+    );
     expectLockOperation(this, DoorLock.LockOperationType.Lock);
     scheduleRelock(this);
   }
@@ -1272,7 +1311,9 @@ class LockServerWithUnboltBase extends UnboltBase {
   override unlockDoor() {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const unlatch = this.state.config.unlatch;
-    homeAssistant.callAction(
+    callSourcedLockAction(
+      this,
+      homeAssistant,
       unlatch
         ? unlatch(void 0, this.agent)
         : this.state.config.unlock(void 0, this.agent),
@@ -1290,7 +1331,11 @@ class LockServerWithUnboltBase extends UnboltBase {
 
   override unboltDoor() {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
-    homeAssistant.callAction(this.state.config.unlock(void 0, this.agent));
+    callSourcedLockAction(
+      this,
+      homeAssistant,
+      this.state.config.unlock(void 0, this.agent),
+    );
     expectLockOperation(this, DoorLock.LockOperationType.Unlock);
     scheduleRelock(this);
     relockAfterClosing(this);
@@ -1500,7 +1545,7 @@ class LockServerWithPinBase extends PinCredentialBase {
       action.data = { ...action.data, code: providedPin };
     }
 
-    homeAssistant.callAction(action);
+    callSourcedLockAction(this, homeAssistant, action);
     expectLockOperation(this, DoorLock.LockOperationType.Lock);
     scheduleRelock(this);
   }
@@ -1519,7 +1564,7 @@ class LockServerWithPinBase extends PinCredentialBase {
       action.data = { ...action.data, code: pin };
     }
 
-    homeAssistant.callAction(action);
+    callSourcedLockAction(this, homeAssistant, action);
     expectLockOperation(this, DoorLock.LockOperationType.Unlock);
     scheduleRelock(this);
     relockAfterClosing(this);
@@ -1706,7 +1751,7 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       const providedPin = new TextDecoder().decode(request.pinCode);
       action.data = { ...action.data, code: providedPin };
     }
-    homeAssistant.callAction(action);
+    callSourcedLockAction(this, homeAssistant, action);
     expectLockOperation(this, DoorLock.LockOperationType.Lock);
     scheduleRelock(this);
   }
@@ -1727,7 +1772,7 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
     if (pin !== undefined) {
       action.data = { ...action.data, code: pin };
     }
-    homeAssistant.callAction(action);
+    callSourcedLockAction(this, homeAssistant, action);
     expectLockOperation(this, DoorLock.LockOperationType.Unlock);
     scheduleRelock(this);
     relockAfterClosing(this);
@@ -1751,7 +1796,7 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
     if (pin !== undefined) {
       action.data = { ...action.data, code: pin };
     }
-    homeAssistant.callAction(action);
+    callSourcedLockAction(this, homeAssistant, action);
     expectLockOperation(this, DoorLock.LockOperationType.Unlock);
     scheduleRelock(this);
     relockAfterClosing(this);

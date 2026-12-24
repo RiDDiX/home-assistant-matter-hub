@@ -15,6 +15,7 @@ import {
   buildUsercodeClearAction,
   buildUsercodeSetAction,
   credentialResponseSchema,
+  LockServer,
   LockServerWithPin,
   LockServerWithPinAndUnbolt,
   normalizeSupportedIndex,
@@ -1597,5 +1598,34 @@ describe("credential status schema", () => {
         ).not.toThrow();
       }
     }
+  });
+});
+
+describe("controller source from lock command context", () => {
+  it.each([
+    [0x6006, 1, "Google"],
+    [0xfff0, 1, "Matter controller (vendor 65520)"],
+    [0x6006, undefined, undefined],
+  ])("forwards vendor %s with fabric %s as %s", (vendor, fabric, expected) => {
+    const action = { action: "lock.unlock", data: { code: "1234" } };
+    const callAction = vi.fn();
+    const config = {
+      lock: () => action,
+      unlock: () => action,
+      getLockState: () => DoorLock.LockState.Locked,
+    };
+    const Behavior = LockServer(config);
+    const fake = {
+      context: { fabric, subject: { kind: "node", id: 1n } },
+      env: { maybeGet: () => ({ maybeFor: () => ({ rootVendorId: vendor }) }) },
+      agent: { get: () => ({ callAction }) },
+      state: { config },
+      internal: {},
+    };
+    Behavior.prototype.unlockDoor.call(fake as never);
+    expect(callAction).toHaveBeenCalledExactlyOnceWith(
+      expected === undefined ? action : { ...action, source: expected },
+    );
+    expect(action).not.toHaveProperty("source");
   });
 });

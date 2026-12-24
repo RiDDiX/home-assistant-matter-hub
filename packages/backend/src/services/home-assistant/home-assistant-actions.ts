@@ -8,7 +8,11 @@ import { sendHaMessage } from "../../utils/send-ha-message.js";
 import { diagnosticEventBus } from "../diagnostics/diagnostic-event-bus.js";
 import type { HomeAssistantClient } from "./home-assistant-client.js";
 
+import { LockAttribution } from "./lock-attribution.js";
+
 export interface HomeAssistantAction {
+  /** Controller source derived from the authenticated Matter fabric. */
+  source?: string;
   action: string;
   data?: object | undefined;
   /** Optional: Override the target entity ID (defaults to the entity associated with the behavior).
@@ -154,6 +158,7 @@ export class HomeAssistantActions extends Service {
   private readonly circuitBreaker: CircuitBreaker;
   private readonly config: Required<HomeAssistantActionsConfig>;
   private consecutiveFailures = 0;
+  private readonly lockAttribution: LockAttribution;
 
   constructor(
     logger: LoggerService,
@@ -163,6 +168,9 @@ export class HomeAssistantActions extends Service {
     super("HomeAssistantActions");
     this.log = logger.get(this);
     this.config = { ...defaultConfig, ...config };
+    this.lockAttribution = new LockAttribution(client, (message) =>
+      this.log.debug(message),
+    );
     this.circuitBreaker = new CircuitBreaker(
       this.config.circuitBreakerThreshold,
       this.config.circuitBreakerResetMs,
@@ -219,7 +227,11 @@ export class HomeAssistantActions extends Service {
       ? undefined
       : calls[0].target || calls[0].entityId;
     const action = calls[0].action;
-    const data = mergeCallData(calls);
+    // A merged lock command must retain one complete caller payload: do not
+    // inherit an earlier PIN while attributing the last caller's source.
+    const data = action.startsWith("lock.")
+      ? { ...(calls.at(-1)?.data ?? {}) }
+      : mergeCallData(calls);
     const [domain, actionName] = action.split(".");
     const target = entity_id ? { entity_id } : {};
     // Keyed by the entity that issued the action, not by the target it hit:
@@ -230,8 +242,34 @@ export class HomeAssistantActions extends Service {
       (max, c) => (c.entityId === origin ? Math.max(max, c.seq) : max),
       0,
     );
-    this.callAction(domain, actionName, data, target, false)
-      .then(() => this.recordTargetResult(origin, false))
+    const commandGeneration = this.client.runningSince;
+    const commandConnection = this.client.connection;
+    this.callAction<{ context?: { id?: string } }>(
+      domain,
+      actionName,
+      data,
+      target,
+      false,
+    )
+      .then((result) => {
+        this.recordTargetResult(origin, false);
+        const source = calls.at(-1)?.source;
+        if (
+          entity_id &&
+          source &&
+          result?.context?.id &&
+          commandGeneration === this.client.runningSince &&
+          commandConnection === this.client.connection
+        ) {
+          void this.lockAttribution
+            .report(entity_id, action, result.context.id, source)
+            .catch(() =>
+              this.log.warn(
+                `Lock attribution delivery failed for ${entity_id}`,
+              ),
+            );
+        }
+      })
       .catch((error) => {
         // a refusal proves HA is reachable, it resets the count like a success
         this.recordTargetResult(origin, !isHaRefusal(error));
