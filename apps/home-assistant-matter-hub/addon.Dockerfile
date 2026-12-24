@@ -1,4 +1,4 @@
-ARG NODE_VERSION="24"
+ARG NODE_VERSION="22"
 
 FROM node:${NODE_VERSION}-alpine AS nodebuild
 
@@ -19,6 +19,11 @@ VOLUME /config
 
 COPY addon.docker-entrypoint.sh /docker-entrypoint.sh
 RUN chmod +x /docker-entrypoint.sh
+# A bashio function missing from the base image would only show up when the add-on starts.
+RUN bash -c 'source /usr/lib/bashio/bashio.sh; \
+    for name in $(grep -oE "bashio::[a-z0-9_.]*[a-z0-9_]" /docker-entrypoint.sh | sort -u); do \
+      declare -F "$name" > /dev/null || { echo "$name is not in the base image" >&2; exit 1; }; \
+    done'
 
 ARG PACKAGE_VERSION="unknown"
 ENV APP_VERSION="${PACKAGE_VERSION}"
@@ -50,6 +55,6 @@ RUN printf '%s\n' \
  && cd /install \
  && npm install --omit=dev --no-audit --no-fund \
  && ln -s /install/node_modules/.bin/home-assistant-matter-hub /usr/local/bin/home-assistant-matter-hub \
- && rm /install/package.tgz
+ && rm -rf /install/package.tgz /root/.npm
 
 CMD ["/docker-entrypoint.sh"]

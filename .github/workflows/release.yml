@@ -34,7 +34,6 @@ jobs:
     name: Perform NPM Release
     runs-on: ubuntu-latest
     outputs:
-      node-version: ${{ steps.setup.outputs.node-version }}
       release-version: ${{ steps.release.outputs.release-version }}
       release-channel: ${{ steps.release.outputs.release-channel }}
     steps:
@@ -43,7 +42,6 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Environment
-        id: setup
         uses: ./.github/actions/setup-node
 
       - name: Install Dependencies
@@ -64,6 +62,18 @@ jobs:
         run: pnpm run build
         env:
           APP_VERSION: ${{ github.event.inputs.version || '' }}
+
+      # The images ship Node 22 (arm/v7), so boot the package on that
+      - name: Use Node 22 for the smoke test
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Smoke Test Package
+        run: bash .github/scripts/package-smoke.sh apps/home-assistant-matter-hub/package.tgz
+      - name: Back to the build Node
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
 
       - name: Release
         env:

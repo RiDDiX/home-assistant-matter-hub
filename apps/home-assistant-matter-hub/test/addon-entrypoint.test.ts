@@ -27,8 +27,10 @@ bashio::config() {
 bashio::config.true() { [ "$(bashio::config "$1")" = "true" ]; }
 bashio::log.info() { echo "LOG: $*" >&2; }
 bashio::log.warning() { echo "WARN: $*" >&2; }
-bashio::app.version() { echo 1.0.0; }
-bashio::app.ingress_port() { echo 8482; }
+bashio::app.ingress_port() {
+  bashio::config ingress_port 8482
+  return "\${OPT_ingress_port_status:-0}"
+}
 `;
 
 describe.skipIf(process.platform === "win32")(
@@ -50,7 +52,11 @@ describe.skipIf(process.platform === "win32")(
 
     afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-    function run(options: Record<string, string>, nodeOptions?: string) {
+    function run(
+      options: Record<string, string>,
+      nodeOptions?: string,
+      status = 0,
+    ) {
       const env: Record<string, string> = {
         ...(nodeOptions === undefined ? {} : { NODE_OPTIONS: nodeOptions }),
         PATH: `${dir}:${process.env.PATH}`,
@@ -71,7 +77,7 @@ describe.skipIf(process.platform === "win32")(
         ],
         { env, encoding: "utf8", timeout: 15_000 },
       );
-      expect(result.status, result.stderr).toBe(0);
+      expect(result.status, result.stderr).toBe(status);
       const lines = result.stdout.split("\n");
       const args = lines.filter((a) => !/^(TOKEN|AUTH|NODE)=/.test(a));
       const arg = (name: string) =>
@@ -262,6 +268,21 @@ describe.skipIf(process.platform === "win32")(
         "LOG: Local API: http://127.0.0.1:8482 with user name hamh",
       );
       expect(r.stderr).not.toContain("local-secret");
+    });
+
+    const portError =
+      "Could not read the ingress port of the add-on from the Supervisor.";
+
+    it("stops when the ingress port lookup prints nothing", () => {
+      const r = run({ ingress_port: "" }, undefined, 1);
+      expect(r.stderr).toContain(portError);
+      expect(r.args).not.toContain("start");
+    });
+
+    it("stops when the ingress port lookup fails", () => {
+      const r = run({ ingress_port_status: "1" }, undefined, 1);
+      expect(r.stderr).toContain(portError);
+      expect(r.args).not.toContain("start");
     });
 
     describe("anonymous /config guard", () => {

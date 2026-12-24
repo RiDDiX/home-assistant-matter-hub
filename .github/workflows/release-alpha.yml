@@ -29,7 +29,6 @@ jobs:
     name: Perform Alpha Release
     runs-on: ubuntu-latest
     outputs:
-      node-version: ${{ steps.setup.outputs.node-version }}
       release-version: ${{ steps.version.outputs.release-version }}
       release-channel: alpha
     steps:
@@ -38,7 +37,6 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Environment
-        id: setup
         uses: ./.github/actions/setup-node
 
       - name: Install Dependencies

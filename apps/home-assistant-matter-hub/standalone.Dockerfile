@@ -1,4 +1,4 @@
-ARG NODE_VERSION="24"
+ARG NODE_VERSION="22"
 
 FROM node:${NODE_VERSION}-alpine
 
@@ -33,7 +33,7 @@ RUN printf '%s\n' \
  && cd /install \
  && npm install --omit=dev --no-audit --no-fund \
  && ln -s /install/node_modules/.bin/home-assistant-matter-hub /usr/local/bin/home-assistant-matter-hub \
- && rm /install/package.tgz
+ && rm -rf /install/package.tgz /root/.npm
 
 # Port and base path follow the same env vars and normalization as the app.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
