@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.1.2 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1053 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.2.0-alpha.1055 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -716,6 +716,11 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.2.0-alpha.1055:**
+- **Add-on base image** ([#598](https://github.com/RiDDiX/home-assistant-matter-hub/pull/598)): the add-on is built on the community add-on base image 22.0.0 with Alpine 3.25, the same Alpine version as the bundled Node.js. Before, it was Alpine 3.22.
+- **Add-on start**: when the Supervisor returns no ingress port, the add-on stops with a clear error. Before, it kept running on a random port and the web UI could not be reached.
+- **Smaller images**: the npm cache is gone from the add-on and the standalone image. The add-on image takes about 130 MB less disk space.
 
 **v2.2.0-alpha.1053:**
 - **Custom service areas**: a robot vacuum with both custom service areas and the Home Assistant area mapping now shows the custom ones. Before, controllers showed the Home Assistant areas and selecting rooms cleaned nothing. See [Custom Service Areas](https://riddix.github.io/home-assistant-matter-hub/devices/robot-vacuum#custom-service-areas).

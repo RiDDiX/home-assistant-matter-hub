@@ -719,6 +719,11 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.2.0-alpha.x)</strong></summary>
 
+**v2.2.0-alpha.1055:**
+- **Add-on base image** ([#598](https://github.com/RiDDiX/home-assistant-matter-hub/pull/598)): the add-on is built on the community add-on base image 22.0.0 with Alpine 3.25, the same Alpine version as the bundled Node.js. Before, it was Alpine 3.22.
+- **Add-on start**: when the Supervisor returns no ingress port, the add-on stops with a clear error. Before, it kept running on a random port and the web UI could not be reached.
+- **Smaller images**: the npm cache is gone from the add-on and the standalone image. The add-on image takes about 130 MB less disk space.
+
 **v2.2.0-alpha.1053:**
 - **Custom service areas**: a robot vacuum with both custom service areas and the Home Assistant area mapping now shows the custom ones. Before, controllers showed the Home Assistant areas and selecting rooms cleaned nothing. See [Custom Service Areas](https://riddix.github.io/home-assistant-matter-hub/devices/robot-vacuum#custom-service-areas).
 - **Air purifiers**: restoring the fan speed on power on and the fan slider delay also work for a composed air purifier. The wind preset fields stay visible in the entity mapping when Air Purifier is selected.
