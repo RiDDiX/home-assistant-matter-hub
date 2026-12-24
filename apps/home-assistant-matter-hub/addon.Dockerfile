@@ -2,7 +2,7 @@ ARG NODE_VERSION="24"
 
 FROM node:${NODE_VERSION}-alpine AS nodebuild
 
-FROM ghcr.io/hassio-addons/base:18.2.1
+FROM ghcr.io/hassio-addons/base:22.0.0
 
 # Install Node.js
 RUN apk add --no-cache libstdc++ bash
