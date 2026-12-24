@@ -14,7 +14,10 @@ const logger = Logger.get("ThermostatServer");
 
 import type { HomeAssistantAction } from "../../services/home-assistant/home-assistant-actions.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
-import { Temperature } from "../../utils/converters/temperature.js";
+import {
+  clampMatterTemp,
+  Temperature,
+} from "../../utils/converters/temperature.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
 
@@ -932,14 +935,114 @@ export interface SetpointLimits {
 // of 1611), and matter.js keeps the stored value over our defaults, so a stuck
 // device fails init every restart until the loaded state is repaired (#375).
 export function repairSetpointLimits(limits: SetpointLimits): SetpointLimits {
-  let { min, max } = limits;
+  const absMin = Number.isFinite(limits.absMin) ? limits.absMin : 0;
+  const absMax = Number.isFinite(limits.absMax) ? limits.absMax : 5000;
+  let min = Number.isFinite(limits.min) ? limits.min : absMin;
+  let max = Number.isFinite(limits.max) ? limits.max : absMax;
   if (min > max) [min, max] = [max, min];
   return {
     min,
     max,
-    absMin: Math.min(limits.absMin, min),
-    absMax: Math.max(limits.absMax, max),
+    absMin: Math.min(absMin, min),
+    absMax: Math.max(absMax, max),
   };
+}
+
+/**
+ * Normalize limit/deadband/setpoint state before Matter.js validates it.
+ *
+ * Persisted state can come from an older build or a failed write: limits may
+ * be non-finite, inverted, outside their absolute bounds, or the heat and cool
+ * scopes may disagree with each other or with minSetpointDeadBand. Matter.js
+ * turns any of those into a fatal ConstraintError (code 135) and rolls the
+ * endpoint back, taking the whole bridge down in a boot loop. This repairs the
+ * state in place so a stale file can never prevent the endpoint from mounting.
+ */
+export function normalizeThermostatLimitsAndSetpoints(
+  // biome-ignore lint/suspicious/noExplicitAny: works across all feature variants
+  state: any,
+  features: { heating?: boolean; cooling?: boolean; autoMode?: boolean },
+): void {
+  const finite = (value: unknown, fallback: number) =>
+    typeof value === "number" && Number.isFinite(value) ? value : fallback;
+  const clamp = (value: number, min: number, max: number) =>
+    Math.min(Math.max(value, min), max);
+
+  const repairScope = (scope: "Heat" | "Cool") => {
+    const absMinKey = `absMin${scope}SetpointLimit`;
+    const minKey = `min${scope}SetpointLimit`;
+    const maxKey = `max${scope}SetpointLimit`;
+    const absMaxKey = `absMax${scope}SetpointLimit`;
+    const limits = repairSetpointLimits({
+      absMin: finite(state[absMinKey], 0),
+      min: finite(state[minKey], 0),
+      max: finite(state[maxKey], 5000),
+      absMax: finite(state[absMaxKey], 5000),
+    });
+    state[absMinKey] = limits.absMin;
+    state[minKey] = limits.min;
+    state[maxKey] = limits.max;
+    state[absMaxKey] = limits.absMax;
+    return limits;
+  };
+
+  const heat = features.heating ? repairScope("Heat") : undefined;
+  const cool = features.cooling ? repairScope("Cool") : undefined;
+
+  // Both scopes share the HA min/max range in update(). If persisted values
+  // disagree, unify them and widen absolute bounds so the ordering invariants
+  // hold for every bound.
+  if (heat && cool) {
+    const min = Math.min(heat.min, cool.min);
+    const max = Math.max(heat.max, cool.max);
+    for (const scope of ["Heat", "Cool"] as const) {
+      state[`min${scope}SetpointLimit`] = min;
+      state[`max${scope}SetpointLimit`] = max;
+      state[`absMin${scope}SetpointLimit`] = Math.min(
+        state[`absMin${scope}SetpointLimit`] as number,
+        min,
+      );
+      state[`absMax${scope}SetpointLimit`] = Math.max(
+        state[`absMax${scope}SetpointLimit`] as number,
+        max,
+      );
+    }
+  }
+
+  if (features.heating) {
+    const min = state.minHeatSetpointLimit as number;
+    const max = state.maxHeatSetpointLimit as number;
+    state.occupiedHeatingSetpoint = clamp(
+      finite(state.occupiedHeatingSetpoint, 2000),
+      min,
+      max,
+    );
+  }
+  if (features.cooling) {
+    const min = state.minCoolSetpointLimit as number;
+    const max = state.maxCoolSetpointLimit as number;
+    state.occupiedCoolingSetpoint = clamp(
+      finite(state.occupiedCoolingSetpoint, 2400),
+      min,
+      max,
+    );
+  }
+
+  // We expose HA dual-setpoint thermostats with deadband 0 (see pre-init).
+  // Keep that explicit and make sure cooling is never below heating when both
+  // setpoints are present, so persisted state can't violate AutoMode.
+  if (features.autoMode && heat && cool) {
+    state.minSetpointDeadBand = 0;
+    const heatSetpoint = state.occupiedHeatingSetpoint as number;
+    const coolSetpoint = state.occupiedCoolingSetpoint as number;
+    if (coolSetpoint < heatSetpoint) {
+      if (heatSetpoint <= (state.maxCoolSetpointLimit as number)) {
+        state.occupiedCoolingSetpoint = heatSetpoint;
+      } else {
+        state.occupiedHeatingSetpoint = coolSetpoint;
+      }
+    }
+  }
 }
 
 // matter.js validates Heat and Cool setpoint state on init no matter the
@@ -976,8 +1079,8 @@ export function thermostatPreInitialize(self: any): void {
 
   // Force-set local temperature. null is valid per Matter spec (nullable int16).
   const localValue =
-    typeof currentLocal === "number" && !Number.isNaN(currentLocal)
-      ? currentLocal
+    typeof currentLocal === "number" && Number.isFinite(currentLocal)
+      ? clampMatterTemp(currentLocal)
       : currentLocal === null
         ? null
         : 2100;
@@ -1073,6 +1176,11 @@ export function thermostatPreInitialize(self: any): void {
     if (self.state.thermostatRunningMode !== undefined)
       self.state.thermostatRunningMode = undefined;
   }
+
+  // Repair cross-scope limits, deadband relations and setpoints left over
+  // from persisted state or missing HA attributes before Matter.js validates
+  // them in super.initialize().
+  normalizeThermostatLimitsAndSetpoints(self.state, self.features);
 
   // Set initial controlSequenceOfOperation based on enabled features.
   // CoolingAndHeating is only safe for AutoMode devices (HEAT+COOL+AUTO features).

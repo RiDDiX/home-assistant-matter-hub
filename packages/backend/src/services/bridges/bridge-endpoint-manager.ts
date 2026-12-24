@@ -82,6 +82,16 @@ const REGISTRY_PUSH_TIMEOUT_MS = 10_000;
 // longer marks the run incomplete.
 export const ENTITY_FAILURE_RETRIES = 3;
 
+export function isEndpointInitializerUnavailable(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    message.includes("EndpointInitializer is not available") ||
+    (error instanceof Error &&
+      error.name === "UnsupportedDependencyError" &&
+      message.includes("EndpointInitializer"))
+  );
+}
+
 // An isolated part gets one remount per period, so a repeat failure within it
 // stays closed and a failure after a healthy stretch is retried again.
 export const ISOLATION_REMOUNT_PERIOD_MS = 3_600_000;
@@ -979,9 +989,27 @@ export class BridgeEndpointManager extends Service {
     const next = this.refreshChain.then(async () => {
       let complete = false;
       this.refreshing = true;
+      const lifecycle = this.lifecycle;
       try {
         await this.runRefreshDevices(checkFilteredReservations);
         complete = !this._refreshIncomplete;
+      } catch (e) {
+        // A stop/restart tears the Matter server environment down mid-refresh;
+        // matter.js then throws UnsupportedDependencyError for
+        // EndpointInitializer. That is an expected shutdown race, not a device
+        // failure, and must not reject the refresh chain.
+        if (
+          lifecycle !== this.lifecycle &&
+          isEndpointInitializerUnavailable(e)
+        ) {
+          this.log.debug(
+            "Device refresh interrupted by bridge stop; skipping remaining work",
+          );
+          this._refreshIncomplete = false;
+          complete = true;
+        } else {
+          throw e;
+        }
       } finally {
         this.refreshing = false;
         // a start, an API refresh or a recheck needs the retry as much as a tick
@@ -1113,6 +1141,9 @@ export class BridgeEndpointManager extends Service {
       this.log,
       new Map(endpoints.map((e) => [e.entityId, e.id])),
     );
+    // The bridge can stop while identity resolution awaits; do not mount,
+    // close or delete endpoints on a node whose server is being torn down.
+    if (lifecycle !== this.lifecycle) return;
     const endpointIdToEntity = new Map<string, string>();
     // Carry the in-memory fingerprint to the new entity id so the create loop
     // does not read a spurious mapping change after a rename re-key. Only a
@@ -1182,6 +1213,7 @@ export class BridgeEndpointManager extends Service {
     );
     const entityIdSet = new Set(this.entityIds);
     for (const endpoint of endpoints) {
+      if (lifecycle !== this.lifecycle) return;
       const present = entityIdSet.has(endpoint.entityId);
 
       // Rename: a different current entity now owns this endpoint's id while
@@ -1504,6 +1536,7 @@ export class BridgeEndpointManager extends Service {
         continue;
       }
 
+      if (lifecycle !== this.lifecycle) return;
       let endpoint = existingByEntity.get(entityId);
       if (!endpoint) {
         // matter.js rejects duplicate endpoint ids, say which entity holds it
@@ -1550,6 +1583,10 @@ export class BridgeEndpointManager extends Service {
         }
 
         if (endpoint) {
+          if (lifecycle !== this.lifecycle) {
+            await endpoint.close().catch(() => {});
+            return;
+          }
           try {
             await this.root.add(endpoint);
             // Isolation closed the old endpoint, this one starts clean. The
@@ -1603,6 +1640,7 @@ export class BridgeEndpointManager extends Service {
       );
     }
 
+    if (lifecycle !== this.lifecycle) return;
     // before the count reset below, a failing room switch keeps its count
     await this.reconcileAreaSwitches();
 

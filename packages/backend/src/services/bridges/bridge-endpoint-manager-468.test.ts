@@ -773,6 +773,36 @@ describe("filter edits reconcile without the grace window (#468)", () => {
     expect(Object.keys(switchNumbers(manager))).toHaveLength(2);
   });
 
+  it("a stop during endpoint creation aborts the refresh before mounting", async () => {
+    const ha = makeHa();
+    const { manager } = await buildManager(ha, ["vacuum.robot"]);
+    const create = LegacyEndpoint.create.bind(LegacyEndpoint);
+    vi.spyOn(LegacyEndpoint, "create").mockImplementation(
+      async (...args: Parameters<typeof LegacyEndpoint.create>) => {
+        const endpoint = await create(...args);
+        manager.stopObserving();
+        return endpoint;
+      },
+    );
+
+    await expect(manager.refreshDevices()).resolves.toBe(true);
+    expect(mountedEntityIds(manager)).toEqual([]);
+  });
+
+  it("swallows EndpointInitializer unavailable after a stop instead of rejecting", async () => {
+    const ha = makeHa();
+    const { manager, registry } = await buildManager(ha, ["vacuum.robot"]);
+    vi.spyOn(registry, "refresh").mockImplementationOnce(() => {
+      manager.stopObserving();
+      const error = new Error("EndpointInitializer is not available");
+      error.name = "UnsupportedDependencyError";
+      throw error;
+    });
+
+    await expect(manager.refreshDevices()).resolves.toBe(true);
+    expect(ha.markRefreshIncomplete).not.toHaveBeenCalled();
+  });
+
   it("an isolation queued behind a rebuild of the same endpoint leaves the new one mounted", async () => {
     const ha = makeHa();
     const { manager, mapping } = await buildManager(ha);

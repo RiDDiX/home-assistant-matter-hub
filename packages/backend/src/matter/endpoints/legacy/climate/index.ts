@@ -258,25 +258,33 @@ export function ClimateDevice(
   // Extract initial thermostat state from HA entity attributes.
   // These values are passed to Matter.js during registration to prevent
   // NaN validation errors (Matter.js validates BEFORE our initialize() runs).
+  const initialHeatingSetpoint = rangeActive
+    ? (toMatterTemp(attributes.target_temp_low) ??
+      toMatterTemp(attributes.temperature) ??
+      2000)
+    : (toMatterTemp(attributes.temperature) ??
+      toMatterTemp(attributes.target_temp_low) ??
+      2000);
+  const initialCoolingSetpoint = rangeActive
+    ? (toMatterTemp(attributes.target_temp_high) ??
+      toMatterTemp(attributes.temperature) ??
+      2400)
+    : (toMatterTemp(attributes.temperature) ??
+      toMatterTemp(attributes.target_temp_high) ??
+      2400);
+  const clampToLimits = (value: number) =>
+    Math.min(Math.max(value, minLimit), maxLimit);
+
   const initialState: InitialThermostatState = {
     // Pass actual current_temperature for initial state.
     // If unavailable (null/undefined), update() will fall back to the
     // target setpoint so controllers don't display 0°C.
     localTemperature: toMatterTemp(attributes.current_temperature),
-    occupiedHeatingSetpoint: rangeActive
-      ? (toMatterTemp(attributes.target_temp_low) ??
-        toMatterTemp(attributes.temperature) ??
-        2000)
-      : (toMatterTemp(attributes.temperature) ??
-        toMatterTemp(attributes.target_temp_low) ??
-        2000),
-    occupiedCoolingSetpoint: rangeActive
-      ? (toMatterTemp(attributes.target_temp_high) ??
-        toMatterTemp(attributes.temperature) ??
-        2400)
-      : (toMatterTemp(attributes.temperature) ??
-        toMatterTemp(attributes.target_temp_high) ??
-        2400),
+    // Keep registration values inside HA's limits even when the entity has
+    // no target_temperature/current_temperature or reports an out-of-range
+    // value; Matter.js validates them during endpoint construction.
+    occupiedHeatingSetpoint: clampToLimits(initialHeatingSetpoint),
+    occupiedCoolingSetpoint: clampToLimits(initialCoolingSetpoint),
     // Use HA's actual min/max limits, fall back to wide range (0-50°C) if not
     // provided. Ordered above so min <= max always holds.
     minHeatSetpointLimit: minLimit,

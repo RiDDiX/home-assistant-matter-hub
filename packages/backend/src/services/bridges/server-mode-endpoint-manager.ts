@@ -34,6 +34,7 @@ import {
   ENDPOINT_REMOVAL_GRACE_MS,
   ENTITY_FAILURE_RETRIES,
   hasAllocatedEndpoint,
+  isEndpointInitializerUnavailable,
   type PendingRemoval,
   removalDue,
 } from "./bridge-endpoint-manager.js";
@@ -349,9 +350,23 @@ export class ServerModeEndpointManager extends Service {
     const next = this.refreshChain.then(async () => {
       let complete = false;
       this.refreshing = true;
+      const lifecycle = this.lifecycle;
       try {
         await this.runRefreshDevices(checkFilteredReservations);
         complete = !this._refreshIncomplete;
+      } catch (e) {
+        if (
+          lifecycle !== this.lifecycle &&
+          isEndpointInitializerUnavailable(e)
+        ) {
+          this.log.debug(
+            "Device refresh interrupted by bridge stop; skipping remaining work",
+          );
+          this._refreshIncomplete = false;
+          complete = true;
+        } else {
+          throw e;
+        }
       } finally {
         this.refreshing = false;
         // a start, an API refresh or a recheck needs the retry as much as a tick
@@ -488,6 +503,7 @@ export class ServerModeEndpointManager extends Service {
           [...this.endpoints].map(([entityId, e]) => [entityId, e.endpoint.id]),
         ),
       );
+      if (lifecycle !== this.lifecycle) return;
       const endpointIdToEntity = new Map<string, string>();
       for (const [entityId, resolved] of resolvedByEntity) {
         endpointIdToEntity.set(resolved.endpointId, entityId);
@@ -554,6 +570,7 @@ export class ServerModeEndpointManager extends Service {
       // endpoint id of each entity built in this pass
       const fresh = new Map<string, string>();
       for (const entityId of orderedIds) {
+        if (lifecycle !== this.lifecycle) return;
         const mapping = this.getEntityMapping(entityId);
 
         if (mapping?.disabled) {
@@ -802,6 +819,10 @@ export class ServerModeEndpointManager extends Service {
         entry.tag = tags.get(entry.endpoint);
         try {
           if (entry.tag !== undefined) setNumberTag(entry.endpoint, entry.tag);
+          if (lifecycle !== this.lifecycle) {
+            await entry.endpoint.close().catch(() => {});
+            return;
+          }
           await this.serverNode.addDevice(entry.endpoint);
         } catch (e) {
           this._allocatedEndpointFailed ||= allocated;

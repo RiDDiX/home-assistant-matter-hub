@@ -204,6 +204,10 @@ export abstract class BridgeBase<
 
   /** Resolves false when matching entities stayed unmounted for a transient reason. */
   async refreshDevices(tick = false): Promise<boolean> {
+    if (this.stopInFlight) {
+      this.log.debug("Skipping device refresh while the bridge is stopping");
+      return false;
+    }
     let complete = false;
     try {
       complete = await this.endpointManager.refreshDevices(

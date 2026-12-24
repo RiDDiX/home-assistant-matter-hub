@@ -1,4 +1,5 @@
 import { ClusterId } from "@home-assistant-matter-hub/common";
+import type { SupportedStorageTypes } from "@matter/general";
 import { FileStorageDriver } from "@matter/nodejs";
 
 export class CustomStorage extends FileStorageDriver {
@@ -13,6 +14,16 @@ export class CustomStorage extends FileStorageDriver {
     ) {
       return [];
     }
-    return await super.keys(contexts);
+    // A torn write or older flat-file layout can leave a ".tmp" atomic-write
+    // artefact behind (parsed as key "tmp"). Never surface it as a value key.
+    return (await super.keys(contexts)).filter((key) => key !== "tmp");
+  }
+
+  override async get<T extends SupportedStorageTypes>(
+    contexts: string[],
+    key: string,
+  ): Promise<T | undefined> {
+    if (key === "tmp") return undefined;
+    return await super.get<T>(contexts, key);
   }
 }
