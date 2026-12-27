@@ -57,6 +57,11 @@ describe("mapEvseStatus", () => {
     ["disconnected"],
     ["not_connected"],
     ["no vehicle"],
+    // OCPP, Ohme, Peblar
+    ["Available"],
+    ["unplugged"],
+    ["not plugged in"],
+    ["no_ev_connected"],
   ])("maps %s to NotPluggedIn", (raw) => {
     expect(mapEvseStatus(raw, false).state).toBe(S.NotPluggedIn);
   });
@@ -69,6 +74,8 @@ describe("mapEvseStatus", () => {
       "completed",
       "sleeping",
       "paused",
+      "plugged_in",
+      "SuspendedEV",
     ]) {
       expect(mapEvseStatus(raw, false).state).toBe(S.PluggedInNoDemand);
     }

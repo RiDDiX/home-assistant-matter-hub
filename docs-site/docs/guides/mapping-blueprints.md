@@ -163,8 +163,8 @@ Only pick this on a controller that knows the type (Google Home lists 0x0511, th
 Home Assistant has no charger convention, so an EVSE is mapped by hand. Set the Matter device type to **EV Charger (EVSE)** on the charger's **status** entity (a `sensor` or `switch` whose state reads like `charging`, `connected`, `not connected`, `error`, ...). The status keyword drives the Matter EnergyEvse state:
 
 - `charging` -> plugged in and charging
-- `connected` / `ready` / `awaiting` / `completed` / `paused` / `sleeping` -> plugged in, idle
-- `not connected` / `disconnected` / `no vehicle` -> unplugged
+- `connected` / `plugged in` / `ready` / `awaiting` / `completed` / `paused` / `suspended` / `sleeping` -> plugged in, idle
+- `not connected` / `disconnected` / `unplugged` / `no vehicle` / `no_ev_connected` / `available` -> unplugged
 - `error` / `fault` -> fault
 - anything else (incl. `unknown` / `unavailable`) -> reported unknown, charging left disabled
 
