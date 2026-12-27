@@ -49,8 +49,8 @@ jobs:
       - name: Calculate Next Alpha Version
         id: version
         run: |
-          # Alpha runs ahead of Stable v2.1.x; the alpha number keeps counting across lines
-          ALPHA_BASE="2.2.0"
+          # Alpha runs ahead of Stable v2.2.x; the alpha number keeps counting across lines
+          ALPHA_BASE="2.3.0"
           LATEST_ALPHA=$(git tag -l "v2.*-alpha.*" --sort=-v:refname | head -n1)
           echo "Latest alpha tag: $LATEST_ALPHA"
 
