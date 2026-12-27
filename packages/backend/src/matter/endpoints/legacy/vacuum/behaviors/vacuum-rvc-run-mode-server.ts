@@ -137,6 +137,38 @@ export function customAreaModes<T extends RoomModeSource>(
     .sort((a, b) => a.label.localeCompare(b.label));
 }
 
+function baseModes(): RvcRunMode.ModeOption[] {
+  return [
+    {
+      label: "Idle",
+      mode: RvcSupportedRunMode.Idle,
+      modeTags: [{ value: RvcRunMode.ModeTag.Idle }],
+    },
+    {
+      label: "Cleaning",
+      mode: RvcSupportedRunMode.Cleaning,
+      modeTags: [{ value: RvcRunMode.ModeTag.Cleaning }],
+    },
+  ];
+}
+
+// ROOM_MODE_BASE + 1-based label position, cleanRoom resolves it the same way
+function areaModes(
+  areas: RoomModeSource[],
+  kind: string,
+): RvcRunMode.ModeOption[] {
+  return customAreaModes(areas).flatMap(({ label }, i) => {
+    const mode = ROOM_MODE_BASE + i + 1;
+    if (mode > 255) {
+      logger.warn(`${kind} "${label}" gets no run mode`);
+      return [];
+    }
+    return [
+      { label, mode, modeTags: [{ value: RvcRunMode.ModeTag.Cleaning }] },
+    ];
+  });
+}
+
 /**
  * Build supported modes from vacuum attributes.
  * This includes base modes (Idle, Cleaning) plus room-specific modes if available.
@@ -150,18 +182,7 @@ export function buildSupportedModes(
   customAreas?: CustomServiceArea[],
   disableRoomModes = false,
 ): RvcRunMode.ModeOption[] {
-  const modes: RvcRunMode.ModeOption[] = [
-    {
-      label: "Idle",
-      mode: RvcSupportedRunMode.Idle,
-      modeTags: [{ value: RvcRunMode.ModeTag.Idle }],
-    },
-    {
-      label: "Cleaning",
-      mode: RvcSupportedRunMode.Cleaning,
-      modeTags: [{ value: RvcRunMode.ModeTag.Cleaning }],
-    },
-  ];
+  const modes = baseModes();
   // Apple Home sends selectAreas([]) for all rooms and then starts with a
   // room mode, which cleans that one room (#367, #511). Without room modes it
   // has to use the ServiceArea selection.
@@ -178,23 +199,10 @@ export function buildSupportedModes(
 
   if (customAreas && customAreas.length > 0) {
     // Custom service areas replace parsed rooms for mode generation.
-    // Modes use ROOM_MODE_BASE + (1-based alphabetical index); cleanRoom
-    // resolves them back the same way. ServiceArea areaIds instead follow
-    // config order (createCustomServiceAreaServer), the two numbering
-    // schemes are independent and resolved per path.
-    const sorted = customAreaModes(customAreas);
-    for (let i = 0; i < sorted.length; i++) {
-      const modeValue = ROOM_MODE_BASE + i + 1;
-      if (modeValue > 255) {
-        logger.warn(`Custom area "${sorted[i].label}" gets no run mode`);
-        continue;
-      }
-      modes.push({
-        label: sorted[i].label,
-        mode: modeValue,
-        modeTags: [{ value: RvcRunMode.ModeTag.Cleaning }],
-      });
-    }
+    // ServiceArea areaIds instead follow config order
+    // (createCustomServiceAreaServer), the two numbering schemes are
+    // independent and resolved per path.
+    modes.push(...areaModes(customAreas, "Custom area"));
   } else {
     // Regular room modes from vacuum attributes (Dreame, Roborock, etc.)
     const rooms = parseVacuumRooms(attributes, includeUnnamedRooms);
@@ -966,34 +974,9 @@ function buildCleanAreaModes(
   cleanAreaRooms: CleanAreaRoom[],
   disableRoomModes = false,
 ): RvcRunMode.ModeOption[] {
-  const modes: RvcRunMode.ModeOption[] = [
-    {
-      label: "Idle",
-      mode: RvcSupportedRunMode.Idle,
-      modeTags: [{ value: RvcRunMode.ModeTag.Idle }],
-    },
-    {
-      label: "Cleaning",
-      mode: RvcSupportedRunMode.Cleaning,
-      modeTags: [{ value: RvcRunMode.ModeTag.Cleaning }],
-    },
-  ];
-  if (disableRoomModes) return modes;
-
-  const sorted = customAreaModes(cleanAreaRooms);
-  for (let i = 0; i < sorted.length; i++) {
-    const modeValue = ROOM_MODE_BASE + i + 1;
-    if (modeValue > 255) {
-      logger.warn(`HA area "${sorted[i].label}" gets no run mode`);
-      continue;
-    }
-    modes.push({
-      label: sorted[i].label,
-      mode: modeValue,
-      modeTags: [{ value: RvcRunMode.ModeTag.Cleaning }],
-    });
-  }
-  return modes;
+  return disableRoomModes
+    ? baseModes()
+    : [...baseModes(), ...areaModes(cleanAreaRooms, "HA area")];
 }
 
 export function createCleanAreaRvcRunModeServer(

@@ -47,7 +47,7 @@ import {
   decideWedgeRotation,
   decideWedgeRotationV2,
   WEDGE_GIVE_UP_QUIET_MS,
-  WEDGE_MIN_ROTATE_INTERVAL_MS,
+  WEDGE_MAX_ROTATE_INTERVAL_MS,
   WEDGE_RING_SIZE,
 } from "./wedge-watchdog.js";
 
@@ -181,9 +181,10 @@ export class SessionSupervisor {
   // Wedge watchdog: last inbound Interaction Model request time per session,
   // keyed by the long-lived session object so it clears when the session goes
   // away. The last rotation is kept per peer, the rotated session is gone and
-  // its replacement must still be throttled.
+  // its replacement must still be throttled. silent counts the rotations since
+  // the peer's last command-class request.
   private lastImRequestAt = new WeakMap<object, number>();
-  private wedgeLastRotatedAt = new Map<string, number>();
+  private wedgeRotations = new Map<string, { at: number; silent: number }>();
   private wedgeWatchdogTimer: ReturnType<typeof setInterval> | null = null;
 
   // V2 shadow signals (#365): last command-class request per session, plus
@@ -276,7 +277,7 @@ export class SessionSupervisor {
     this.unwireFabricWarnings();
     this.unwirePairingTrace();
     this.holdPairingTrace(false);
-    this.wedgeLastRotatedAt.clear();
+    this.wedgeRotations.clear();
   }
 
   // matter.js rethrows an observer error into the emitter, so a supervisor
@@ -389,7 +390,7 @@ export class SessionSupervisor {
           lastCmdAt != null ? nowMs - lastCmdAt : null;
         const subscribeTimes = this.subscribeTimesMs.get(s) ?? [];
         const giveUpTimes = this.giveUpTimesMs.get(s) ?? [];
-        const lastRotatedAt = this.wedgeLastRotatedAt.get(peerKey(s));
+        const lastRotatedAt = this.wedgeRotations.get(peerKey(s))?.at;
         const peerCmdAt = this.newestPeerStamp(
           this.lastCommandImAt,
           s,
@@ -769,6 +770,8 @@ export class SessionSupervisor {
             this.armSubscribeWatchdog(session);
           } else if (type != null && commandMessageTypes.includes(type)) {
             this.lastCommandImAt.set(session, now);
+            const rotation = this.wedgeRotations.get(peerKey(session));
+            if (rotation) rotation.silent = 0;
           }
         }
       } catch (e) {
@@ -1391,6 +1394,8 @@ export class SessionSupervisor {
   private startWedgeWatchdog() {
     this.stopWedgeWatchdog();
     if (!this.dataProvider.featureFlags?.wedgeWatchdog) {
+      // switched on again it starts over, other settings keep the back-off
+      this.wedgeRotations.clear();
       return;
     }
     this.wedgeWatchdogTimer = setInterval(
@@ -1439,14 +1444,16 @@ export class SessionSupervisor {
       const now = Date.now();
       const closes: Promise<void>[] = [];
       const sessions = [...sessionManager.sessions];
-      // past the interval a stamp no longer throttles, drop it
-      for (const [key, at] of this.wedgeLastRotatedAt) {
-        if (now - at > WEDGE_MIN_ROTATE_INTERVAL_MS) {
-          this.wedgeLastRotatedAt.delete(key);
+      // a peer that is still here keeps its back-off, drop only the gone ones
+      const livePeers = new Set(sessions.map(peerKey));
+      for (const [key, { at }] of this.wedgeRotations) {
+        if (now - at > WEDGE_MAX_ROTATE_INTERVAL_MS && !livePeers.has(key)) {
+          this.wedgeRotations.delete(key);
         }
       }
       // stamped after the loop, so wedged sessions of one peer all go together
-      const rotatedPeers: string[] = [];
+      // and count as one rotation
+      const rotatedPeers = new Set<string>();
       for (const s of sessions) {
         if (s.isClosing) continue;
         const startedAt = this.sessionStartedAt.get(s.id);
@@ -1457,14 +1464,14 @@ export class SessionSupervisor {
           sessions,
         );
         const lastImRequestMsAgo = lastImAt != null ? now - lastImAt : null;
-        const lastRotatedAt = this.wedgeLastRotatedAt.get(peerKey(s));
-        const lastRotatedMsAgo =
-          lastRotatedAt != null ? now - lastRotatedAt : null;
+        const rotation = this.wedgeRotations.get(peerKey(s));
+        const lastRotatedMsAgo = rotation ? now - rotation.at : null;
         const v1 = decideWedgeRotation({
           subscriptionCount: s.subscriptions.size,
           sessionAgeMs,
           lastImRequestMsAgo,
           lastRotatedMsAgo,
+          silentRotations: rotation?.silent ?? 0,
         });
         // V2 shadow (#365): evaluate and log only, so the soak can compare
         // both rules before v2 is allowed to close anything.
@@ -1485,29 +1492,30 @@ export class SessionSupervisor {
           nowMs: now,
           lastRotatedMsAgo,
         });
-        const cmdSilenceMin = Math.round(
-          (commandSilenceMs ?? sessionAgeMs) / 60_000,
-        );
-        const v2Stats = `cmdSilenceMin=${cmdSilenceMin} subscribes30m=${countRecent(subscribeTimes, now)} giveUps30m=${countRecent(giveUpTimes, now)}`;
-        if (v2 && !v1) {
-          this.log.info(`wedge v2 would rotate session ${s.id}: ${v2Stats}`);
+        if (v2) {
+          const cmdSilenceMin = Math.round(
+            (commandSilenceMs ?? sessionAgeMs) / 60_000,
+          );
+          this.log.info(
+            `wedge v2 would rotate session ${s.id}: cmdSilenceMin=${cmdSilenceMin} subscribes30m=${countRecent(subscribeTimes, now)} giveUps30m=${countRecent(giveUpTimes, now)}`,
+          );
         }
         if (!v1) {
           continue;
         }
-        this.log.info(
-          `wedge v2 session ${s.id}: v1 rotated, v2 agree=${v2} ${v2Stats}`,
-        );
         const silenceMin = Math.round(
           (lastImRequestMsAgo ?? sessionAgeMs) / 60_000,
         );
         this.log.info(
           `Wedge watchdog: rotating session ${s.id} (subs [${subscriptionIds(s)}]), no inbound interaction for ${silenceMin}min`,
         );
-        rotatedPeers.push(peerKey(s));
+        rotatedPeers.add(peerKey(s));
         closes.push(closeGracefully(s, "wedge watchdog, forcing"));
       }
-      for (const key of rotatedPeers) this.wedgeLastRotatedAt.set(key, now);
+      for (const key of rotatedPeers) {
+        const silent = (this.wedgeRotations.get(key)?.silent ?? 0) + 1;
+        this.wedgeRotations.set(key, { at: now, silent });
+      }
       void Promise.allSettled(closes);
     } catch {
       // SessionManager may be disposed

@@ -448,6 +448,18 @@ const config: ThermostatServerConfig = {
       data: { hvac_mode: hvacModeFor(systemMode, hvacModes) },
     };
   },
+  // hvacModeFor is lossy (heat_cool and auto are both Auto, HA auto can show
+  // as Heat or Cool), so resend the HA mode itself or nothing.
+  resendSystemMode: (systemMode, agent, clamp) => {
+    const entity = agent.get(HomeAssistantEntityBehavior).entity.state;
+    if (clamp(computeSystemMode(entity, agent)) !== systemMode) {
+      return undefined;
+    }
+    return {
+      action: "climate.set_hvac_mode",
+      data: { hvac_mode: entity.state },
+    };
+  },
   setTargetTemperature: (value, agent, resumeMode) => {
     const homeAssistant = agent.get(HomeAssistantEntityBehavior);
     const entity = homeAssistant.entity.state;

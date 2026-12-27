@@ -4,6 +4,7 @@ import {
   type CustomServiceArea,
   domainToDefaultMatterTypes,
   type EntityMappingConfig,
+  fitsDeviceType,
   type MatterDeviceType,
   matterDeviceTypeLabels,
   RvcCleanModeModeTag,
@@ -140,9 +141,9 @@ export function EntityMappingDialog({
 }: EntityMappingDialogProps) {
   const { t } = useTranslation();
   const [editEntityId, setEditEntityId] = useState(entityId);
-  const [matterDeviceType, setMatterDeviceType] = useState<
-    MatterDeviceType | ""
-  >("");
+  const [selectedType, setMatterDeviceType] = useState<MatterDeviceType | "">(
+    "",
+  );
   const [customName, setCustomName] = useState("");
   const [customProductName, setCustomProductName] = useState("");
   const [customVendorName, setCustomVendorName] = useState("");
@@ -159,6 +160,7 @@ export function EntityMappingDialog({
   const [roomEntities, setRoomEntities] = useState<string[]>([]);
   const [disableLockPin, setDisableLockPin] = useState(false);
   const [lockWithoutPin, setLockWithoutPin] = useState(false);
+  const [doorPositionEntity, setDoorPositionEntity] = useState("");
   const [lockUsercodeService, setLockUsercodeService] = useState("");
   const [lockUsercodeSlot, setLockUsercodeSlot] = useState("");
   const [lockPinMinLength, setLockPinMinLength] = useState("");
@@ -270,6 +272,7 @@ export function EntityMappingDialog({
       setRoomEntities(currentMapping?.roomEntities || []);
       setDisableLockPin(currentMapping?.disableLockPin || false);
       setLockWithoutPin(currentMapping?.lockWithoutPin || false);
+      setDoorPositionEntity(currentMapping?.doorPositionEntity || "");
       setLockUsercodeService(currentMapping?.lockUsercodeService || "");
       setLockUsercodeSlot(
         currentMapping?.lockUsercodeSlot != null
@@ -407,6 +410,15 @@ export function EntityMappingDialog({
   }, [open, entityId, domain]);
 
   const currentDomain = editEntityId.split(".")[0] || domain;
+  // The entity id of a new mapping can still change after the type was picked
+  const matterDeviceType = fitsDeviceType(editEntityId, selectedType)
+    ? selectedType
+    : "";
+
+  // Show PIN disable option for locks
+  const showLockPinField = currentDomain === "lock";
+  // The backend takes a door contact for lock entities only
+  const showDoorPositionField = currentDomain === "lock";
 
   const handleSave = useCallback(async () => {
     if (!editEntityId.trim()) return;
@@ -456,6 +468,9 @@ export function EntityMappingDialog({
           customServiceAreas.length > 0 ? customServiceAreas : undefined,
         disableLockPin: disableLockPin || undefined,
         lockWithoutPin: lockWithoutPin || undefined,
+        doorPositionEntity: showDoorPositionField
+          ? doorPositionEntity.trim() || undefined
+          : undefined,
         lockUsercodeService: lockUsercodeService.trim() || undefined,
         lockUsercodeSlot: parseUsercodeSlot(lockUsercodeSlot),
         lockPinMinLength: parsePinLength(lockPinMinLength),
@@ -546,6 +561,8 @@ export function EntityMappingDialog({
     roomEntities,
     disableLockPin,
     lockWithoutPin,
+    showDoorPositionField,
+    doorPositionEntity,
     lockUsercodeService,
     lockUsercodeSlot,
     lockPinMinLength,
@@ -632,7 +649,9 @@ export function EntityMappingDialog({
   // Show wind preset mapping for fans (localized natural/sleep names, #387)
   const showFanWindPresetFields =
     currentDomain === "fan" &&
-    (!matterDeviceType || matterDeviceType === "fan");
+    (!matterDeviceType ||
+      matterDeviceType === "fan" ||
+      matterDeviceType === "air_purifier");
 
   // Show cleaning mode entity field for vacuums
   const showCleaningModeField = currentDomain === "vacuum";
@@ -656,10 +675,6 @@ export function EntityMappingDialog({
     matterDeviceType === "window_covering" || currentDomain === "cover";
   const showSelectSwitchFields =
     currentDomain === "select" || currentDomain === "input_select";
-
-  // Show PIN disable option for locks
-  const showLockPinField =
-    matterDeviceType === "door_lock" || currentDomain === "lock";
 
   // Show OnOff disable option for climate entities
   const showClimateOnOffField =
@@ -796,7 +811,11 @@ export function EntityMappingDialog({
               <MenuItem disabled>{t("mapping.dialog.allTypes")}</MenuItem>
             )}
             {availableTypes
-              .filter(([key]) => !suggestedTypes.includes(key))
+              .filter(
+                ([key]) =>
+                  !suggestedTypes.includes(key) &&
+                  fitsDeviceType(editEntityId, key),
+              )
               .map(([key, label]) => (
                 <MenuItem key={key} value={key}>
                   {label}
@@ -1710,6 +1729,16 @@ export function EntityMappingDialog({
           </>
         )}
 
+        {showDoorPositionField && (
+          <EntityAutocomplete
+            value={doorPositionEntity}
+            onChange={setDoorPositionEntity}
+            label={t("mapping.dialog.doorPositionEntity")}
+            placeholder="binary_sensor.front_door_contact"
+            helperText={t("mapping.dialog.doorPositionEntityHelp")}
+            domain="binary_sensor"
+          />
+        )}
         {showLockPinField && (
           <>
             <FormControlLabel
@@ -1889,7 +1918,16 @@ export function EntityMappingDialog({
                   value={sub.entityId}
                   onChange={(val) => {
                     const updated = [...composedEntities];
-                    updated[index] = { ...sub, entityId: val };
+                    updated[index] = {
+                      ...sub,
+                      entityId: val,
+                      matterDeviceType: fitsDeviceType(
+                        val,
+                        sub.matterDeviceType,
+                      )
+                        ? sub.matterDeviceType
+                        : undefined,
+                    };
                     setComposedEntities(updated);
                   }}
                   label={t("mapping.entityId")}
@@ -1914,16 +1952,13 @@ export function EntityMappingDialog({
                   <MenuItem value="">
                     <em>{t("mapping.autoDetect")}</em>
                   </MenuItem>
-                  {(
-                    Object.entries(matterDeviceTypeLabels) as [
-                      MatterDeviceType,
-                      string,
-                    ][]
-                  ).map(([key, label]) => (
-                    <MenuItem key={key} value={key}>
-                      {label}
-                    </MenuItem>
-                  ))}
+                  {availableTypes
+                    .filter(([key]) => fitsDeviceType(sub.entityId, key))
+                    .map(([key, label]) => (
+                      <MenuItem key={key} value={key}>
+                        {label}
+                      </MenuItem>
+                    ))}
                 </Select>
               </FormControl>
               <IconButton

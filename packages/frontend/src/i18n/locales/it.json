@@ -125,7 +125,7 @@
     "refreshHint": "Nuovi dispositivi e modifiche alle etichette vengono rilevati ogni 30 secondi.",
     "refreshingStates": "Aggiornamento tra {{seconds}} secondi...",
     "serverModeSingleDeviceNote": "Nota: La Modalità Server richiede che l'aspirapolvere sia l'unico dispositivo su questo bridge. Rimuovi prima le altre entità, poi abilita la Modalità Server nelle impostazioni del bridge.",
-    "serverModeEnabled": "Modalità Server abilitata. Il bridge si riavvierà con il tuo aspirapolvere come dispositivo autonomo.",
+    "serverModeEnabled": "Impostazione salvata. Riavvia l’intera applicazione HAMH per attivare la modalità server.",
     "serverModeEnableFailed": "Impossibile abilitare la Modalità Server: {{error}}",
     "pairing": "Abbinamento",
     "bridgeInfo": "Info Bridge",
@@ -233,7 +233,7 @@
     "addMapping": "Aggiungi mappatura",
     "editMapping": "Modifica mappatura",
     "deleteMapping": "Elimina mappatura",
-    "saved": "Mappatura salvata per {{entityId}}. Riavvia il bridge per applicare le modifiche.",
+    "saved": "Mappatura salvata per {{entityId}}.",
     "saveFailed": "Impossibile salvare la mappatura: {{error}}",
     "deleted": "Mappatura eliminata per {{entityId}}.",
     "deleteFailed": "Impossibile eliminare la mappatura.",
@@ -287,5 +287,12 @@
   },
   "devices": {
     "fabricCount": "{{count}} Fabrics"
+  },
+  "lockCredentials": {
+    "matterSlot": "Impostato da un controller Matter, utente {{slot}}"
+  },
+  "backup": {
+    "identityExists": "L'identità Matter di {{bridges}} non viene ripristinata: il bridge esiste già qui e mantiene il proprio abbinamento. Per riprendere l'abbinamento dal backup, ripristina con \"{{option}}\" attivo.",
+    "identityMissing": "Il backup non contiene alcuna identità Matter per {{bridges}}. Questi bridge vanno abbinati di nuovo."
   }
 }

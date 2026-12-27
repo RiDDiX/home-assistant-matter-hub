@@ -147,6 +147,19 @@ describe("LoggerService secret masking", () => {
     });
   }
 
+  it("buffers the attestation warning (#593)", () => {
+    Logger.destinations.default.write = () => {};
+    new LoggerService({ level: "info", disableColors: true });
+    Logger.get("AttestationWarning").warn("The controller stopped");
+    expect(logBuffer.entries).toMatchObject([
+      {
+        level: "warn",
+        facility: "AttestationWarning",
+        message: expect.stringContaining("The controller stopped"),
+      },
+    ]);
+  });
+
   it("does not stack wrappers on a second construction", () => {
     new LoggerService({ level: "info", disableColors: true });
     const wrapped = Logger.destinations.default.write;

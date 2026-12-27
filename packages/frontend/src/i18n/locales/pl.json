@@ -139,7 +139,7 @@
     "refreshHint": "Nowe urządzenia i zmiany etykiet są wykrywane co 30 sekund.",
     "refreshingStates": "Odświeżanie stanów za {{seconds}} s...",
     "serverModeSingleDeviceNote": "Uwaga: tryb serwera wymaga, aby odkurzacz był jedynym urządzeniem na tym mostku. Najpierw usuń inne encje z mostka, a następnie włącz tryb serwera w ustawieniach mostka.",
-    "serverModeEnabled": "Tryb serwera włączony. Mostek uruchomi się ponownie z odkurzaczem jako niezależnym urządzeniem.",
+    "serverModeEnabled": "Zapisano ustawienie. Uruchom ponownie całą aplikację HAMH, aby włączyć tryb serwera.",
     "serverModeEnableFailed": "Nie udało się włączyć trybu serwera: {{error}}",
     "pairing": "Parowanie",
     "bridgeInfo": "Informacje o mostku",
@@ -267,7 +267,7 @@
     "addMapping": "Dodaj mapowanie",
     "editMapping": "Edytuj mapowanie",
     "deleteMapping": "Usuń mapowanie",
-    "saved": "Mapowanie zapisano dla {{entityId}}. Uruchom ponownie mostek, aby zastosować zmiany.",
+    "saved": "Mapowanie zapisano dla {{entityId}}.",
     "saveFailed": "Nie udało się zapisać mapowania: {{error}}",
     "deleted": "Mapowanie usunięto dla {{entityId}}.",
     "deleteFailed": "Nie udało się usunąć mapowania.",
@@ -370,7 +370,8 @@
     "enable": "Włącz",
     "disable": "Wyłącz",
     "confirmDeleteTitle": "Usuń dane dostępu",
-    "confirmDeleteMessage": "To trwale usunie kod PIN dla {{entity}}. Operacji nie można cofnąć."
+    "confirmDeleteMessage": "To trwale usunie kod PIN dla {{entity}}. Operacji nie można cofnąć.",
+    "matterSlot": "Ustawiony przez kontroler Matter, użytkownik {{slot}}"
   },
   "labels": {
     "title": "Referencja filtrów",
@@ -424,6 +425,8 @@
     "restoreTitle": "Przywróć kopię",
     "selectBridges": "Wybierz mostki do przywrócenia",
     "overwriteExisting": "Nadpisz istniejące mostki",
+    "identityExists": "Tożsamość Matter dla {{bridges}} nie zostanie przywrócona: mostek już tu istnieje i zachowuje własne parowanie. Aby przejąć parowanie z kopii, przywróć z włączoną opcją \"{{option}}\".",
+    "identityMissing": "Kopia nie zawiera tożsamości Matter dla {{bridges}}. Sparuj te mostki ponownie.",
     "includeMappings": "Uwzględnij mapowania encji",
     "restoreIdentities": "Przywróć tożsamości Matter (bez ponownego komisjonowania)",
     "restore": "Przywróć",

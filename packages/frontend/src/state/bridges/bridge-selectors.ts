@@ -21,12 +21,11 @@ export const selectBridge = (bridgeId: string | undefined) =>
   });
 
 export const selectUsedPorts = createAppSelector([selectBridges], (bridges) => {
-  if (!bridges.isInitialized) {
+  if (!bridges.content) {
     return undefined;
   }
   const result: Record<number, string> = {};
-  const pairs =
-    bridges.content?.map((b) => [b.port, b.id] as [number, string]) ?? [];
+  const pairs = bridges.content.map((b) => [b.port, b.id] as [number, string]);
   pairs.forEach(([key, value]) => {
     result[key] = value;
   });

@@ -107,12 +107,12 @@ Mapped to **DoorLock** with PIN code support where available.
 
 **Supported States:**
 - `locked` → Matter Locked
-- `locking` → keeps the previous state until the lock confirms (since v2.2.0-alpha.1052, Matter Locked in earlier versions)
+- `locking` → keeps the previous state until the lock confirms (since v2.2.0, Matter Locked in earlier versions)
 - `unlocked` / `unlocking` → Matter Unlocked
 - `open` / `opening` → Matter Unlatched
 
 **Feature Flags:**
-- **PIN Credentials** - Set the PIN on the Lock Credentials page. Controllers can add more users, up to ten (since v2.2.0-alpha.1036).
+- **PIN Credentials** - Set the PIN on the Lock Credentials page. Controllers can add more users, up to ten (since v2.2.0).
 - **Lock without PIN** - Locking is always allowed, only unlock requires PIN
 - **Unlatch (Unbolting)** - Automatically enabled when HA lock supports `OPEN` feature. Maps to `lock.open` action. Apple Home has no Unlatch button, its Unlock opens the latch.
 
@@ -255,7 +255,7 @@ Various sensor types mapped based on `device_class`. `unit_of_measurement` is on
 
 #### Flow Sensor
 - **Device Class:** `volume_flow_rate`
-- **Units:** `m³/h`, `L/min`, `L/h`, `gal/min`, `gpm`. Since v2.2.0-alpha.1053 also `m³/min`, `m³/s`, `L/s`, `mL/s`, `ft³/h`, `ft³/min`, `gal/h`, `gal/d`. Older versions read those as `m³/h`
+- **Units:** `m³/h`, `L/min`, `L/h`, `gal/min`, `gpm`. Since v2.2.0 also `m³/min`, `m³/s`, `L/s`, `mL/s`, `ft³/h`, `ft³/min`, `gal/h`, `gal/d`. Older versions read those as `m³/h`
 - **Matter Type:** FlowSensor
 
 #### Illuminance Sensor
@@ -605,7 +605,7 @@ You can override the default device type mapping per entity using the Entity Map
 - OnOffPlugInUnit, DimmablePlugInUnit
 - OnOffSwitch (now produces a real 0x0100 On/Off Light with an OnOff server that controllers render as a switch, instead of the old no-op plug; opt-in users need a one-time re-pair. All controllers treat 0x0100 as a light, so Alexa's "turn off all lights" will toggle it too) ([#380](https://github.com/RiDDiX/home-assistant-matter-hub/issues/380))
 - MountedOnOffControl (experimental Matter 1.4 type 0x010F. SmartThings and Aqara show it as a real switch; Apple, Google and Alexa don't know the type yet and are expected to fall back to the plug subset the endpoint also advertises, not yet verified on real devices) ([#380](https://github.com/RiDDiX/home-assistant-matter-hub/issues/380))
-- DoorLock (since v2.2.0-alpha.1052 only for `lock` entities)
+- DoorLock (since v2.2.0 only for `lock` entities)
 - WindowCovering
 - Thermostat
 - Fan

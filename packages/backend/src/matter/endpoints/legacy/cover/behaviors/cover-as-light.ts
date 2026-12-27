@@ -14,6 +14,7 @@ import { IdentifyServer } from "../../../../behaviors/identify-server.js";
 import { LevelControlServer } from "../../../../behaviors/level-control-server.js";
 import { PlugOnOffServer } from "../../../../behaviors/on-off-server.js";
 import { DefaultPowerSourceServer } from "../../../../behaviors/power-source-server.js";
+import { coverPercent } from "./cover-position-utils.js";
 import { liftShouldUseTilt } from "./cover-window-covering-server.js";
 
 // Cover exposed as a Dimmable Light so Alexa can still drive it: level is the
@@ -25,18 +26,14 @@ const attributes = (entity: HomeAssistantEntityState) =>
 
 /** Cover openness as a 0..1 fraction, or null when it can't be determined. */
 export function coverOpenness(entity: HomeAssistantEntityState): number | null {
-  const position = attributes(entity).current_position;
-  if (position != null) {
-    return Math.min(1, Math.max(0, position / 100));
-  }
-  // Tilt-only covers report tilt position, not lift position.
-  const tilt = attributes(entity).current_tilt_position;
-  if (tilt != null) {
-    return Math.min(1, Math.max(0, tilt / 100));
-  }
-  if (entity.state === CoverDeviceState.open) return 1;
-  if (entity.state === CoverDeviceState.closed) return 0;
-  return null;
+  const { current_position, current_tilt_position, supported_features } =
+    attributes(entity);
+  // Read the axis coverLevelAction drives: tilt only on tilt-only covers.
+  const position = liftShouldUseTilt(supported_features ?? 0)
+    ? current_tilt_position
+    : current_position;
+  const percent = coverPercent(entity.state, position);
+  return percent === undefined ? null : percent / 100;
 }
 
 /** Map a light level (0..1) to the matching cover service call. */

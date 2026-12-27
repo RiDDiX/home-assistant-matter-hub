@@ -147,6 +147,7 @@ describe("changeToMode(Cleaning) room order (#368)", () => {
     };
     const ctx = {
       endpoint,
+      context: {},
       state: {
         currentMode: RvcSupportedRunMode.Idle,
         supportedModes: [
@@ -167,6 +168,7 @@ describe("changeToMode(Cleaning) room order (#368)", () => {
       restoreParkedAreas: proto.restoreParkedAreas,
       clearAreaProgress: proto.clearAreaProgress,
       dispatchStart: proto.dispatchStart,
+      holdStart: () => {},
       startOrRestore: proto.startOrRestore,
       showRunning: proto.showRunning,
     };
@@ -224,6 +226,7 @@ describe("changeToMode(room mode) with a selection", () => {
     };
     const ctx = {
       endpoint,
+      context: {},
       state: {
         currentMode: RvcSupportedRunMode.Idle,
         supportedModes: [
@@ -280,6 +283,7 @@ describe("changeToMode with nothing to send (#568)", () => {
     };
     const ctx = {
       endpoint,
+      context: {},
       state: {
         currentMode: RvcSupportedRunMode.Cleaning,
         supportedModes: [

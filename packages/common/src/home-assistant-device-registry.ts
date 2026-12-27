@@ -21,3 +21,10 @@ export interface HomeAssistantDeviceRegistry {
   via_device?: unknown;
   labels?: string[];
 }
+
+// The name HA shows for a device, a user rename first
+export function deviceDisplayName(
+  device: HomeAssistantDeviceRegistry | undefined,
+): string | undefined {
+  return device?.name_by_user || device?.name || undefined;
+}

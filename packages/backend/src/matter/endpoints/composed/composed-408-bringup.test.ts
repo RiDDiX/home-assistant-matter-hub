@@ -5,10 +5,10 @@ import {
   type HomeAssistantEntityState,
   HomeAssistantMatcherType,
 } from "@home-assistant-matter-hub/common";
-import { Environment, VariableService } from "@matter/general";
-import { VendorId } from "@matter/main";
+import { Environment, Logger, VariableService } from "@matter/general";
+import { type Endpoint, VendorId } from "@matter/main";
 import { ServerNode } from "@matter/main/node";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeDataProvider } from "../../../services/bridges/bridge-data-provider.js";
 import { BridgeRegistry } from "../../../services/bridges/bridge-registry.js";
 import { EntityStateProvider } from "../../../services/bridges/entity-state-provider.js";
@@ -23,6 +23,7 @@ import type {
 } from "../../../services/home-assistant/home-assistant-registry.js";
 import { HomeAssistantEntityBehavior } from "../../behaviors/home-assistant-entity-behavior.js";
 import { AggregatorEndpoint } from "../aggregator-endpoint.js";
+import { ComposedClimateFanEndpoint } from "./composed-climate-fan-endpoint.js";
 import { UserComposedEndpoint } from "./user-composed-endpoint.js";
 
 // #408: a user picks composed sub-entities from the full HA registry, but the
@@ -235,7 +236,7 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function mount(endpoint: UserComposedEndpoint) {
+async function mount(endpoint: Endpoint) {
   server = await ServerNode.create({
     // biome-ignore lint/suspicious/noExplicitAny: env valid at runtime
     environment: env as any,
@@ -285,12 +286,98 @@ describe("user composed device with out-of-filter sub-entities (#408)", () => {
     );
   });
 
+  it.each([
+    ["bare parent", false],
+    ["primary on the parent", true],
+  ])("goes unreachable when HA removes the primary and recovers (%s)", async (_, primaryOnParent) => {
+    const endpoint = await create(bridgeRegistry(true, primaryOnParent));
+    await mount(endpoint!);
+    await delay(50);
+    const states: HomeAssistantStates = {
+      [PRIMARY]: state(PRIMARY, "on", "occupancy"),
+      [ILLUMINANCE]: state(ILLUMINANCE, "42", "illuminance", "lx"),
+      [TEMPERATURE]: state(TEMPERATURE, "21.5", "temperature", "°C"),
+    };
+    const { [PRIMARY]: _primary, ...withoutPrimary } = states;
+    // [parent reachable, primary occupied]
+    const push = async (next: HomeAssistantStates) => {
+      await endpoint!.updateStates(next);
+      await delay(200);
+      // biome-ignore lint/suspicious/noExplicitAny: read cluster state
+      const all = [endpoint!, ...endpoint!.parts].map((e) => e.state as any);
+      return [
+        all[0].bridgedDeviceBasicInformation.reachable,
+        all.find((s) => s.occupancySensing).occupancySensing.occupancy.occupied,
+      ];
+    };
+    const error = vi.spyOn(Logger.prototype, "error");
+
+    // HA has not reported the primary yet
+    expect(await push(withoutPrimary)).toEqual([true, true]);
+    expect(await push(states)).toEqual([true, true]);
+    expect(await push(withoutPrimary)).toEqual([false, false]);
+    expect(await push(states)).toEqual([true, true]);
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
+  });
+
   it("still composes when all sub-entities are inside the filter", async () => {
     const endpoint = await create(bridgeRegistry(false));
 
     expect(endpoint).toBeDefined();
     expect(endpoint!.mappedEntityIds).toEqual([ILLUMINANCE, TEMPERATURE]);
     expect([...endpoint!.parts].length).toBe(3);
+  });
+});
+
+describe("composed climate and fan", () => {
+  it("goes unreachable when HA removes the climate entity and recovers", async () => {
+    const CLIMATE = "climate.ac";
+    const climate = state(CLIMATE, "cool", "");
+    Object.assign(climate.attributes, {
+      hvac_modes: ["off", "cool", "fan_only"],
+      fan_modes: ["low", "high"],
+      fan_mode: "low",
+      supported_features: 9,
+      min_temp: 16,
+      max_temp: 30,
+      current_temperature: 24,
+      temperature: 21,
+    });
+    const registry = new BridgeRegistry(
+      {
+        ...haRegistry(),
+        entities: { [CLIMATE]: { entity_id: CLIMATE, device_id: "dev1" } },
+        states: { [CLIMATE]: climate },
+        // biome-ignore lint/suspicious/noExplicitAny: minimal registry stub
+      } as any,
+      dataProvider(false),
+    );
+    const endpoint = await ComposedClimateFanEndpoint.create({
+      registry,
+      primaryEntityId: CLIMATE,
+    });
+    await mount(endpoint!);
+    await delay(50);
+    const push = async (states: HomeAssistantStates) => {
+      await endpoint!.updateStates(states);
+      await delay(200);
+      return [endpoint!, ...endpoint!.parts].map(
+        (e) => e.stateOf(HomeAssistantEntityBehavior).entity.state.state,
+      );
+    };
+    const reachable = () =>
+      // biome-ignore lint/suspicious/noExplicitAny: read cluster state
+      (endpoint!.state as any).bridgedDeviceBasicInformation.reachable;
+    const error = vi.spyOn(Logger.prototype, "error");
+
+    expect(await push({ [CLIMATE]: climate })).toEqual(Array(3).fill("cool"));
+    expect(await push({})).toEqual(Array(3).fill("unavailable"));
+    expect(reachable()).toBe(false);
+    expect(await push({ [CLIMATE]: climate })).toEqual(Array(3).fill("cool"));
+    expect(reachable()).toBe(true);
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
   });
 });
 

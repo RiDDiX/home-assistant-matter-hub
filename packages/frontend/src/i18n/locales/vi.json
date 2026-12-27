@@ -169,7 +169,7 @@
     "refreshHint": "Thiết bị mới và các thay đổi về nhãn được tự động phát hiện mỗi 30 giây.",
     "refreshingStates": "Làm mới sau {{seconds}} giây...",
     "serverModeSingleDeviceNote": "Lưu ý: Chế độ máy chủ yêu cầu robot hút bụi phải là thiết bị duy nhất trên bridge này. Trước tiên, hãy xóa các thực thể khác, sau đó bật Chế độ máy chủ trong cài đặt bridge.",
-    "serverModeEnabled": "Đã bật Chế độ máy chủ. Bridge sẽ khởi động lại với robot hút bụi của bạn như một thiết bị độc lập.",
+    "serverModeEnabled": "Đã lưu cài đặt. Hãy khởi động lại toàn bộ ứng dụng HAMH để bật chế độ máy chủ.",
     "serverModeEnableFailed": "Không thể bật Chế độ máy chủ: {{error}}",
     "pairing": "Ghép nối",
     "bridgeInfo": "Thông tin Bridge",
@@ -315,7 +315,7 @@
     "addMapping": "Thêm ánh xạ",
     "editMapping": "Sửa ánh xạ",
     "deleteMapping": "Xóa ánh xạ",
-    "saved": "Đã lưu ánh xạ cho {{entityId}}. Khởi động lại bridge để áp dụng thay đổi.",
+    "saved": "Đã lưu ánh xạ cho {{entityId}}.",
     "saveFailed": "Không thể lưu ánh xạ: {{error}}",
     "deleted": "Đã xóa ánh xạ cho {{entityId}}.",
     "deleteFailed": "Không thể xóa ánh xạ.",
@@ -420,7 +420,8 @@
     "enable": "Bật",
     "disable": "Tắt",
     "confirmDeleteTitle": "Xóa mã mở khóa",
-    "confirmDeleteMessage": "Thao tác này sẽ xóa vĩnh viễn mã PIN của {{entity}}. Hành động này không thể hoàn tác."
+    "confirmDeleteMessage": "Thao tác này sẽ xóa vĩnh viễn mã PIN của {{entity}}. Hành động này không thể hoàn tác.",
+    "matterSlot": "Do bộ điều khiển Matter thiết lập, người dùng {{slot}}"
   },
   "labels": {
     "title": "Tham chiếu bộ lọc",
@@ -474,6 +475,8 @@
     "restoreTitle": "Khôi phục bản sao lưu",
     "selectBridges": "Chọn các bridge cần khôi phục",
     "overwriteExisting": "Ghi đè các bridge hiện có",
+    "identityExists": "Định danh Matter của {{bridges}} không được khôi phục: bridge đã tồn tại ở đây và giữ ghép nối riêng. Để lấy lại ghép nối từ bản sao lưu, hãy khôi phục với « {{option}} » được bật.",
+    "identityMissing": "Bản sao lưu không có định danh Matter cho {{bridges}}. Hãy ghép nối lại các bridge này.",
     "includeMappings": "Bao gồm cả ánh xạ thực thể",
     "restoreIdentities": "Khôi phục định danh Matter (không cần ghép nối lại)",
     "restore": "Khôi phục",

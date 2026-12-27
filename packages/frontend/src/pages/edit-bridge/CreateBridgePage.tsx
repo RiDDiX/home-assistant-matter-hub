@@ -48,7 +48,8 @@ export const CreateBridgePage = () => {
     string | undefined
   >();
 
-  const showReuseBridgeHint = !!useBridges().content?.length;
+  const { content: bridges, error } = useBridges();
+  const showReuseBridgeHint = !!bridges?.length;
   const usedPorts = useUsedPorts();
 
   const handleTemplateSelect = useCallback(
@@ -95,6 +96,15 @@ export const CreateBridgePage = () => {
         notifications.show({ message: err.message, severity: "error" }),
       );
   };
+
+  if (!usedPorts && error) {
+    return (
+      <Alert severity="error">
+        {t("bridge.couldNotLoad")}
+        {error.message ? `: ${error.message}` : ""}
+      </Alert>
+    );
+  }
 
   if (!bridgeConfig || !usedPorts) {
     return (

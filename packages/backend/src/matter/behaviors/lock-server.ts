@@ -1,25 +1,86 @@
-import type { HomeAssistantEntityInformation } from "@home-assistant-matter-hub/common";
+import type {
+  EntityMappingConfig,
+  HomeAssistantEntityInformation,
+  LockCredential,
+} from "@home-assistant-matter-hub/common";
 import { Logger, Seconds, Time, type Timer, Timestamp } from "@matter/general";
-import { DoorLockServer as Base } from "@matter/main/behaviors";
+import type { ClusterBehavior } from "@matter/main";
+import {
+  DoorLockServer as Base,
+  type DoorLockBaseServer,
+} from "@matter/main/behaviors";
 import { DoorLock } from "@matter/main/clusters";
 import {
+  type ClusterModel,
+  CommandModel,
+  FieldModel,
+} from "@matter/main/model";
+import { FabricManager } from "@matter/main/protocol";
+import {
   FabricIndex,
+  type NodeId,
   Status,
   StatusCode,
   StatusResponseError,
 } from "@matter/main/types";
+import { EntityStateProvider } from "../../services/bridges/entity-state-provider.js";
 import {
   type HomeAssistantAction,
   HomeAssistantActions,
 } from "../../services/home-assistant/home-assistant-actions.js";
-import { LockCredentialStorage } from "../../services/storage/lock-credential-storage.js";
+import {
+  LockCredentialStorage,
+  MAX_PIN_SLOTS,
+  pinStartsEnabled,
+} from "../../services/storage/lock-credential-storage.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
+import { trimToLength } from "../../utils/trim-to-length.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
 
 import LockState = DoorLock.LockState;
 
 const logger = Logger.get("LockServer");
+
+/** DoorLock response status permits global AND cluster-specific status values. */
+export function credentialResponseSchema(base: ClusterModel): ClusterModel {
+  const schema = base.clone();
+  const response = schema.commands.find(
+    (command) => command.name === "SetCredentialResponse",
+  );
+  const status = response?.fields.find((field) => field.id === 0);
+  if (!status) throw new Error("Missing SetCredentialResponse status schema");
+  const patchedStatus = new FieldModel(status);
+  patchedStatus.type = "enum8";
+  patchedStatus.children = [
+    ...Object.entries(Status)
+      .filter(([, value]) => typeof value === "number")
+      .map(
+        ([name, id]) =>
+          new FieldModel({ name, id: id as number, conformance: "M" }),
+      ),
+    new FieldModel({
+      name: "Duplicate",
+      id: DoorLock.StatusCode.Duplicate,
+      conformance: "M",
+    }),
+    new FieldModel({
+      name: "Occupied",
+      id: DoorLock.StatusCode.Occupied,
+      conformance: "M",
+    }),
+  ];
+  const patchedResponse = new CommandModel(response!.valueOf());
+  patchedResponse.children = response!.fields.map((field) =>
+    field.id === 0 ? patchedStatus : new FieldModel(field),
+  );
+  const ownIndex = schema.children.findIndex(
+    (child) => child.name === "SetCredentialResponse",
+  );
+  if (ownIndex >= 0) schema.children.splice(ownIndex, 1, patchedResponse);
+  else schema.children.push(patchedResponse);
+  return schema;
+}
 
 export interface LockServerConfig {
   getLockState: ValueGetter<LockState>;
@@ -28,18 +89,20 @@ export interface LockServerConfig {
   unlatch?: ValueSetter<void>;
 }
 
-// Apple Home and other Matter controllers may pass credentialIndex 0 in the
-// SetCredential request when asking the lock to allocate a free slot. We only
-// support one PIN slot, so map 0 and 1 to the same physical slot.
+// Keypad passthrough programs one configured physical slot. Bridge-managed
+// users have independent PIN slots in Matter Hub.
 export const SUPPORTED_SLOT = 1;
 
 export function normalizeSupportedIndex(
   index: number | null | undefined,
-): typeof SUPPORTED_SLOT | null {
-  if (index === 0 || index === SUPPORTED_SLOT) {
-    return SUPPORTED_SLOT;
-  }
-  return null;
+  capacity = SUPPORTED_SLOT,
+): number | null {
+  return index != null &&
+    Number.isInteger(index) &&
+    index >= 1 &&
+    index <= capacity
+    ? index
+    : null;
 }
 
 /**
@@ -77,27 +140,43 @@ export function buildUsercodeClearAction(
   };
 }
 
-// Reads the passthrough config off the entity mapping. Undefined = feature off.
-function usercodePassthroughFrom(
-  homeAssistant: HomeAssistantEntityBehavior,
+// Reads the passthrough config off an entity mapping. Undefined = feature off.
+export function usercodePassthroughFrom(
+  mapping:
+    | Pick<EntityMappingConfig, "lockUsercodeService" | "lockUsercodeSlot">
+    | undefined,
+  entityId: string,
+  actions: HomeAssistantActions,
 ): UsercodePassthrough | undefined {
-  const service = homeAssistant.state.mapping?.lockUsercodeService?.trim();
+  const service = mapping?.lockUsercodeService?.trim();
   if (!service) {
     return undefined;
   }
   return {
     service,
-    slot: homeAssistant.state.mapping?.lockUsercodeSlot ?? 1,
+    slot: mapping?.lockUsercodeSlot ?? 1,
     program: async (action) => {
-      homeAssistant.assertAvailable();
+      // Optional call: test stubs define neither member.
+      if (
+        actions.available === false ||
+        actions.isTargetBlocked?.(entityId) === true
+      ) {
+        throw new Error("Home Assistant is not reachable");
+      }
       const [domain, name] = action.action.split(".");
-      await homeAssistant.env
-        .get(HomeAssistantActions)
-        .callAction(domain, name, action.data, {
-          entity_id: homeAssistant.entityId,
-        });
+      await actions.callAction(domain, name, action.data, {
+        entity_id: entityId,
+      });
     },
   };
+}
+
+function passthroughOf(homeAssistant: HomeAssistantEntityBehavior) {
+  return usercodePassthroughFrom(
+    homeAssistant.state.mapping,
+    homeAssistant.entityId,
+    homeAssistant.env.get(HomeAssistantActions),
+  );
 }
 
 // min/maxPinCodeLength are uint8, Matter spec keeps them 1..20.
@@ -139,30 +218,78 @@ export function effectivePinCodeLengths(
 
 type EnvLike = {
   get: (type: typeof LockCredentialStorage) => LockCredentialStorage;
+  maybeGet?: (type: typeof FabricManager) => FabricManager | undefined;
 };
+
+function storageOf(env: EnvLike): LockCredentialStorage | undefined {
+  try {
+    return env.get(LockCredentialStorage);
+  } catch {
+    return undefined;
+  }
+}
+
+function indices(capacity: number): number[] {
+  return Array.from({ length: capacity }, (_, index) => index + 1);
+}
+
+// The user slot, within capacity, whose PIN has this credential index.
+function slotOfCredential(
+  storage: LockCredentialStorage,
+  entityId: string,
+  credentialIndex: number,
+  capacity: number,
+): number | undefined {
+  return storage.getSlots(entityId).find((slot) => {
+    const credential = storage.getCredential(entityId, slot);
+    return (
+      slot <= capacity &&
+      !!credential?.pinCodeHash &&
+      (credential.credentialIndex ?? slot) === credentialIndex
+    );
+  });
+}
 
 // Test stubs provide a bare storage object, so both the lookup and the signal
 // are optional here.
 function credentialChangesOf(env: EnvLike) {
-  try {
-    return env.get(LockCredentialStorage)?.changed;
-  } catch {
-    return undefined;
-  }
+  return storageOf(env)?.changed;
 }
 
 function asFabricIndex(value: number | undefined): FabricIndex | null {
   return value === undefined || value === 0 ? null : FabricIndex(value);
 }
 
-// Shared PIN credential helpers (used by both PinCredential variants)
-function hasStoredCredentialHelper(env: EnvLike, entityId: string): boolean {
-  try {
-    const storage = env.get(LockCredentialStorage);
-    return storage.hasCredential(entityId);
-  } catch {
-    return false;
+// A stored index belongs to the bridge that wrote it, the fabric id does not.
+function creatorFabricIndexOf(
+  env: EnvLike,
+  credential: LockCredential,
+): FabricIndex | null {
+  if (credential.creatorFabricId === undefined) {
+    return asFabricIndex(credential.creatorFabricIndex);
   }
+  return (
+    env
+      .maybeGet?.(FabricManager)
+      ?.fabrics.find(
+        (fabric) => fabric.globalId.toString() === credential.creatorFabricId,
+      )?.fabricIndex ?? null
+  );
+}
+
+// Shared PIN credential helpers (used by both PinCredential variants)
+function hasStoredCredentialHelper(
+  env: EnvLike,
+  entityId: string,
+  capacity: number,
+): boolean {
+  return storageOf(env)?.hasCredential(entityId, capacity) ?? false;
+}
+
+function pinSlotCapacity(homeAssistant: HomeAssistantEntityBehavior): number {
+  return homeAssistant.state.mapping?.lockUsercodeService?.trim()
+    ? SUPPORTED_SLOT
+    : MAX_PIN_SLOTS;
 }
 
 /**
@@ -179,37 +306,70 @@ function pinIsRequired(
   if (homeAssistant.state.mapping?.disableLockPin === true) {
     return false;
   }
-  return hasStoredCredentialHelper(env, homeAssistant.entityId);
+  return hasStoredCredentialHelper(
+    env,
+    homeAssistant.entityId,
+    pinSlotCapacity(homeAssistant),
+  );
 }
 
 async function verifyStoredPinHelper(
   env: EnvLike,
   entityId: string,
   pin: string,
+  capacity: number,
 ): Promise<boolean> {
   try {
-    const storage = env.get(LockCredentialStorage);
-    return await storage.verifyPin(entityId, pin);
+    return (await storageOf(env)?.verifyPin(entityId, pin, capacity)) ?? false;
   } catch {
     return false;
   }
+}
+
+/** Fabric indices are local to each bridge, whereas the fabric identity is stable. */
+function callerFabricId(server: PinLockServer): string | undefined {
+  const index = server.context.fabric;
+  if (index === undefined) return undefined;
+  return server.env
+    .maybeGet(FabricManager)
+    ?.maybeFor(index)
+    ?.globalId.toString();
+}
+
+function canManageCredential(
+  credential: LockCredential | undefined,
+  fabricIndex: number | undefined,
+  fabricId: string | undefined,
+): boolean {
+  if (credential?.creatorFabricId !== undefined) {
+    return credential.creatorFabricId === fabricId;
+  }
+  return (
+    credential?.creatorFabricIndex === undefined ||
+    credential.creatorFabricIndex === fabricIndex
+  );
 }
 
 export function buildGetUserResponse(
   env: EnvLike,
   entityId: string,
   userIndex: number,
+  capacity = SUPPORTED_SLOT,
 ): DoorLock.GetUserResponse {
-  const slot = normalizeSupportedIndex(userIndex);
-  const storage = (() => {
-    try {
-      return env.get(LockCredentialStorage);
-    } catch {
-      return undefined;
-    }
-  })();
-  const credential = slot && storage?.getCredential(entityId);
-  if (!slot || !credential) {
+  const slot = normalizeSupportedIndex(userIndex, capacity);
+  if (slot === null) {
+    throw new StatusResponseError(
+      "Invalid user index",
+      StatusCode.InvalidCommand,
+    );
+  }
+  const storage = storageOf(env);
+  const credential = storage?.getCredential(entityId, slot);
+  const nextUserIndex =
+    storage
+      ?.getSlots(entityId)
+      .find((index) => index > slot && index <= capacity) ?? null;
+  if (!credential) {
     return {
       userIndex: userIndex,
       userName: null,
@@ -220,28 +380,35 @@ export function buildGetUserResponse(
       credentials: null,
       creatorFabricIndex: null,
       lastModifiedFabricIndex: null,
-      nextUserIndex: null,
+      nextUserIndex,
     };
   }
-  const hasPin = !!credential.pinCodeHash && credential.enabled;
+  const hasPin = !!credential.pinCodeHash;
   return {
-    userIndex: SUPPORTED_SLOT,
-    userName: credential.userName ?? credential.name ?? "PIN User",
-    userUniqueId: credential.userUniqueId ?? SUPPORTED_SLOT,
-    userStatus: DoorLock.UserStatus.OccupiedEnabled,
+    userIndex: slot,
+    // Matter caps userName at 10 bytes, the local name can be longer
+    userName:
+      credential.userName ??
+      trimToLength(credential.name, 10, "") ??
+      "PIN User",
+    userUniqueId: credential.userUniqueId ?? slot,
+    userStatus:
+      credential.disabled || (hasPin && !credential.enabled)
+        ? DoorLock.UserStatus.OccupiedDisabled
+        : DoorLock.UserStatus.OccupiedEnabled,
     userType: DoorLock.UserType.UnrestrictedUser,
     credentialRule: DoorLock.CredentialRule.Single,
     credentials: hasPin
       ? [
           {
             credentialType: DoorLock.CredentialType.Pin,
-            credentialIndex: SUPPORTED_SLOT,
+            credentialIndex: credential.credentialIndex ?? slot,
           },
         ]
       : [],
-    creatorFabricIndex: asFabricIndex(credential.creatorFabricIndex),
+    creatorFabricIndex: creatorFabricIndexOf(env, credential),
     lastModifiedFabricIndex: asFabricIndex(credential.lastModifiedFabricIndex),
-    nextUserIndex: null,
+    nextUserIndex,
   };
 }
 
@@ -249,12 +416,11 @@ export function buildGetCredentialStatusResponse(
   env: EnvLike,
   entityId: string,
   request: DoorLock.GetCredentialStatusRequest,
+  capacity = SUPPORTED_SLOT,
 ): DoorLock.GetCredentialStatusResponse {
-  const slot = normalizeSupportedIndex(request.credential.credentialIndex);
-  if (
-    request.credential.credentialType !== DoorLock.CredentialType.Pin ||
-    !slot
-  ) {
+  const { credentialType, credentialIndex } = request.credential;
+  const storage = storageOf(env);
+  if (credentialType !== DoorLock.CredentialType.Pin || !storage) {
     return {
       credentialExists: false,
       userIndex: null,
@@ -263,35 +429,30 @@ export function buildGetCredentialStatusResponse(
       nextCredentialIndex: null,
     };
   }
-  const storage = (() => {
-    try {
-      return env.get(LockCredentialStorage);
-    } catch {
-      return undefined;
-    }
-  })();
-  const credential = storage?.getCredential(entityId);
-  const exists =
-    !!credential?.enabled &&
-    !!credential.pinCodeHash &&
-    credential.pinCodeHash.length > 0;
+  const slot = slotOfCredential(storage, entityId, credentialIndex, capacity);
+  const credential =
+    slot === undefined ? undefined : storage.getCredential(entityId, slot);
   return {
-    credentialExists: exists,
-    userIndex: exists ? SUPPORTED_SLOT : null,
-    creatorFabricIndex: exists
-      ? asFabricIndex(credential?.creatorFabricIndex)
+    credentialExists: !!credential,
+    userIndex: slot ?? null,
+    creatorFabricIndex: credential
+      ? creatorFabricIndexOf(env, credential)
       : null,
-    lastModifiedFabricIndex: exists
-      ? asFabricIndex(credential?.lastModifiedFabricIndex)
-      : null,
-    nextCredentialIndex: null,
+    lastModifiedFabricIndex: asFabricIndex(credential?.lastModifiedFabricIndex),
+    nextCredentialIndex:
+      indices(capacity).find(
+        (index) =>
+          index > credentialIndex &&
+          slotOfCredential(storage, entityId, index, capacity) !== undefined,
+      ) ?? null,
   };
 }
 
 /**
- * Apply Matter SetCredential to storage. Accepts credentialIndex 0 (free slot
- * allocation) or 1, both stored in the single supported slot. Returns the
- * response payload to forward to the controller.
+ * Apply Matter SetCredential to storage. The PIN credential index is its own
+ * number, independent of the user slot it belongs to, and credentialIndex 0
+ * lets the lock pick one (Apple Home). Returns the response payload to forward
+ * to the controller.
  */
 export async function applySetCredential(
   env: EnvLike,
@@ -300,72 +461,162 @@ export async function applySetCredential(
   fabricIndex: number | undefined,
   pinLengths: { min: number; max: number },
   passthrough?: UsercodePassthrough,
+  capacity = SUPPORTED_SLOT,
+  fabricId?: string,
 ): Promise<DoorLock.SetCredentialResponse> {
-  if (
-    request.credential.credentialType !== DoorLock.CredentialType.Pin ||
-    normalizeSupportedIndex(request.credential.credentialIndex) === null
-  ) {
-    return {
-      status: Status.Failure,
-      userIndex: null,
-      nextCredentialIndex: null,
-    };
-  }
-  const userSlot = normalizeSupportedIndex(request.userIndex ?? SUPPORTED_SLOT);
-  if (userSlot === null) {
-    return {
-      status: Status.Failure,
-      userIndex: null,
-      nextCredentialIndex: null,
-    };
-  }
-  // Add and Modify were treated the same, so Add silently overwrote an occupied
-  // slot and any fabric could replace a PIN another fabric had created while
-  // creatorFabricIndex kept naming the original one. Same statuses matter.js
-  // uses in its own DoorLockServer.
   const storage = env.get(LockCredentialStorage);
-  const existing = storage.getCredential(entityId);
-  const slotTaken = !!existing?.pinCodeHash;
-  if (request.operationType === DoorLock.DataOperationType.Add && slotTaken) {
-    return {
-      status: Status.Failure,
-      userIndex: null,
-      nextCredentialIndex: null,
-    };
-  }
-  if (request.operationType === DoorLock.DataOperationType.Modify) {
-    if (!slotTaken) {
-      return {
-        status: Status.InvalidCommand,
-        userIndex: null,
-        nextCredentialIndex: null,
-      };
+  return storage.exclusive(entityId, async () => {
+    const slotOf = (index: number) =>
+      slotOfCredential(storage, entityId, index, capacity);
+    let index = request.credential.credentialIndex;
+    const reply = (
+      status: DoorLock.SetCredentialResponse["status"],
+      userIndex: number | null = null,
+    ): DoorLock.SetCredentialResponse => ({
+      status,
+      userIndex,
+      nextCredentialIndex:
+        indices(capacity).find((i) => i > index && slotOf(i) === undefined) ??
+        null,
+    });
+    if (request.credential.credentialType !== DoorLock.CredentialType.Pin) {
+      return reply(Status.Failure);
     }
     if (
-      existing?.creatorFabricIndex !== undefined &&
-      fabricIndex !== existing.creatorFabricIndex
+      index === 0 &&
+      request.userIndex === null &&
+      request.operationType === DoorLock.DataOperationType.Modify
     ) {
-      return {
-        status: Status.InvalidCommand,
-        userIndex: null,
-        nextCredentialIndex: null,
-      };
+      // Without a user index only a lock with a single PIN says whose PIN to change.
+      const pins = storage
+        .getSlots(entityId)
+        .filter(
+          (slot) =>
+            slot <= capacity &&
+            !!storage.getCredential(entityId, slot)?.pinCodeHash,
+        );
+      if (pins.length !== 1) {
+        return reply(Status.InvalidCommand);
+      }
+      index =
+        storage.getCredential(entityId, pins[0])?.credentialIndex ?? pins[0];
     }
-  }
-  if (request.credentialData) {
+    if (index === 0) {
+      // An Add for a user with a PIN must reach ResourceExhausted, not Occupied.
+      const own =
+        request.userIndex === null ||
+        request.operationType !== DoorLock.DataOperationType.Modify
+          ? undefined
+          : storage.getCredential(entityId, request.userIndex);
+      const picked = own?.pinCodeHash
+        ? (own.credentialIndex ?? request.userIndex)
+        : indices(capacity).find((i) => slotOf(i) === undefined);
+      if (picked == null) {
+        return reply(DoorLock.StatusCode.Occupied);
+      }
+      index = picked;
+    }
+    if (normalizeSupportedIndex(index, capacity) === null) {
+      return reply(Status.InvalidCommand);
+    }
     // An empty Uint8Array is truthy, so without this a controller could store a
     // zero length PIN. That PIN makes hasCredential true, which turns
     // requirePinForRemoteOperation on, and the empty PIN then satisfies it.
     // Check the octet count against the lengths this lock advertises.
-    const length = request.credentialData.byteLength;
+    const length = request.credentialData?.byteLength ?? 0;
     if (length < pinLengths.min || length > pinLengths.max) {
-      return {
-        status: Status.InvalidCommand,
-        userIndex: null,
-        nextCredentialIndex: null,
-      };
+      return reply(Status.InvalidCommand);
     }
     const pinCode = new TextDecoder().decode(request.credentialData);
+    if (!/^\d+$/.test(pinCode)) {
+      return reply(Status.InvalidCommand);
+    }
+    const matchingSlots = await storage.matchingSlots(
+      entityId,
+      pinCode,
+      capacity,
+    );
+    // Existing legacy duplicates must not make an unchanged Modify fail.
+    // Ownership and user-index checks below still apply; changing a PIN to
+    // another user's code remains forbidden.
+    const unchanged =
+      request.operationType === DoorLock.DataOperationType.Modify &&
+      matchingSlots.some(
+        (slot) =>
+          (storage.getCredential(entityId, slot)?.credentialIndex ?? slot) ===
+          index,
+      );
+    const duplicate = matchingSlots.some(
+      (slot) =>
+        (storage.getCredential(entityId, slot)?.credentialIndex ?? slot) !==
+        index,
+    );
+    if (duplicate && !unchanged) {
+      return reply(DoorLock.StatusCode.Duplicate);
+    }
+    // Add and Modify were treated the same, so Add silently overwrote an occupied
+    // slot and any fabric could replace a PIN another fabric had created while
+    // creatorFabricIndex kept naming the original one. Same statuses matter.js
+    // uses in its own DoorLockServer.
+    const add = request.operationType === DoorLock.DataOperationType.Add;
+    let slot: number;
+    if (add) {
+      if (slotOf(index) !== undefined) {
+        return reply(DoorLock.StatusCode.Occupied);
+      }
+      if (request.userIndex === null) {
+        // A full table still takes a PIN on a user SetUser created without one.
+        const free =
+          indices(capacity).find((i) => !storage.getCredential(entityId, i)) ??
+          indices(capacity).find((i) => {
+            const user = storage.getCredential(entityId, i);
+            return (
+              !user?.pinCodeHash &&
+              canManageCredential(user, fabricIndex, fabricId)
+            );
+          });
+        if (free === undefined) {
+          return reply(DoorLock.StatusCode.Occupied);
+        }
+        slot = free;
+      } else {
+        slot = request.userIndex;
+        if (normalizeSupportedIndex(slot, capacity) === null) {
+          return reply(Status.InvalidCommand);
+        }
+        const user = storage.getCredential(entityId, slot);
+        if (user && !canManageCredential(user, fabricIndex, fabricId)) {
+          return reply(Status.InvalidCommand);
+        }
+        if (user?.pinCodeHash) {
+          return reply(Status.ResourceExhausted);
+        }
+      }
+    } else if (request.operationType === DoorLock.DataOperationType.Modify) {
+      const owner = slotOf(index);
+      if (
+        owner === undefined ||
+        !canManageCredential(
+          storage.getCredential(entityId, owner),
+          fabricIndex,
+          fabricId,
+        ) ||
+        (request.userIndex !== null && request.userIndex !== owner)
+      ) {
+        return reply(Status.InvalidCommand);
+      }
+      slot = owner;
+    } else {
+      return reply(Status.InvalidCommand);
+    }
+    const user = storage.getCredential(entityId, slot);
+    // A SetCredential that creates the user carries the user's status.
+    const createDisabled =
+      !user && request.userStatus === DoorLock.UserStatus.OccupiedDisabled;
+    // Only the hash is kept, so a disabled keypad code could not come back.
+    if (passthrough && (createDisabled || !pinStartsEnabled(user))) {
+      return reply(Status.InvalidCommand);
+    }
     // Program the physical lock before storing, so a lock that rejects the code
     // fails the command instead of leaving a PIN the keypad does not know.
     if (passthrough) {
@@ -377,30 +628,28 @@ export async function applySetCredential(
             pinCode,
           ),
         );
-      } catch (error) {
+      } catch {
+        // Home Assistant's error text may echo the PIN.
         logger.warn(
-          `Programming the PIN on ${entityId} failed, credential not stored: ${error instanceof Error ? error.message : String(error)}`,
+          `Programming the PIN on ${entityId} failed, credential not stored`,
         );
-        return {
-          status: Status.Failure,
-          userIndex: null,
-          nextCredentialIndex: null,
-        };
+        return reply(Status.Failure);
       }
     }
-    await storage.setCredential({
-      entityId,
-      pinCode,
-      enabled: true,
-      lastModifiedFabricIndex: fabricIndex,
-      creatorFabricIndex: fabricIndex,
-    });
-  }
-  return {
-    status: Status.Success,
-    userIndex: SUPPORTED_SLOT,
-    nextCredentialIndex: null,
-  };
+    await storage.setCredential(
+      {
+        entityId,
+        pinCode,
+        enabled: createDisabled ? false : undefined,
+        lastModifiedFabricIndex: fabricIndex,
+        creatorFabricIndex: fabricIndex,
+        creatorFabricId: fabricId,
+        credentialIndex: index,
+      },
+      slot,
+    );
+    return reply(Status.Success, slot);
+  });
 }
 
 /**
@@ -413,63 +662,102 @@ export async function applySetUser(
   entityId: string,
   request: DoorLock.SetUserRequest,
   fabricIndex: number | undefined,
+  capacity = SUPPORTED_SLOT,
+  fabricId?: string,
+  passthrough?: UsercodePassthrough,
 ): Promise<void> {
-  if (normalizeSupportedIndex(request.userIndex) === null) {
-    throw new StatusResponseError("Invalid user index", StatusCode.Failure);
+  const slot = normalizeSupportedIndex(request.userIndex, capacity);
+  if (slot === null) {
+    throw new StatusResponseError(
+      "Invalid user index",
+      StatusCode.InvalidCommand,
+    );
   }
   const storage = env.get(LockCredentialStorage);
-  const existing = storage.getCredential(entityId);
-  if (request.operationType === DoorLock.DataOperationType.Add && existing) {
-    throw new StatusResponseError("User slot is occupied", StatusCode.Failure);
-  }
-  if (request.operationType === DoorLock.DataOperationType.Modify) {
-    if (!existing) {
+  await storage.exclusive(entityId, async () => {
+    const existing = storage.getCredential(entityId, slot);
+    if (request.operationType === DoorLock.DataOperationType.Add && existing) {
+      throw new DoorLock.OccupiedError("User slot is occupied");
+    }
+    if (request.operationType === DoorLock.DataOperationType.Modify) {
+      if (!existing) {
+        throw new StatusResponseError(
+          "User slot is available",
+          StatusCode.InvalidCommand,
+        );
+      }
+      // Only the fabric that created the slot may rename it, the same rule
+      // matter.js applies.
+      const renaming =
+        (request.userName !== null && request.userName !== undefined) ||
+        (request.userUniqueId !== null && request.userUniqueId !== undefined);
+      if (renaming && !canManageCredential(existing, fabricIndex, fabricId)) {
+        throw new StatusResponseError(
+          "Cannot modify a user of a different fabric",
+          StatusCode.InvalidCommand,
+        );
+      }
+    }
+    // Any fabric may change the status, matter.js limits only name and unique id.
+    let enabled: boolean | undefined;
+    if (request.userStatus === DoorLock.UserStatus.OccupiedDisabled) {
+      enabled = false;
+    } else if (request.userStatus === DoorLock.UserStatus.OccupiedEnabled) {
+      enabled = true;
+    }
+    if (passthrough && existing?.pinCodeHash && enabled === false) {
       throw new StatusResponseError(
-        "User slot is available",
+        "A PIN programmed on the keypad cannot be disabled",
         StatusCode.InvalidCommand,
       );
     }
-    // Only the fabric that created the slot may rename it, the same rule
-    // matter.js applies.
-    const renaming =
-      (request.userName !== null && request.userName !== undefined) ||
-      (request.userUniqueId !== null && request.userUniqueId !== undefined);
-    if (
-      renaming &&
-      existing.creatorFabricIndex !== undefined &&
-      fabricIndex !== existing.creatorFabricIndex
-    ) {
-      throw new StatusResponseError(
-        "Cannot modify a user of a different fabric",
-        StatusCode.InvalidCommand,
-      );
-    }
-  }
-  await storage.setUser({
-    entityId,
-    userName: request.userName ?? undefined,
-    userUniqueId: request.userUniqueId ?? undefined,
-    fabricIndex,
+    await storage.setUser(
+      {
+        entityId,
+        userName: request.userName ?? undefined,
+        userUniqueId: request.userUniqueId ?? undefined,
+        fabricIndex,
+        fabricId,
+        enabled,
+      },
+      slot,
+    );
   });
 }
 
+// Not limited to the creating fabric, as in matter.js, so PINs of a removed fabric stay revocable.
 export async function applyClearCredential(
   env: EnvLike,
   entityId: string,
   request: DoorLock.ClearCredentialRequest,
   passthrough?: UsercodePassthrough,
+  capacity = SUPPORTED_SLOT,
 ): Promise<void> {
-  if (request.credential === null) {
-    await clearStoredAndPhysical(env, entityId, passthrough);
-    return;
-  }
   if (
-    request.credential.credentialType === DoorLock.CredentialType.Pin &&
-    (normalizeSupportedIndex(request.credential.credentialIndex) !== null ||
-      request.credential.credentialIndex === 0xfffe)
-  ) {
-    await clearStoredAndPhysical(env, entityId, passthrough);
+    request.credential !== null &&
+    request.credential.credentialType !== DoorLock.CredentialType.Pin
+  )
+    return;
+  const index = request.credential?.credentialIndex ?? 0xfffe;
+  if (index !== 0xfffe && normalizeSupportedIndex(index, capacity) === null) {
+    throw new StatusResponseError(
+      "Invalid credential index",
+      StatusCode.InvalidCommand,
+    );
   }
+  const storage = env.get(LockCredentialStorage);
+  await storage.exclusive(entityId, async () => {
+    // A user left without a credential goes back to Available, so the record
+    // goes with its PIN.
+    const slots = storage
+      .getSlots(entityId)
+      .filter((slot) =>
+        index === 0xfffe
+          ? !!storage.getCredential(entityId, slot)?.pinCodeHash
+          : slot === slotOfCredential(storage, entityId, index, capacity),
+      );
+    await clearStoredAndPhysical(env, entityId, passthrough, slots, capacity);
+  });
 }
 
 /**
@@ -480,8 +768,16 @@ async function clearStoredAndPhysical(
   env: EnvLike,
   entityId: string,
   passthrough: UsercodePassthrough | undefined,
+  slots: number[],
+  capacity: number,
 ): Promise<void> {
-  if (passthrough) {
+  const storage = env.get(LockCredentialStorage);
+  // Only a stored PIN within the capacity is on the keypad, leave other codes.
+  const onKeypad = slots.some(
+    (slot) =>
+      slot <= capacity && !!storage.getCredential(entityId, slot)?.pinCodeHash,
+  );
+  if (passthrough && onKeypad) {
     try {
       await passthrough.program(
         buildUsercodeClearAction(passthrough.service, passthrough.slot),
@@ -496,45 +792,185 @@ async function clearStoredAndPhysical(
       );
     }
   }
-  const storage = env.get(LockCredentialStorage);
-  await storage.deleteCredential(entityId);
+  for (const slot of slots) {
+    await storage.deleteCredential(entityId, slot);
+  }
 }
 
 /**
- * Apply Matter ClearUser to storage. Handles the single supported slot and the
- * 0xFFFE clear-all index. When a PIN credential was actually stored we also
- * clear the physical slot, so ClearUser can't leave a working code on the lock.
+ * Apply Matter ClearUser to one slot or, for 0xfffe, to all of them. When a PIN
+ * credential was actually stored we also clear the physical slot, so ClearUser
+ * can't leave a working code on the lock.
  */
 export async function applyClearUser(
   env: EnvLike,
   entityId: string,
   request: DoorLock.ClearUserRequest,
   passthrough?: UsercodePassthrough,
+  capacity = SUPPORTED_SLOT,
 ): Promise<void> {
-  const slot = normalizeSupportedIndex(request.userIndex);
-  if (slot === null && request.userIndex !== 0xfffe) {
-    return;
+  const { userIndex } = request;
+  if (
+    userIndex !== 0xfffe &&
+    normalizeSupportedIndex(userIndex, capacity) === null
+  ) {
+    throw new StatusResponseError(
+      "Invalid user index",
+      StatusCode.InvalidCommand,
+    );
   }
   const storage = env.get(LockCredentialStorage);
-  const hadCredential = !!storage.getCredential(entityId)?.pinCodeHash;
-  await clearStoredAndPhysical(
-    env,
-    entityId,
-    hadCredential ? passthrough : undefined,
+  await storage.exclusive(entityId, async () => {
+    const slots = storage
+      .getSlots(entityId)
+      .filter((slot) => userIndex === 0xfffe || slot === userIndex);
+    await clearStoredAndPhysical(env, entityId, passthrough, slots, capacity);
+  });
+}
+
+// A lock call made by HAMH, waiting for the HA state change it causes.
+interface PendingLockOperation {
+  type: DoorLock.LockOperationType;
+  source: DoorLock.OperationSource;
+  fabricIndex: FabricIndex | null;
+  sourceNode: NodeId | null;
+  at: number;
+  // HA reports locking for this lock call, a slow bolt may take its time
+  running?: boolean;
+}
+
+// Kept in matter.js' internal state, the behavior instance is new per interaction.
+type LockInternal = {
+  autoRelockTimer?: Timer;
+  pendingOperation?: PendingLockOperation;
+  // the state a jammed or still moving bolt came from
+  lockStateBefore?: LockState | null;
+  // last door opening, cleared once the lock reports Locked
+  doorOpenedAt?: number;
+  doorRelockTimer?: Timer;
+  relockScheduledAt?: number;
+};
+
+const PENDING_OPERATION_MS = 30_000;
+
+const lockOperationTypes: Partial<
+  Record<LockState, DoorLock.LockOperationType>
+> = {
+  [LockState.Locked]: DoorLock.LockOperationType.Lock,
+  [LockState.Unlocked]: DoorLock.LockOperationType.Unlock,
+  [LockState.Unlatched]: DoorLock.LockOperationType.Unlatch,
+};
+
+type LockOperationServer = {
+  readonly internal: LockInternal;
+  readonly context: Base["context"];
+  readonly events: { lockOperation: Base["events"]["lockOperation"] };
+  readonly features: { user?: boolean };
+  readonly state: { lockState: LockState | null };
+};
+
+// Called where a command handler hands its call to HA, so the event of the
+// resulting transition names the controller like matter.js does.
+function expectLockOperation(
+  server: LockOperationServer,
+  type: DoorLock.LockOperationType,
+) {
+  const { context } = server;
+  server.internal.pendingOperation = {
+    type,
+    source: DoorLock.OperationSource.Remote,
+    fabricIndex: asFabricIndex(context.fabric),
+    sourceNode: context.subject?.kind === "node" ? context.subject.id : null,
+    at: Time.nowMs,
+  };
+}
+
+// #446: a call that failed never gets its HA echo.
+function dropPendingOperation(this: { readonly internal: LockInternal }) {
+  this.internal.pendingOperation = undefined;
+}
+
+// HA is the only source of lockState, so LockOperation is emitted here on a
+// real transition. NotFullyLocked (unavailable, jammed) and the first state
+// after startup (null) emit nothing. What follows a jam counts from the state
+// before it, HA was watching all the time, unlike with unavailable.
+function reportLockOperation(
+  server: LockOperationServer,
+  lastState: LockState | null,
+  haState: string,
+) {
+  const { internal } = server;
+  const { Lock } = DoorLock.LockOperationType;
+  const next = server.state.lockState;
+  const previous = internal.lockStateBefore ?? lastState;
+  const locking = haState === "locking";
+  internal.lockStateBefore =
+    locking || haState === "jammed" ? previous : undefined;
+
+  let pending = internal.pendingOperation;
+  if (
+    pending &&
+    !pending.running &&
+    Time.nowMs - pending.at > PENDING_OPERATION_MS
+  ) {
+    pending = internal.pendingOperation = undefined;
+  }
+  if (pending) {
+    // the retry after a jam gets its own 30 s
+    if (pending.running && haState === "jammed") pending.at = Time.nowMs;
+    pending.running = locking && pending.type === Lock;
+  }
+
+  const type = next === null ? undefined : lockOperationTypes[next];
+  if (
+    type === undefined ||
+    previous === null ||
+    previous === next ||
+    lockOperationTypes[previous] === undefined ||
+    // the latch falling back after lock.open, nobody unlocked anything
+    (previous === LockState.Unlatched && next === LockState.Unlocked)
+  ) {
+    return;
+  }
+  internal.pendingOperation = undefined;
+  // Unlock and Unlatch match each other, integrations answer lock.open with
+  // either state.
+  const origin =
+    pending && (pending.type === Lock) === (type === Lock)
+      ? pending
+      : undefined;
+  server.events.lockOperation.emit(
+    {
+      lockOperationType: type,
+      operationSource: origin?.source ?? DoorLock.OperationSource.Unspecified,
+      userIndex: null,
+      fabricIndex: origin?.fabricIndex ?? null,
+      sourceNode: origin?.sourceNode ?? null,
+      ...(server.features.user ? { credentials: null } : {}),
+    },
+    server.context,
   );
 }
+
+type RelockServer = {
+  readonly internal: LockInternal;
+  readonly env: Base["env"];
+  readonly agent: Base["agent"];
+  readonly state: {
+    config: LockServerConfig;
+    lockState: LockState | null;
+    doorState?: DoorLock.DoorState | null;
+    autoRelockTime?: number;
+  };
+};
 
 // UnlockWithTimeout relocks through HA once the timeout is up. The timer lives
 // in matter.js' autoRelockTimer, which its DoorLockServer stops on close, and
 // every later lock command clears or replaces it.
 function scheduleRelock(
-  server: {
-    readonly internal: { autoRelockTimer?: Timer };
-    readonly env: Base["env"];
-    readonly agent: Base["agent"];
-    readonly state: { config: LockServerConfig };
-  },
+  server: RelockServer,
   seconds = 0,
+  stillWanted: () => boolean = () => true,
 ) {
   const { internal } = server;
   internal.autoRelockTimer?.stop();
@@ -545,9 +981,163 @@ function scheduleRelock(
   const actions = server.env.get(HomeAssistantActions);
   const { entityId } = server.agent.get(HomeAssistantEntityBehavior);
   const lock = server.state.config.lock(void 0, server.agent);
-  internal.autoRelockTimer = Time.getTimer("relock", Seconds(seconds), () =>
-    actions.call(lock, entityId),
+  const relock = () => {
+    if (!stillWanted()) {
+      return;
+    }
+    internal.pendingOperation = {
+      type: DoorLock.LockOperationType.Lock,
+      source: DoorLock.OperationSource.Auto,
+      fabricIndex: null,
+      sourceNode: null,
+      at: Time.nowMs,
+    };
+    actions.call(lock, entityId);
+  };
+  internal.autoRelockTimer = Time.getTimer(
+    `relock of ${entityId}`,
+    Seconds(seconds),
+    relock,
   ).start();
+  internal.relockScheduledAt = Time.nowMs;
+  return internal.autoRelockTimer;
+}
+
+// With a door contact AutoRelockTime counts from the door closing, and only if
+// the door was open since the last lock. Apple writes 1 s, counted from the
+// unlock that would relock before anyone gets to open the door.
+function relockAfterClosing(server: RelockServer) {
+  const { internal, state } = server;
+  if (
+    !state.autoRelockTime ||
+    internal.doorOpenedAt === undefined ||
+    state.doorState !== DoorLock.DoorState.DoorClosed ||
+    state.lockState !== LockState.Unlocked
+  ) {
+    internal.doorRelockTimer?.stop();
+  } else if (!internal.autoRelockTimer?.isRunning) {
+    internal.doorRelockTimer = scheduleRelock(
+      server,
+      state.autoRelockTime,
+      doorRelockCheck(server),
+    );
+  }
+}
+
+// The HA registry sees changes before the Matter endpoint's debounced report,
+// so it is asked again right before the lock call.
+function doorRelockCheck({ agent, env }: RelockServer) {
+  const homeAssistant = agent.get(HomeAssistantEntityBehavior);
+  const { entityId } = homeAssistant;
+  const contactId = homeAssistant.state.mapping?.doorPositionEntity;
+  const states = env.get(EntityStateProvider);
+  const actions = env.get(HomeAssistantActions);
+  return () => {
+    const contact = contactId && states.getState(contactId)?.state;
+    const lock = states.getState(entityId)?.state;
+    if (contact !== "off" || (lock !== "unlocked" && lock !== "unlocking")) {
+      logger.debug(
+        `Relock of ${entityId} not needed, contact ${contact}, lock ${lock}`,
+      );
+      return false;
+    }
+    const unreachable = actions.available === false;
+    if (unreachable || actions.isTargetBlocked?.(entityId)) {
+      logger.warn(
+        `Could not relock ${entityId} after the door closed, ${unreachable ? "Home Assistant is not reachable" : "its last calls failed"}`,
+      );
+      return false;
+    }
+    return true;
+  };
+}
+
+function doorStateChanged(this: RelockServer, door: DoorLock.DoorState | null) {
+  if (door === DoorLock.DoorState.DoorOpen) {
+    this.internal.doorOpenedAt = Time.nowMs;
+  }
+  relockAfterClosing(this);
+}
+
+function lockStateChanged(
+  this: RelockServer,
+  next: LockState | null,
+  previous: LockState | null,
+) {
+  const { internal, state } = this;
+  if (next === LockState.Locked) {
+    internal.doorOpenedAt = undefined;
+  } else if (previous === LockState.Locked) {
+    // HA may report the unlock after the door already opened and closed. An
+    // older opening went past a locked bolt, like the inside handle of a latch,
+    // and must not relock this unlock.
+    if (state.doorState === DoorLock.DoorState.DoorOpen) {
+      internal.doorOpenedAt = Time.nowMs;
+    } else if (
+      Time.nowMs - (internal.doorOpenedAt ?? 0) >
+      PENDING_OPERATION_MS
+    ) {
+      internal.doorOpenedAt = undefined;
+    }
+  }
+  relockAfterClosing(this);
+}
+
+// Someone locked again, so the timed unlock is over.
+function stopRelockOnceLocked(this: RelockServer, next: LockState | null) {
+  const { autoRelockTimer, relockScheduledAt = 0 } = this.internal;
+  if (
+    next === LockState.Locked &&
+    // sooner it can be the late echo of a lock call sent before the unlock
+    Time.nowMs - relockScheduledAt > PENDING_OPERATION_MS
+  ) {
+    autoRelockTimer?.stop();
+  }
+}
+
+function autoRelockTimeChanged(this: RelockServer) {
+  this.internal.doorRelockTimer?.stop();
+  relockAfterClosing(this);
+}
+
+class LockBase extends Base {
+  override async initialize() {
+    await super.initialize();
+    const events = this.events as DoorLockBaseServer["events"];
+    this.reactTo(events.lockState$Changed, stopRelockOnceLocked);
+    if (!this.features.doorPositionSensor) {
+      return;
+    }
+    this.reactTo(events.doorState$Changed, doorStateChanged);
+    this.reactTo(events.lockState$Changed, lockStateChanged);
+    this.maybeReactTo(events.autoRelockTime$Changed, autoRelockTimeChanged);
+  }
+
+  override async [Symbol.asyncDispose]() {
+    const { autoRelockTimer } = this.internal;
+    if (
+      autoRelockTimer?.isRunning &&
+      this.state.lockState !== LockState.Locked
+    ) {
+      logger.warn(
+        `Endpoint closed with a pending ${autoRelockTimer.name}, it stays unlocked`,
+      );
+    }
+    await super[Symbol.asyncDispose]();
+  }
+}
+
+/** Adds the DoorPositionSensor feature and a writable AutoRelockTime. */
+export function withDoorContact<T extends ClusterBehavior.Type>(server: T): T {
+  // with() replaces the feature selection, so the present ones are repeated.
+  const features = [
+    ...server.schema.supportedFeatures,
+    "DoorPositionSensor",
+  ] as unknown as ["DoorPositionSensor"];
+  return (server as unknown as typeof Base)
+    .with(...features)
+    .enable({ attributes: { autoRelockTime: true } })
+    .set({ autoRelockTime: 0 }) as unknown as T;
 }
 
 /**
@@ -555,7 +1145,7 @@ function scheduleRelock(
  * Plain lock/unlock, no credential workflow.
  */
 // The bare matter.js DoorLockServer turns every feature on, PIN and User too.
-const PlainBase = Base.with();
+const PlainBase = LockBase.with();
 
 // biome-ignore lint/correctness/noUnusedVariables: Biome thinks this is unused, but it's used by the function below
 class LockServerBase extends PlainBase {
@@ -566,22 +1156,23 @@ class LockServerBase extends PlainBase {
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
     this.reactTo(homeAssistant.onChange, this.update, { lock: true });
+    this.reactTo(homeAssistant.events.actionFailed, dropPendingOperation);
   }
 
   private update(entity: HomeAssistantEntityInformation) {
     if (!entity.state || !entity.state.attributes) {
       return;
     }
-    applyPatchState(
-      this.state,
-      plainLockState(this.state.config, entity, this.agent),
-    );
+    const previous = this.state.lockState;
+    applyPatchState(this.state, plainLockState(this.state, entity, this.agent));
+    reportLockOperation(this, previous, entity.state.state);
   }
 
   override lockDoor() {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const action = this.state.config.lock(void 0, this.agent);
     homeAssistant.callAction(action);
+    expectLockOperation(this, DoorLock.LockOperationType.Lock);
     scheduleRelock(this);
   }
 
@@ -589,12 +1180,15 @@ class LockServerBase extends PlainBase {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const action = this.state.config.unlock(void 0, this.agent);
     homeAssistant.callAction(action);
+    expectLockOperation(this, DoorLock.LockOperationType.Unlock);
     scheduleRelock(this);
+    relockAfterClosing(this);
   }
 
   override unlockWithTimeout(request: DoorLock.UnlockWithTimeoutRequest) {
     this.unlockDoor();
     scheduleRelock(this, request.timeout);
+    relockAfterClosing(this);
   }
 }
 
@@ -605,12 +1199,26 @@ namespace LockServerBase {
 }
 
 function plainLockState(
-  config: LockServerConfig,
+  { config, lockState }: RelockServer["state"],
   entity: HomeAssistantEntityInformation,
   agent: Base["agent"],
 ) {
+  const contactId = agent.get(HomeAssistantEntityBehavior).state.mapping
+    ?.doorPositionEntity;
+  const contactState = contactId
+    ? agent.env.maybeGet(EntityStateProvider)?.getState(contactId)?.state
+    : undefined;
+  const doorState =
+    contactState === "on"
+      ? DoorLock.DoorState.DoorOpen
+      : contactState === "off"
+        ? DoorLock.DoorState.DoorClosed
+        : null;
+  // The bolt can still jam, so the last state stays until HA confirms the lock.
+  const held = entity.state.state === "locking" ? lockState : null;
   return {
-    lockState: config.getLockState(entity.state, agent),
+    lockState: held ?? config.getLockState(entity.state, agent),
+    ...(contactId && { doorState }),
     lockType: DoorLock.LockType.DeadBolt,
     operatingMode: DoorLock.OperatingMode.Normal,
     actuatorEnabled: true,
@@ -631,7 +1239,7 @@ function plainLockState(
 // Unbolting without PIN for locks with HA's OPEN feature and lockWithoutPin
 // set (#418). Unlock opens the latch and unbolt only unlocks, like the PIN
 // variant.
-const UnboltBase = Base.with("Unbolting");
+const UnboltBase = LockBase.with("Unbolting");
 
 // biome-ignore lint/correctness/noUnusedVariables: used by the factory below
 class LockServerWithUnboltBase extends UnboltBase {
@@ -642,21 +1250,22 @@ class LockServerWithUnboltBase extends UnboltBase {
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
     this.reactTo(homeAssistant.onChange, this.update, { lock: true });
+    this.reactTo(homeAssistant.events.actionFailed, dropPendingOperation);
   }
 
   private update(entity: HomeAssistantEntityInformation) {
     if (!entity.state || !entity.state.attributes) {
       return;
     }
-    applyPatchState(
-      this.state,
-      plainLockState(this.state.config, entity, this.agent),
-    );
+    const previous = this.state.lockState;
+    applyPatchState(this.state, plainLockState(this.state, entity, this.agent));
+    reportLockOperation(this, previous, entity.state.state);
   }
 
   override lockDoor() {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     homeAssistant.callAction(this.state.config.lock(void 0, this.agent));
+    expectLockOperation(this, DoorLock.LockOperationType.Lock);
     scheduleRelock(this);
   }
 
@@ -668,18 +1277,23 @@ class LockServerWithUnboltBase extends UnboltBase {
         ? unlatch(void 0, this.agent)
         : this.state.config.unlock(void 0, this.agent),
     );
+    expectLockOperation(this, DoorLock.LockOperationType.Unlock);
     scheduleRelock(this);
+    relockAfterClosing(this);
   }
 
   override unlockWithTimeout(request: DoorLock.UnlockWithTimeoutRequest) {
     this.unlockDoor();
     scheduleRelock(this, request.timeout);
+    relockAfterClosing(this);
   }
 
   override unboltDoor() {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     homeAssistant.callAction(this.state.config.unlock(void 0, this.agent));
+    expectLockOperation(this, DoorLock.LockOperationType.Unlock);
     scheduleRelock(this);
+    relockAfterClosing(this);
   }
 }
 
@@ -727,10 +1341,11 @@ function pinLockState(
 ) {
   const homeAssistant = server.agent.get(HomeAssistantEntityBehavior);
   const pinLengths = effectivePinCodeLengths(homeAssistant.state.mapping);
+  const capacity = pinSlotCapacity(homeAssistant);
   return {
-    ...plainLockState(server.state.config, entity, server.agent),
-    numberOfPinUsersSupported: 1,
-    numberOfTotalUsersSupported: 1,
+    ...plainLockState(server.state, entity, server.agent),
+    numberOfPinUsersSupported: capacity,
+    numberOfTotalUsersSupported: capacity,
     numberOfCredentialsSupportedPerUser: 1,
     maxPinCodeLength: pinLengths.max,
     minPinCodeLength: pinLengths.min,
@@ -754,54 +1369,62 @@ async function assertRemotePin(
   if (!pinIsRequired(server.env, homeAssistant)) {
     return undefined;
   }
-  const { internal } = server;
-  if (
-    internal.lockoutEndsAt !== undefined &&
-    Time.nowMs < internal.lockoutEndsAt
-  ) {
-    logger.info(`${operation} REJECTED for ${entityId} - wrong code lockout`);
+  // Serialized, or parallel wrong codes all pass the lockout check before one is counted.
+  return server.env.get(LockCredentialStorage).exclusive(entityId, async () => {
+    const { internal } = server;
+    if (
+      internal.lockoutEndsAt !== undefined &&
+      Time.nowMs < internal.lockoutEndsAt
+    ) {
+      logger.info(`${operation} REJECTED for ${entityId} - wrong code lockout`);
+      throw new StatusResponseError(
+        "Lock operations are ignored during the wrong code lockout",
+        StatusCode.Failure,
+      );
+    }
+    const pin = pinCode ? new TextDecoder().decode(pinCode) : undefined;
+    if (
+      pin !== undefined &&
+      (await verifyStoredPinHelper(
+        server.env,
+        entityId,
+        pin,
+        pinSlotCapacity(homeAssistant),
+      ))
+    ) {
+      internal.wrongCodeCount = 0;
+      logger.debug(`${operation} PIN verified for ${entityId}`);
+      return pin;
+    }
+    logger.info(
+      `${operation} REJECTED for ${entityId} - ${pin === undefined ? "no PIN provided" : "invalid PIN"}`,
+    );
+    // A missing PIN counts as a wrong one, as in matter.js.
+    const { wrongCodeEntryLimit, userCodeTemporaryDisableTime } = server.state;
+    if (
+      wrongCodeEntryLimit !== undefined &&
+      userCodeTemporaryDisableTime !== undefined &&
+      ++internal.wrongCodeCount >= wrongCodeEntryLimit
+    ) {
+      internal.wrongCodeCount = 0;
+      internal.lockoutEndsAt = Timestamp(
+        Time.nowMs + Seconds(userCodeTemporaryDisableTime),
+      );
+      server.events.doorLockAlarm.emit(
+        { alarmCode: DoorLock.AlarmCode.WrongCodeEntryLimit },
+        server.context,
+      );
+    }
     throw new StatusResponseError(
-      "Lock operations are ignored during the wrong code lockout",
+      pin === undefined
+        ? "PIN code required for remote operation"
+        : "Invalid PIN code",
       StatusCode.Failure,
     );
-  }
-  const pin = pinCode ? new TextDecoder().decode(pinCode) : undefined;
-  if (
-    pin !== undefined &&
-    (await verifyStoredPinHelper(server.env, entityId, pin))
-  ) {
-    internal.wrongCodeCount = 0;
-    logger.debug(`${operation} PIN verified for ${entityId}`);
-    return pin;
-  }
-  logger.info(
-    `${operation} REJECTED for ${entityId} - ${pin === undefined ? "no PIN provided" : "invalid PIN"}`,
-  );
-  // A missing PIN counts as a wrong one, as in matter.js.
-  const { wrongCodeEntryLimit, userCodeTemporaryDisableTime } = server.state;
-  if (
-    wrongCodeEntryLimit !== undefined &&
-    userCodeTemporaryDisableTime !== undefined &&
-    ++internal.wrongCodeCount >= wrongCodeEntryLimit
-  ) {
-    internal.wrongCodeCount = 0;
-    internal.lockoutEndsAt = Timestamp(
-      Time.nowMs + Seconds(userCodeTemporaryDisableTime),
-    );
-    server.events.doorLockAlarm.emit(
-      { alarmCode: DoorLock.AlarmCode.WrongCodeEntryLimit },
-      server.context,
-    );
-  }
-  throw new StatusResponseError(
-    pin === undefined
-      ? "PIN code required for remote operation"
-      : "Invalid PIN code",
-    StatusCode.Failure,
-  );
+  });
 }
 
-const PinCredentialBase = Base.with(
+const PinCredentialBase = LockBase.with(
   "User",
   "PinCredential",
   "CredentialOverTheAirAccess",
@@ -814,6 +1437,9 @@ const PinCredentialBase = Base.with(
 });
 
 class LockServerWithPinBase extends PinCredentialBase {
+  static override readonly schema = credentialResponseSchema(
+    PinCredentialBase.schema,
+  );
   declare state: LockServerWithPinBase.State;
 
   override async initialize() {
@@ -822,6 +1448,7 @@ class LockServerWithPinBase extends PinCredentialBase {
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
     this.reactTo(homeAssistant.onChange, this.update, { lock: true });
+    this.reactTo(homeAssistant.events.actionFailed, dropPendingOperation);
     this.reactToCredentialChanges();
   }
 
@@ -849,7 +1476,9 @@ class LockServerWithPinBase extends PinCredentialBase {
     if (!entity.state || !entity.state.attributes) {
       return;
     }
+    const previous = this.state.lockState;
     applyPatchState(this.state, pinLockState(this, entity));
+    reportLockOperation(this, previous, entity.state.state);
   }
 
   override lockDoor(request: DoorLock.LockDoorRequest) {
@@ -872,6 +1501,7 @@ class LockServerWithPinBase extends PinCredentialBase {
     }
 
     homeAssistant.callAction(action);
+    expectLockOperation(this, DoorLock.LockOperationType.Lock);
     scheduleRelock(this);
   }
 
@@ -890,12 +1520,15 @@ class LockServerWithPinBase extends PinCredentialBase {
     }
 
     homeAssistant.callAction(action);
+    expectLockOperation(this, DoorLock.LockOperationType.Unlock);
     scheduleRelock(this);
+    relockAfterClosing(this);
   }
 
   override async unlockWithTimeout(request: DoorLock.UnlockWithTimeoutRequest) {
     await this.unlockDoor(request);
     scheduleRelock(this, request.timeout);
+    relockAfterClosing(this);
   }
 
   override getUser(request: DoorLock.GetUserRequest): DoorLock.GetUserResponse {
@@ -904,6 +1537,7 @@ class LockServerWithPinBase extends PinCredentialBase {
       this.env,
       homeAssistant.entityId,
       request.userIndex,
+      pinSlotCapacity(homeAssistant),
     );
   }
 
@@ -914,6 +1548,9 @@ class LockServerWithPinBase extends PinCredentialBase {
       homeAssistant.entityId,
       request,
       this.context.fabric,
+      pinSlotCapacity(homeAssistant),
+      callerFabricId(this),
+      passthroughOf(homeAssistant),
     );
   }
 
@@ -923,7 +1560,8 @@ class LockServerWithPinBase extends PinCredentialBase {
       this.env,
       homeAssistant.entityId,
       request,
-      usercodePassthroughFrom(homeAssistant),
+      passthroughOf(homeAssistant),
+      pinSlotCapacity(homeAssistant),
     );
   }
 
@@ -937,7 +1575,9 @@ class LockServerWithPinBase extends PinCredentialBase {
       request,
       this.context.fabric,
       effectivePinCodeLengths(homeAssistant.state.mapping),
-      usercodePassthroughFrom(homeAssistant),
+      passthroughOf(homeAssistant),
+      pinSlotCapacity(homeAssistant),
+      callerFabricId(this),
     );
   }
 
@@ -949,6 +1589,7 @@ class LockServerWithPinBase extends PinCredentialBase {
       this.env,
       homeAssistant.entityId,
       request,
+      pinSlotCapacity(homeAssistant),
     );
   }
 
@@ -960,7 +1601,8 @@ class LockServerWithPinBase extends PinCredentialBase {
       this.env,
       homeAssistant.entityId,
       request,
-      usercodePassthroughFrom(homeAssistant),
+      passthroughOf(homeAssistant),
+      pinSlotCapacity(homeAssistant),
     );
   }
 }
@@ -995,7 +1637,7 @@ export function LockServerWithPin(config: LockServerConfig) {
  * Unlock pulls the latch (lock.open), unbolt just retracts the bolt
  * (lock.unlock). Apple Home only sends unlock, so it always unlatches (#514).
  */
-const PinCredentialUnboltBase = Base.with(
+const PinCredentialUnboltBase = LockBase.with(
   "User",
   "PinCredential",
   "CredentialOverTheAirAccess",
@@ -1009,6 +1651,9 @@ const PinCredentialUnboltBase = Base.with(
 });
 
 class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
+  static override readonly schema = credentialResponseSchema(
+    PinCredentialUnboltBase.schema,
+  );
   declare state: LockServerWithPinAndUnboltBase.State;
 
   override async initialize() {
@@ -1017,6 +1662,7 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
     this.update(homeAssistant.entity);
     this.reactTo(homeAssistant.onChange, this.update, { lock: true });
+    this.reactTo(homeAssistant.events.actionFailed, dropPendingOperation);
     this.reactToCredentialChanges();
   }
 
@@ -1044,7 +1690,9 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
     if (!entity.state || !entity.state.attributes) {
       return;
     }
+    const previous = this.state.lockState;
     applyPatchState(this.state, pinLockState(this, entity));
+    reportLockOperation(this, previous, entity.state.state);
   }
 
   override lockDoor(request: DoorLock.LockDoorRequest) {
@@ -1059,6 +1707,7 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       action.data = { ...action.data, code: providedPin };
     }
     homeAssistant.callAction(action);
+    expectLockOperation(this, DoorLock.LockOperationType.Lock);
     scheduleRelock(this);
   }
 
@@ -1079,12 +1728,15 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       action.data = { ...action.data, code: pin };
     }
     homeAssistant.callAction(action);
+    expectLockOperation(this, DoorLock.LockOperationType.Unlock);
     scheduleRelock(this);
+    relockAfterClosing(this);
   }
 
   override async unlockWithTimeout(request: DoorLock.UnlockWithTimeoutRequest) {
     await this.unlockDoor(request);
     scheduleRelock(this, request.timeout);
+    relockAfterClosing(this);
   }
 
   override async unboltDoor(request: DoorLock.UnboltDoorRequest) {
@@ -1100,7 +1752,9 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       action.data = { ...action.data, code: pin };
     }
     homeAssistant.callAction(action);
+    expectLockOperation(this, DoorLock.LockOperationType.Unlock);
     scheduleRelock(this);
+    relockAfterClosing(this);
   }
 
   override getUser(request: DoorLock.GetUserRequest): DoorLock.GetUserResponse {
@@ -1109,6 +1763,7 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       this.env,
       homeAssistant.entityId,
       request.userIndex,
+      pinSlotCapacity(homeAssistant),
     );
   }
 
@@ -1119,6 +1774,9 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       homeAssistant.entityId,
       request,
       this.context.fabric,
+      pinSlotCapacity(homeAssistant),
+      callerFabricId(this),
+      passthroughOf(homeAssistant),
     );
   }
 
@@ -1128,7 +1786,8 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       this.env,
       homeAssistant.entityId,
       request,
-      usercodePassthroughFrom(homeAssistant),
+      passthroughOf(homeAssistant),
+      pinSlotCapacity(homeAssistant),
     );
   }
 
@@ -1142,7 +1801,9 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       request,
       this.context.fabric,
       effectivePinCodeLengths(homeAssistant.state.mapping),
-      usercodePassthroughFrom(homeAssistant),
+      passthroughOf(homeAssistant),
+      pinSlotCapacity(homeAssistant),
+      callerFabricId(this),
     );
   }
 
@@ -1154,6 +1815,7 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       this.env,
       homeAssistant.entityId,
       request,
+      pinSlotCapacity(homeAssistant),
     );
   }
 
@@ -1165,7 +1827,8 @@ class LockServerWithPinAndUnboltBase extends PinCredentialUnboltBase {
       this.env,
       homeAssistant.entityId,
       request,
-      usercodePassthroughFrom(homeAssistant),
+      passthroughOf(homeAssistant),
+      pinSlotCapacity(homeAssistant),
     );
   }
 }

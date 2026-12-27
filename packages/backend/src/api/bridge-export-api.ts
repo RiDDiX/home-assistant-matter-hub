@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   BridgeData,
   BridgeExportData,
@@ -11,20 +12,21 @@ import type {
 import {
   BRIDGE_EXPORT_VERSION,
   HomeAssistantMatcherType,
-  updateBridgeRequestSchema,
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
-import { Ajv } from "ajv";
 import express from "express";
 import type { BridgeService } from "../services/bridges/bridge-service.js";
-import type { BridgeStorage } from "../services/storage/bridge-storage.js";
+import {
+  type BridgeStorage,
+  validateBridgeConfig,
+} from "../services/storage/bridge-storage.js";
 
 const logger = Logger.get("BridgeExportApi");
-const ajv = new Ajv();
 
 type LegacyMatcher = string | HomeAssistantMatcher;
 
 interface LegacyFilter {
+  includeMode?: HomeAssistantFilter["includeMode"];
   include?: LegacyMatcher[];
   exclude?: LegacyMatcher[];
 }
@@ -63,14 +65,21 @@ function migrateFilter(legacyFilter?: LegacyFilter): HomeAssistantFilter {
   };
 
   return {
+    includeMode: legacyFilter.includeMode,
     include: (legacyFilter.include || []).map(migrateMatcher),
     exclude: (legacyFilter.exclude || []).map(migrateMatcher),
   };
 }
 
-function migrateBridge(legacy: LegacyBridgeData): BridgeData {
+function migrateBridge(legacy: LegacyBridgeData, index: number): BridgeData {
   return {
-    id: legacy.id || crypto.randomUUID(),
+    // Legacy exports have no IDs, but selection needs a stable ID from bridge preview to import.
+    id:
+      legacy.id ||
+      createHash("sha256")
+        .update(JSON.stringify([index, legacy]))
+        .digest("hex")
+        .slice(0, 32),
     name: legacy.name,
     port: legacy.port,
     filter: migrateFilter(legacy.filter),
@@ -109,9 +118,12 @@ function migrateExportData(data: LegacyExportData): {
   const needsMigration = !hasVersion || data.version === 0;
   const sourceVersion = hasVersion ? `v${data.version}` : "legacy (pre-v1)";
 
-  const migratedBridges = data.bridges!.map((b: LegacyBridgeData) =>
-    migrateBridge(b),
-  );
+  const migratedBridges = data.bridges!.map(migrateBridge);
+  const ids = new Set<string>();
+  for (const { id } of migratedBridges) {
+    if (ids.has(id)) throw new Error(`Duplicate bridge id: ${id}`);
+    ids.add(id);
+  }
 
   return {
     exportData: {
@@ -225,15 +237,11 @@ export function bridgeExportApi(
             continue;
           }
 
-          const { basicInformation: _, ...config } = bridge;
-          if (!ajv.validate(updateBridgeRequestSchema, config)) {
-            // oneOf matchers repeat the same message once per branch
-            const messages = (ajv.errors ?? []).map(
-              (e) => `${e.instancePath || "/"}: ${e.message}`,
-            );
-            throw new Error([...new Set(messages)].join("; "));
-          }
-          await bridgeService.importBridge(bridge);
+          validateBridgeConfig(bridge);
+          await bridgeService.importBridge(
+            bridge,
+            options.overwriteExisting === true,
+          );
           imported++;
         } catch (e) {
           errors.push({

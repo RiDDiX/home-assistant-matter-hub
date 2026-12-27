@@ -48,6 +48,7 @@ async function serve(
     anonymous = false,
     allowedHosts = [] as string[],
     basePath = "/",
+    webUiDist = undefined as string | undefined,
   } = {},
 ) {
   cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
@@ -68,6 +69,7 @@ async function serve(
     stub,
     stub,
     stub,
+    stub,
     settings as never,
     stub,
     {
@@ -77,6 +79,7 @@ async function serve(
       version: "test",
       storageLocation: dir,
       basePath,
+      webUiDist,
       auth: stored || anonymous ? undefined : auth,
     },
   );
@@ -345,6 +348,43 @@ describe("WebApi auth", () => {
     expect(malformed.status).toBe(400);
     expect(malformed.headers.get("content-type")).toMatch(/json/);
     expect(await malformed.json()).toHaveProperty("error");
+  });
+
+  it("answers an unknown api path with 404 instead of the web UI", async () => {
+    const webUiDist = mkdtempSync(join(tmpdir(), "hamh-web-ui-"));
+    cleanup.push(async () => rmSync(webUiDist, { recursive: true }));
+    writeFileSync(join(webUiDist, "index.html"), "<html></html>");
+    const host = await serve(undefined, { webUiDist });
+    const authorization = basic("admin", "secret");
+    for (const path of ["/api/nope", "/api/health/nope", "/api"]) {
+      const res = await fetch(`http://${host}${path}`, {
+        headers: { authorization },
+      });
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: "Not found" });
+    }
+    expect(await get(host, "/api/settings/auth", authorization)).toBe(200);
+    expect(await get(host, "/bridges/b1", authorization)).toBe(200);
+  });
+
+  it.each([
+    ["PUT", "settings/recovery"],
+    ["PUT", "lock-credentials/lock.front"],
+    ["POST", "device-images/resolve"],
+    ["POST", "mapping-profiles/import/preview/b1"],
+    ["POST", "mapping-profiles/import/apply/b1"],
+    ["POST", "plugins/install"],
+    ["POST", "plugins/uninstall"],
+    ["POST", "plugins/install-local"],
+  ])("answers %s %s without a JSON body with 400", async (method, path) => {
+    const host = await serve();
+    const res = await fetch(`http://${host}/api/${path}`, {
+      method,
+      headers: { authorization: basic("admin", "secret") },
+      body: "{}",
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toHaveProperty("error");
   });
 
   it("lets only loopback probes skip the whitelist", () => {

@@ -20,7 +20,11 @@ import Typography from "@mui/material/Typography";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { collectLeafEndpoints } from "../endpoints/collect-leaf-endpoints";
-import { getEndpointName } from "../endpoints/EndpointName";
+import {
+  EntityContext,
+  getEndpointDeviceName,
+  getEndpointDisplayName,
+} from "../endpoints/EndpointName";
 
 interface HaEntityState {
   entity?: {
@@ -44,6 +48,8 @@ interface PowerSourceState {
 
 interface EntityDiagnostic {
   name: string;
+  deviceName?: string;
+  areaName?: string;
   entityId: string;
   haState: string;
   isUnavailable: boolean;
@@ -99,7 +105,9 @@ const extractDiagnostics = (
   }
 
   return {
-    name: getEndpointName(endpoint.state) ?? endpoint.id.local,
+    name: getEndpointDisplayName(endpoint),
+    deviceName: getEndpointDeviceName(endpoint),
+    areaName: endpoint.areaName,
     entityId,
     haState,
     isUnavailable,
@@ -225,6 +233,12 @@ export const DiagnosticsCard = ({ devices }: DiagnosticsCardProps) => {
                 >
                   {d.entityId}
                 </Typography>
+                <EntityContext
+                  name={d.name}
+                  deviceName={d.deviceName}
+                  areaName={d.areaName}
+                  sx={{ minWidth: 0 }}
+                />
                 <Chip
                   label={d.haState}
                   size="small"
@@ -259,9 +273,14 @@ export const DiagnosticsCard = ({ devices }: DiagnosticsCardProps) => {
                     ) : (
                       <BatteryFullIcon color="success" sx={{ fontSize: 16 }} />
                     )}
-                    <Typography variant="body2" sx={{ flexGrow: 1 }}>
-                      {d.name}
-                    </Typography>
+                    <Typography variant="body2">{d.name}</Typography>
+                    <EntityContext
+                      name={d.name}
+                      deviceName={d.deviceName}
+                      areaName={d.areaName}
+                      sx={{ minWidth: 0 }}
+                    />
+                    <Box sx={{ flexGrow: 1 }} />
                     <Typography variant="body2" fontWeight="medium">
                       {d.batteryPercent}%{d.isCharging ? " ⚡" : ""}
                     </Typography>
@@ -295,6 +314,12 @@ export const DiagnosticsCard = ({ devices }: DiagnosticsCardProps) => {
                 <Typography variant="body2" fontWeight="medium" noWrap>
                   {d.name}
                 </Typography>
+                <EntityContext
+                  name={d.name}
+                  deviceName={d.deviceName}
+                  areaName={d.areaName}
+                  sx={{ minWidth: 0 }}
+                />
                 <Stack direction="row" spacing={0.5} sx={{ ml: "auto" }}>
                   {d.autoMappings.map((m) => (
                     <Tooltip key={m.label} title={m.entity}>

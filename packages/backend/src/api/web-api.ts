@@ -9,6 +9,7 @@ import { Service } from "../core/ioc/service.js";
 import type { BackupService } from "../services/backup/backup-service.js";
 import type { BridgeService } from "../services/bridges/bridge-service.js";
 import { DiagnosticService } from "../services/diagnostics/diagnostic-service.js";
+import type { HomeAssistantActions } from "../services/home-assistant/home-assistant-actions.js";
 import type { HomeAssistantClient } from "../services/home-assistant/home-assistant-client.js";
 import type { HomeAssistantRegistry } from "../services/home-assistant/home-assistant-registry.js";
 import type { AppSettingsStorage } from "../services/storage/app-settings-storage.js";
@@ -81,6 +82,7 @@ export class WebApi extends Service {
     private readonly mappingStorage: EntityMappingStorage,
     private readonly identityStorage: EntityIdentityStorage,
     private readonly lockCredentialStorage: LockCredentialStorage,
+    private readonly haActions: HomeAssistantActions,
     private readonly settingsStorage: AppSettingsStorage,
     private readonly backupService: BackupService,
     private readonly props: WebApiProps,
@@ -133,11 +135,7 @@ export class WebApi extends Service {
       )
       .use(
         "/entity-mappings",
-        entityMappingApi(
-          this.mappingStorage,
-          this.identityStorage,
-          this.bridgeService,
-        ),
+        entityMappingApi(this.mappingStorage, this.bridgeService),
       )
       .use(
         "/mapping-profiles",
@@ -145,10 +143,18 @@ export class WebApi extends Service {
       )
       .use(
         "/lock-credentials",
-        lockCredentialApi(this.lockCredentialStorage, (entityId) =>
-          this.bridgeStorage.bridges.flatMap(
-            (b) => this.mappingStorage.getMapping(b.id, entityId) ?? [],
-          ),
+        lockCredentialApi(
+          this.lockCredentialStorage,
+          this.haActions,
+          (entityId) =>
+            this.bridgeStorage.bridges.flatMap(
+              (b) => this.mappingStorage.getMapping(b.id, entityId) ?? [],
+            ),
+          // a lock on several bridges: the first that names it
+          (entityId) =>
+            this.bridgeService.bridges
+              .map((b) => b.entityNames(entityId))
+              .find((names) => names.name) ?? {},
         ),
       )
       .use(
@@ -200,6 +206,7 @@ export class WebApi extends Service {
           this.logger,
           this.props.mdnsInterface,
           this.props.mdnsIpv4 ?? true,
+          this.mappingStorage,
         ),
       )
       .use(
@@ -228,7 +235,11 @@ export class WebApi extends Service {
           this.props.mdnsInterface,
           this.props.mdnsIpv4 ?? true,
         ),
-      );
+      )
+      // otherwise the web UI answers an unknown path with 200 and its page
+      .use((_req, res) => {
+        res.status(404).json({ error: "Not found" });
+      });
 
     const proxyPrefix = supportProxyPrefix(this.log);
     const middlewares: express.Handler[] = [
@@ -368,9 +379,10 @@ export class WebApi extends Service {
       this.allowsAnonymousAdminRemotely(req) ||
       !guarded(req)
         ? next()
-        : res
-            .status(403)
-            .json({ error: "Set a login to use this from this connection" });
+        : res.status(403).json({
+            error:
+              "Set a login under Settings to use this from this address. The Home Assistant sidebar does not need one.",
+          });
   }
 
   private allowsAnonymousAdminRemotely(req: http.IncomingMessage): boolean {

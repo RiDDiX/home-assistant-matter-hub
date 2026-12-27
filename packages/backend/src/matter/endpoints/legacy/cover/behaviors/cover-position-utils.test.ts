@@ -1,6 +1,6 @@
 import type { BridgeFeatureFlags } from "@home-assistant-matter-hub/common";
 import { describe, expect, it } from "vitest";
-import { adjustPosition } from "./cover-position-utils.js";
+import { adjustPosition, coverPercent } from "./cover-position-utils.js";
 
 describe("adjustPosition", () => {
   it("inverts by default (no flags)", () => {
@@ -72,5 +72,40 @@ describe("adjustPosition", () => {
         expect(adjustPosition(adjustPosition(pos, flags), flags)).toBe(pos);
       }
     }
+  });
+});
+
+describe("coverPercent", () => {
+  it("returns a position within 0..100 as it is", () => {
+    expect(coverPercent("open", 0)).toBe(0);
+    expect(coverPercent("open", 50)).toBe(50);
+    expect(coverPercent("closed", 66.7)).toBe(66.7);
+    expect(coverPercent("closed", 100)).toBe(100);
+  });
+
+  it("treats a position outside 0..100 as missing (Shelly Gen1 reports -1)", () => {
+    expect(coverPercent("open", -1)).toBe(100);
+    expect(coverPercent("closed", -1)).toBe(0);
+    expect(coverPercent("open", 101)).toBe(100);
+    expect(coverPercent("closed", 101)).toBe(0);
+  });
+
+  it("treats a position that is no finite number as missing", () => {
+    for (const position of [null, undefined, Number.NaN, Infinity, "50"]) {
+      expect(coverPercent("open", position)).toBe(100);
+      expect(coverPercent("closed", position)).toBe(0);
+    }
+  });
+
+  it("has no percent while a cover without a valid position moves", () => {
+    expect(coverPercent("opening", -1)).toBeUndefined();
+    expect(coverPercent("closing", null)).toBeUndefined();
+    expect(coverPercent("unknown")).toBeUndefined();
+  });
+
+  it("takes the first valid position of several", () => {
+    expect(coverPercent("open", -1, 30)).toBe(30);
+    expect(coverPercent("open", 40, 30)).toBe(40);
+    expect(coverPercent("closed", 101, null)).toBe(0);
   });
 });

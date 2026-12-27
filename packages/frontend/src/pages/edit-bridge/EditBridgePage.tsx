@@ -1,4 +1,5 @@
 import type { BridgeConfig } from "@home-assistant-matter-hub/common";
+import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import CircularProgress from "@mui/material/CircularProgress";
 import Stack from "@mui/material/Stack";
@@ -24,7 +25,7 @@ export const EditBridgePage = () => {
   const navigate = useNavigate();
 
   const { bridgeId } = useParams() as { bridgeId: string };
-  const { content: bridge, isLoading } = useBridge(bridgeId);
+  const { content: bridge, isLoading, error } = useBridge(bridgeId);
   const usedPorts = useUsedPorts();
   const updateBridge = useUpdateBridge();
 
@@ -50,6 +51,15 @@ export const EditBridgePage = () => {
         notifications.show({ message: err.message, severity: "error" }),
       );
   };
+
+  if (!usedPorts && error) {
+    return (
+      <Alert severity="error">
+        {t("bridge.couldNotLoad")}
+        {error.message ? `: ${error.message}` : ""}
+      </Alert>
+    );
+  }
 
   // a background reload must not remount the editor and drop unsaved edits
   if (!usedPorts || (!bridge && isLoading)) {

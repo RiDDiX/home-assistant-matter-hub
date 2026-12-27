@@ -67,6 +67,8 @@ export function EntityAutocomplete({
     fetchEntities(initialValueRef.current);
   }, [fetchEntities]);
 
+  useEffect(() => () => clearTimeout(debounceRef.current), []);
+
   const handleInputChange = useCallback(
     (_: unknown, newInput: string, reason: string) => {
       setInputValue(newInput);

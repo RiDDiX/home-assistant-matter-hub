@@ -124,6 +124,8 @@ const BINARY_COVER = 1 + 2 + 8; // 11
 interface Fixture {
   supportedFeatures?: number;
   haTiltPosition?: number;
+  // assumed_state covers report no position at all
+  noPosition?: boolean;
 }
 
 let seq = 0;
@@ -140,8 +142,11 @@ function coverEntity(
     attributes: {
       friendly_name: "Blind",
       supported_features: fixture.supportedFeatures ?? LIFT_WITH_POSITION,
-      current_position: haPosition,
-      ...(fixture.haTiltPosition != null
+      // HA drops the position attributes of an unavailable entity
+      ...(stateStr === "unavailable" || fixture.noPosition
+        ? {}
+        : { current_position: haPosition }),
+      ...(fixture.haTiltPosition != null && stateStr !== "unavailable"
         ? { current_tilt_position: fixture.haTiltPosition }
         : {}),
     },
@@ -1022,6 +1027,222 @@ describe("slider moved back to the current position", () => {
     await goToLift(endpoint, 5000);
 
     expect(cap.ops).toEqual([Closing]);
+    await delay(500);
+    // the moving cover has to be told to stop there
+    expect(calls.map((c) => c.data)).toEqual([
+      { position: 40 },
+      { position: 50 },
+    ]);
+  });
+
+  it("x3: lift back to current while HA reports the move dispatches it", async () => {
+    const endpoint = await mount("open", 100); // stored 0
+    await goToLift(endpoint, 8000);
+    await delay(500);
+    await drive(endpoint, "closing", 60); // stored 4000, heading for 8000
+    calls.length = 0;
+
+    await goToLift(endpoint, 4000);
+    await delay(500);
+
+    expect(calls.map((c) => c.data)).toEqual([{ position: 60 }]);
+  });
+
+  it("x4: lift back to current with a newer target still pending dispatches it", async () => {
+    const endpoint = await mount("open", 50);
+    calls.length = 0;
+
+    await goToLift(endpoint, 6000);
+    await delay(500); // dispatched, the cover is moving
+    await goToLift(endpoint, 7000); // pending only
+    await goToLift(endpoint, 5000);
+    await delay(500);
+
+    expect(calls.map((c) => c.data)).toEqual([
+      { position: 40 },
+      { position: 50 },
+    ]);
+  });
+
+  it("x5: a target equal to the position at rest sends nothing", async () => {
+    const endpoint = await mount("open", 50);
+    const cap = subscribe(endpoint);
+    calls.length = 0;
+
+    await goToLift(endpoint, 5000);
+    await delay(500);
+
+    expect(calls).toEqual([]);
+    expect(cap.ops).toEqual([]);
+  });
+
+  it("y2: tilt back to current after dispatch dispatches it", async () => {
+    const endpoint = await mount("open", 50, undefined, {
+      supportedFeatures: LIFT_AND_TILT_WITH_POSITION,
+      haTiltPosition: 50,
+    });
+    calls.length = 0;
+
+    await goToTilt(endpoint, 6000);
+    await delay(500);
+    await goToTilt(endpoint, 5000);
+    await delay(500);
+
+    expect(calls.map((c) => c.data)).toEqual([
+      { tilt_position: 40 },
+      { tilt_position: 50 },
+    ]);
+  });
+});
+
+// A tilt-only cover routes the lift leg of UpOrOpen / DownOrClose to the tilt
+// services (#350), so the tilt leg sent the same service again. KNX style
+// actuators read the second one as a stop (#246).
+describe("tilt-only cover open and close", () => {
+  const TILT_ONLY = 16 + 32 + 64 + 128; // 240, SwitchBot Blind Tilt
+  const SET_TILT_POSITION_ONLY = 128;
+
+  it("sends one tilt service per command", async () => {
+    const endpoint = await mount("open", 0, undefined, {
+      supportedFeatures: TILT_ONLY,
+      haTiltPosition: 50,
+    });
+    calls.length = 0;
+
+    await upOrOpen(endpoint);
+    expect(state(endpoint).targetPositionTiltPercent100ths).toBe(
+      state(endpoint).currentPositionTiltPercent100ths,
+    );
+    await downOrClose(endpoint);
+
+    expect(calls.map((c) => c.action)).toEqual([
+      "cover.open_cover_tilt",
+      "cover.close_cover_tilt",
+    ]);
+  });
+
+  it("sends one tilt position per command without the tilt services", async () => {
+    const endpoint = await mount("open", 0, undefined, {
+      supportedFeatures: SET_TILT_POSITION_ONLY,
+      haTiltPosition: 50,
+    });
+    calls.length = 0;
+
+    await upOrOpen(endpoint);
+    await downOrClose(endpoint);
+
+    expect(calls.map((c) => c.data)).toEqual([
+      { tilt_position: 100 },
+      { tilt_position: 0 },
+    ]);
+  });
+
+  it("keeps both services on a cover with lift and tilt", async () => {
+    const endpoint = await mount("open", 50, undefined, {
+      supportedFeatures: LIFT_AND_TILT_WITH_POSITION,
+      haTiltPosition: 50,
+    });
+    calls.length = 0;
+
+    await upOrOpen(endpoint);
+
+    expect(calls.map((c) => c.action)).toEqual([
+      "cover.open_cover",
+      "cover.open_cover_tilt",
+    ]);
+  });
+});
+
+// HA drops the position attributes of an unavailable entity. Reporting null
+// lost the position, and a move in progress kept its Opening/Closing with
+// nothing left to clear it.
+describe("unavailable cover", () => {
+  it("keeps the last positions and reports Stopped", async () => {
+    const endpoint = await mount("open", 50); // stored 5000
+    await goToLift(endpoint, 8000); // optimistic Closing
+    await delay(500);
+
+    await drive(endpoint, "unavailable", 0);
+
+    expect(state(endpoint).currentPositionLiftPercent100ths).toBe(5000);
+    expect(state(endpoint).targetPositionLiftPercent100ths).toBe(5000);
+    expect(state(endpoint).operationalStatus).toEqual({
+      global: Stopped,
+      lift: Stopped,
+    });
+    // the move is gone, it does not come back with the entity
+    await drive(endpoint, "open", 50);
+    expect(state(endpoint).operationalStatus.global).toBe(Stopped);
+  });
+
+  it("starts without a position when unavailable at startup", async () => {
+    const endpoint = await mount("unavailable", 0);
+
+    expect(state(endpoint).currentPositionLiftPercent100ths).toBeNull();
+    expect(state(endpoint).operationalStatus.global).toBe(Stopped);
+    await drive(endpoint, "open", 100);
+    expect(state(endpoint).currentPositionLiftPercent100ths).toBe(0);
+  });
+
+  it("keeps the move of an assumed-state cover that stays unknown", async () => {
+    // some assumed_state covers never leave "unknown" and report no position
+    const fixture = { supportedFeatures: BINARY_COVER, noPosition: true };
+    const endpoint = await mount("unknown", 0, undefined, fixture);
+
+    await downOrClose(endpoint);
+    await drive(endpoint, "unknown", 0, fixture);
+
+    expect(state(endpoint).operationalStatus).toEqual({
+      global: Closing,
+      lift: Closing,
+    });
+  });
+});
+
+// #446 rollback: the failed action belongs to one axis, the other one may
+// still be moving on its own call.
+describe("failed HA call drops only its axis", () => {
+  async function failAction(endpoint: Endpoint, action: string) {
+    await endpoint.act((agent) =>
+      agent
+        .get(HomeAssistantEntityBehavior)
+        .events.actionFailed.emit(action, "cover.blind"),
+    );
+  }
+
+  it("keeps the tilt move when the lift call fails", async () => {
+    const fixture = {
+      supportedFeatures: LIFT_AND_TILT_WITH_POSITION,
+      haTiltPosition: 50,
+    };
+    const endpoint = await mount("open", 50, undefined, fixture);
+    await goToTilt(endpoint, 8000); // tilt Closing
+    await goToLift(endpoint, 2000); // lift Opening
+    await delay(500);
+
+    await failAction(endpoint, "cover.set_cover_position");
+    await drive(endpoint, "open", 50, fixture);
+
+    expect(state(endpoint).operationalStatus).toEqual({
+      global: Closing,
+      lift: Stopped,
+      tilt: Closing,
+    });
+  });
+
+  it("drops a tilt-only lift move when its tilt call fails", async () => {
+    const fixture = {
+      supportedFeatures: 16 + 32 + 64 + 128,
+      haTiltPosition: 50,
+    };
+    const endpoint = await mount("open", 0, undefined, fixture);
+    await goToLift(endpoint, 8000); // sent as set_cover_tilt_position
+    await delay(500);
+
+    await failAction(endpoint, "cover.set_cover_tilt_position");
+    await drive(endpoint, "open", 0, fixture);
+
+    expect(state(endpoint).operationalStatus.global).toBe(Stopped);
   });
 });
 

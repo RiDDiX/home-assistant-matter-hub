@@ -43,6 +43,7 @@ import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { assertOk } from "../../api/fetch-utils.ts";
 import { ConfirmDialog } from "../../components/misc/ConfirmDialog.tsx";
 import { useNotifications } from "../../components/notifications/use-notifications.ts";
 import { useBridges } from "../../hooks/data/bridges.ts";
@@ -156,12 +157,9 @@ export function pluginsEmptyState(input: {
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
-  if (!res.ok) {
-    // The backend explains rejections in the body, e.g. a built-in plugin name
-    // typed into the npm field (#432). "400 Bad Request" alone helps nobody.
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(data.error ?? `${res.status} ${res.statusText}`);
-  }
+  // The backend explains rejections in the body, e.g. a built-in plugin name
+  // typed into the npm field (#432). "400 Bad Request" alone helps nobody.
+  await assertOk(res, "Request failed");
   return res.json();
 }
 
@@ -262,13 +260,10 @@ export const PluginsPage = () => {
         headers: { "Content-Type": "application/octet-stream" },
         body: buf,
       });
+      await assertOk(res, "Upload failed");
       const data = (await res.json().catch(() => ({}))) as {
-        error?: string;
         message?: string;
       };
-      if (!res.ok) {
-        throw new Error(data.error ?? `${res.status} ${res.statusText}`);
-      }
       setSelectedFile(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
       setInstallOpen(false);

@@ -1,3 +1,4 @@
+import type { EntityNames } from "@home-assistant-matter-hub/common";
 import PreviewIcon from "@mui/icons-material/Preview";
 import RocketLaunchIcon from "@mui/icons-material/RocketLaunch";
 import WarningAmberIcon from "@mui/icons-material/WarningAmber";
@@ -14,6 +15,7 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { EntityContext } from "../endpoints/EndpointName.tsx";
 
 interface FilterPreviewProps {
   filter: {
@@ -22,16 +24,21 @@ interface FilterPreviewProps {
     includeMode?: string;
   };
   includeHiddenEntities?: boolean;
+  // so the rows carry the names the cards show
+  preferEntityAlias?: boolean;
+  bridgeId?: string;
 }
 
 interface PreviewResult {
   total: number;
   domains: Record<string, number>;
-  entities: Array<{
-    entity_id: string;
-    friendly_name?: string;
-    domain: string;
-  }>;
+  entities: Array<
+    EntityNames & {
+      entity_id: string;
+      friendly_name?: string;
+      domain: string;
+    }
+  >;
   truncated: boolean;
 }
 
@@ -76,6 +83,8 @@ const tryParseJson = (text: string): unknown => {
 export function FilterPreview({
   filter,
   includeHiddenEntities,
+  preferEntityAlias,
+  bridgeId,
 }: FilterPreviewProps) {
   const { t } = useTranslation();
   const [loading, setLoading] = useState(false);
@@ -95,7 +104,12 @@ export function FilterPreview({
       const response = await fetch("api/matter/filter-preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...filter, includeHiddenEntities }),
+        body: JSON.stringify({
+          ...filter,
+          includeHiddenEntities,
+          preferEntityAlias,
+          bridgeId,
+        }),
       });
 
       const text = await response.text();
@@ -120,7 +134,7 @@ export function FilterPreview({
     } finally {
       if (request === requestRef.current) setLoading(false);
     }
-  }, [filter, includeHiddenEntities, t]);
+  }, [filter, includeHiddenEntities, preferEntityAlias, bridgeId, t]);
 
   // Auto-refresh when filter changes (debounced 800ms)
   useEffect(() => {
@@ -265,8 +279,17 @@ export function FilterPreview({
               {result.entities.map((entity) => (
                 <ListItem key={entity.entity_id} divider>
                   <ListItemText
-                    primary={entity.friendly_name || entity.entity_id}
-                    secondary={`${entity.entity_id}${domainToMatterType[entity.domain] ? ` (${domainToMatterType[entity.domain]})` : ""}`}
+                    primary={entity.name || entity.entity_id}
+                    secondary={
+                      <>
+                        {`${entity.entity_id}${domainToMatterType[entity.domain] ? ` (${domainToMatterType[entity.domain]})` : ""}`}
+                        <EntityContext
+                          name={entity.name}
+                          deviceName={entity.deviceName}
+                          areaName={entity.areaName}
+                        />
+                      </>
+                    }
                     primaryTypographyProps={{ variant: "body2" }}
                     secondaryTypographyProps={{
                       variant: "caption",

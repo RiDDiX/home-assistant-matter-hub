@@ -81,3 +81,11 @@ describe("BridgeService stored port collision", () => {
     expect(svc.get("b")?.data.port).toBe(5541);
   });
 });
+
+it("wraps to an available Matter port at the top of the range", async () => {
+  const svc = await makeService([
+    storedBridge("a", 65535),
+    storedBridge("b", 5540),
+  ]);
+  expect(svc.getNextAvailablePort(65535)).toBe(5541);
+});

@@ -167,6 +167,7 @@ function loadIgnoredControllers(stored: unknown): IgnoredController[] {
 export class AppSettingsStorage extends Service {
   private storage!: StorageContext;
   private settings: StoredSettings = {};
+  private writes = Promise.resolve();
   // Caches the last plaintext password that was successfully verified
   // against the stored hash, keyed by username. This lets repeated basic-auth
   // calls avoid re-running scrypt on every HTTP request without persisting
@@ -200,22 +201,14 @@ export class AppSettingsStorage extends Service {
   }
 
   async setAuth(credentials: AuthCredentials | undefined): Promise<void> {
-    if (!credentials) {
-      this.settings.auth = undefined;
-      this.verifiedPassword = null;
-    } else {
-      const { passwordHash, passwordSalt } = hashPassword(credentials.password);
-      this.settings.auth = {
-        username: credentials.username,
-        passwordHash,
-        passwordSalt,
-      };
-      this.verifiedPassword = {
-        username: credentials.username,
-        password: credentials.password,
-      };
-    }
-    await this.persist();
+    const auth = credentials && {
+      username: credentials.username,
+      ...hashPassword(credentials.password),
+    };
+    await this.persist(
+      () => ({ auth }),
+      credentials ? { ...credentials } : null,
+    );
   }
 
   async verifyAuth(username: string, password: string): Promise<boolean> {
@@ -271,13 +264,12 @@ export class AppSettingsStorage extends Service {
       return;
     }
     const { passwordHash, passwordSalt } = hashPassword(plain);
-    this.settings.auth = {
-      username: current.username,
-      passwordHash,
-      passwordSalt,
-    };
     try {
-      await this.persist();
+      await this.persist(() =>
+        this.settings.auth === current
+          ? { auth: { username: current.username, passwordHash, passwordSalt } }
+          : undefined,
+      );
     } catch {
       // Best-effort migration; keep the cached plaintext so subsequent
       // verifications still succeed even if the write failed.
@@ -289,8 +281,9 @@ export class AppSettingsStorage extends Service {
   }
 
   async setBackupSettings(settings: Partial<BackupSettings>): Promise<void> {
-    this.settings.backup = { ...this.settings.backup, ...settings };
-    await this.persist();
+    await this.persist(() => ({
+      backup: { ...this.settings.backup, ...settings },
+    }));
   }
 
   get recoverySettings(): RecoverySettings {
@@ -300,8 +293,9 @@ export class AppSettingsStorage extends Service {
   async setRecoverySettings(
     settings: Partial<RecoverySettings>,
   ): Promise<void> {
-    this.settings.recovery = { ...this.settings.recovery, ...settings };
-    await this.persist();
+    await this.persist(() => ({
+      recovery: { ...this.settings.recovery, ...settings },
+    }));
   }
 
   // Controllers the bridges turn away (#565), checked once on load.
@@ -309,25 +303,24 @@ export class AppSettingsStorage extends Service {
     return [...(this.settings.ignoredControllers ?? [])];
   }
 
-  // On a failed write the old list stays, unless a newer write replaced it.
   async setIgnoredControllers(list: IgnoredController[]): Promise<void> {
-    const previous = this.settings.ignoredControllers;
-    const next = list.map((c) => ({ ...c }));
-    this.settings.ignoredControllers = next;
-    try {
-      await this.persist();
-    } catch (e) {
-      if (this.settings.ignoredControllers === next) {
-        this.settings.ignoredControllers = previous;
-      }
-      throw e;
-    }
+    const ignoredControllers = list.map((c) => ({ ...c }));
+    await this.persist(() => ({ ignoredControllers }));
   }
 
-  private async persist(): Promise<void> {
-    await this.storage.set(
-      "data",
-      this.settings as unknown as StorageObjectType,
-    );
+  private persist(
+    change: () => StoredSettings | undefined,
+    verified?: AuthCredentials | null,
+  ): Promise<void> {
+    const run = this.writes.then(async () => {
+      const patch = change();
+      if (!patch) return;
+      const next = { ...this.settings, ...patch };
+      await this.storage.set("data", next as unknown as StorageObjectType);
+      this.settings = next;
+      if (verified !== undefined) this.verifiedPassword = verified;
+    });
+    this.writes = run.catch(() => {});
+    return run;
   }
 }

@@ -61,6 +61,7 @@ const LINKED_ENTITY_FIELDS = [
   "cleaningModeEntity",
   "suctionLevelEntity",
   "currentRoomEntity",
+  "doorPositionEntity",
 ];
 
 export interface LinkedEntity {

@@ -1,6 +1,7 @@
 import {
   classifyController,
   type EntityMappingConfig,
+  type EntityNames,
   type FailedEntity,
   type VacuumDeviceAttributes,
 } from "@home-assistant-matter-hub/common";
@@ -287,9 +288,25 @@ export class BridgeEndpointManager extends Service {
   }
 
   get failedEntities(): FailedEntity[] {
-    // Combine static failed entities with dynamically isolated entities
+    // Combine static failed entities with dynamically isolated entities.
+    // Both can name one entity_id, the UI keys on it: the isolation wins.
     const isolated = EntityIsolationService.getIsolatedEntities(this.bridgeId);
-    return [...this._failedEntities, ...isolated];
+    const byEntity = new Map<string, FailedEntity>();
+    for (const f of [...this._failedEntities, ...isolated]) {
+      byEntity.set(f.entityId, f);
+    }
+    return [...byEntity.values()].map((f) => ({
+      ...f,
+      ...this.entityNames(f.entityId),
+    }));
+  }
+
+  /** The UI names of an entity: custom name, then its HA names (#589, #580). */
+  entityNames(entityId: string): EntityNames {
+    return this.registry.entityNames(
+      entityId,
+      this.getEntityMapping(entityId)?.customName,
+    );
   }
 
   // True for the first failure with this reason, repeats log at debug. Only
@@ -350,6 +367,13 @@ export class BridgeEndpointManager extends Service {
     EntityIsolationService.registerIsolationCallback(
       bridgeId,
       this.isolateEntity.bind(this),
+      (name) => {
+        const target = this.findIsolationTarget(name);
+        // a room switch has no entity of its own, its part id stays
+        return target instanceof VacuumAreaSwitchEndpoint
+          ? undefined
+          : target?.entityId;
+      },
     );
 
     if (this.pluginManager) {
@@ -1683,14 +1707,10 @@ export class BridgeEndpointManager extends Service {
 
     // Isolated records key on the part id the error path named, or on the
     // entity id. A vacuum in there must not carry switches (#355).
-    const isolated = new Set(
-      EntityIsolationService.getIsolatedEntities(this.bridgeId).map(
-        (f) => f.entityId,
-      ),
-    );
     const parentIsolated = (parent: EntityEndpoint) =>
-      isolated.has(parent.id) ||
-      (parent.entityId != null && isolated.has(parent.entityId));
+      EntityIsolationService.isIsolated(this.bridgeId, parent.id) ||
+      (parent.entityId != null &&
+        EntityIsolationService.isIsolated(this.bridgeId, parent.entityId));
 
     const kept = new Set<string>();
     // only switches still missing their area carry their stamp over

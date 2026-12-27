@@ -1,5 +1,9 @@
-import type { EndpointData } from "@home-assistant-matter-hub/common";
+import type {
+  EndpointData,
+  EntityNames,
+} from "@home-assistant-matter-hub/common";
 import type { Endpoint } from "@matter/main";
+import { VacuumAreaSwitchEndpoint } from "../../matter/endpoints/legacy/vacuum/vacuum-area-switch.js";
 
 // plugin objects land in behavior state, never echo their credentials
 // entity_picture is a proxy URL with the access token in its query
@@ -38,11 +42,38 @@ export function safeClone(value: unknown, depth = 0): unknown {
   return result;
 }
 
+// device identity the UI never reads, kept out of the devices API
+const HIDDEN_DEVICE_KEYS = [
+  "connections",
+  "identifiers",
+  "configuration_url",
+  "serial_number",
+];
+
+interface ClonedEntityState {
+  homeAssistantEntity?: {
+    entity?: { entity_id?: string; deviceRegistry?: Record<string, unknown> };
+  };
+}
+
 export function endpointToJson(
   endpoint: Endpoint,
   parentId?: string,
+  namesOf?: (entityId: string) => EntityNames,
 ): EndpointData {
   const globalId = [parentId, endpoint.id].filter((i) => !!i).join(".");
+  // the clone is ours, the live endpoint state stays untouched
+  const state = safeClone(endpoint.state) as ClonedEntityState;
+  const entity = state.homeAssistantEntity?.entity;
+  const deviceRegistry = entity?.deviceRegistry;
+  if (deviceRegistry) {
+    for (const key of HIDDEN_DEVICE_KEYS) delete deviceRegistry[key];
+  }
+  // a room switch carries its vacuum's entity, it keeps its own label
+  const names =
+    entity?.entity_id && !(endpoint instanceof VacuumAreaSwitchEndpoint)
+      ? namesOf?.(entity.entity_id)
+      : undefined;
   return {
     id: {
       global: globalId,
@@ -53,7 +84,9 @@ export function endpointToJson(
       id: `0x${endpoint.type.deviceType.toString(16).padStart(4, "0")}`,
     },
     endpoint: endpoint.number,
-    state: safeClone(endpoint.state) as object,
-    parts: endpoint.parts.map((p) => endpointToJson(p, globalId)),
+    state,
+    parts: endpoint.parts.map((p) => endpointToJson(p, globalId, namesOf)),
+    ...(names?.areaName ? { areaName: names.areaName } : {}),
+    ...(names?.name ? { entityName: names.name } : {}),
   };
 }

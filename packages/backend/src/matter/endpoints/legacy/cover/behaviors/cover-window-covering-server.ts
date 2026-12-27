@@ -14,7 +14,7 @@ import {
   type WindowCoveringConfig,
   WindowCoveringServer,
 } from "../../../../behaviors/window-covering-server.js";
-import { adjustPosition } from "./cover-position-utils.js";
+import { adjustPosition, coverPercent } from "./cover-position-utils.js";
 
 const logger = Logger.get("CoverWindowCoveringServer");
 
@@ -110,23 +110,33 @@ export const deviceClassMapping = (entity: HomeAssistantEntityState) => {
 };
 
 /**
- * Adjusts position when READING from HA to report to Matter controllers.
- * Delegates to the pure utility function for testability.
+ * Converts a position between HA and Matter for the bridge flags. The
+ * conversion is its own inverse, so reads and writes share it.
  */
-const adjustPositionForReading = (position: number, agent: Agent) => {
+const adjustPositionForFlags = (position: number, agent: Agent) => {
   const { featureFlags } = agent.env.get(BridgeDataProvider);
-  const result = adjustPosition(position, featureFlags);
+  return adjustPosition(position, featureFlags);
+};
+
+const adjustPositionForReading = (position: number, agent: Agent) => {
+  const result = adjustPositionForFlags(position, agent);
   logger.debug(`adjustPositionForReading: HA=${position}%, result=${result}%`);
   return result;
 };
 
 /**
- * Adjusts position when WRITING to HA from Matter controller commands.
- * Delegates to the pure utility function for testability.
+ * Matter percent of one axis. A position HA does not know, missing or outside
+ * 0..100 (Shelly Gen1 sends -1), falls back to the open/closed state.
  */
-const adjustPositionForWriting = (position: number, agent: Agent) => {
-  const { featureFlags } = agent.env.get(BridgeDataProvider);
-  return adjustPosition(position, featureFlags);
+const currentPosition = (
+  position: unknown,
+  entity: HomeAssistantEntityState,
+  agent: Agent,
+) => {
+  const percent = coverPercent(entity.state, position);
+  return percent === undefined
+    ? null
+    : adjustPositionForReading(percent, agent);
 };
 
 /**
@@ -251,14 +261,14 @@ const closeLiftAction = (agent: Agent) =>
 const setTiltPositionAction = (position: number, agent: Agent) => {
   // For binary tilt covers (no tilt position support), translate to open/close tilt
   if (!supportsTiltPositionControl(agent)) {
-    const shouldOpen = adjustPositionForWriting(position, agent) >= 50;
+    const shouldOpen = adjustPositionForFlags(position, agent) >= 50;
     return {
       action: shouldOpen ? "cover.open_cover_tilt" : "cover.close_cover_tilt",
     };
   }
   return {
     action: "cover.set_cover_tilt_position",
-    data: { tilt_position: adjustPositionForWriting(position, agent) },
+    data: { tilt_position: adjustPositionForFlags(position, agent) },
   };
 };
 
@@ -287,33 +297,10 @@ const config: WindowCoveringConfig = {
     if (liftShouldUseTilt(attributes(entity).supported_features ?? 0)) {
       return config.getCurrentTiltPosition(entity, agent);
     }
-    let position = attributes(entity).current_position;
-    if (position == null) {
-      const coverState = entity.state as CoverDeviceState;
-      // HA semantics: 0=closed, 100=open
-      position =
-        coverState === CoverDeviceState.closed
-          ? 0
-          : coverState === CoverDeviceState.open
-            ? 100
-            : undefined;
-    }
-    return position == null ? null : adjustPositionForReading(position, agent);
+    return currentPosition(attributes(entity).current_position, entity, agent);
   },
-  getCurrentTiltPosition: (entity, agent) => {
-    let position = attributes(entity).current_tilt_position;
-    if (position == null) {
-      const coverState = entity.state as CoverDeviceState;
-      // HA semantics: 0=closed, 100=open
-      position =
-        coverState === CoverDeviceState.closed
-          ? 0
-          : coverState === CoverDeviceState.open
-            ? 100
-            : undefined;
-    }
-    return position == null ? null : adjustPositionForReading(position, agent);
-  },
+  getCurrentTiltPosition: (entity, agent) =>
+    currentPosition(attributes(entity).current_tilt_position, entity, agent),
   getExpectedRestPosition: expectedRestPosition,
   getDiagnosticFlags: diagnosticFlags,
   getCoverType: (entity) => deviceClassMapping(entity)?.type,
@@ -356,7 +343,7 @@ const config: WindowCoveringConfig = {
     // For binary covers (no position support), translate position to open/close
     // Matter position: 0=open, 100=closed (after inversion from HA semantics)
     if (!supportsPositionControl(agent)) {
-      const adjustedPosition = adjustPositionForWriting(position, agent);
+      const adjustedPosition = adjustPositionForFlags(position, agent);
       // HA semantics: 0=closed, 100=open
       // If adjusted position < 50, cover should be more closed → close
       // If adjusted position >= 50, cover should be more open → open
@@ -365,7 +352,7 @@ const config: WindowCoveringConfig = {
     }
     return {
       action: "cover.set_cover_position",
-      data: { position: adjustPositionForWriting(position, agent) },
+      data: { position: adjustPositionForFlags(position, agent) },
     };
   },
 

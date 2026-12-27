@@ -169,7 +169,7 @@
     "refreshHint": "每 30 秒會偵測一次新裝置和標籤更改。",
     "refreshingStates": "{{seconds}} 秒後重新整理狀態...",
     "serverModeSingleDeviceNote": "注意：伺服器模式要求掃地機器人為此橋接器上的唯一裝置。請先移除其他實體，再於設定中啟用伺服器模式。",
-    "serverModeEnabled": "伺服器模式已啟用。橋接器將以掃地機器人作為獨立裝置重新啟動。",
+    "serverModeEnabled": "設定已儲存。請重新啟動整個 HAMH 應用程式以啟用伺服器模式。",
     "serverModeEnableFailed": "無法啟用伺服器模式：{{error}}",
     "pairing": "配對",
     "bridgeInfo": "橋接器資訊",
@@ -302,7 +302,7 @@
     "addMapping": "新增對應",
     "editMapping": "編輯對應",
     "deleteMapping": "刪除對應",
-    "saved": "已為 {{entityId}} 儲存對應。請重啟橋接器以套用變更。",
+    "saved": "已為 {{entityId}} 儲存對應。",
     "saveFailed": "無法儲存對應：{{error}}",
     "deleted": "已刪除 {{entityId}} 的對應。",
     "deleteFailed": "無法刪除對應。",
@@ -407,7 +407,8 @@
     "enable": "啟用",
     "disable": "停用",
     "confirmDeleteTitle": "刪除憑證",
-    "confirmDeleteMessage": "這將永久刪除 {{entity}} 的 PIN 憑證。此操作無法復原。"
+    "confirmDeleteMessage": "這將永久刪除 {{entity}} 的 PIN 憑證。此操作無法復原。",
+    "matterSlot": "由 Matter 控制器設定，使用者 {{slot}}"
   },
   "labels": {
     "title": "標籤與過濾",
@@ -461,6 +462,8 @@
     "restoreTitle": "還原設定",
     "selectBridges": "選擇橋接器",
     "overwriteExisting": "覆蓋現有項目",
+    "identityExists": "{{bridges}} 的 Matter 配對身份不會還原：此橋接器已存在，並保留自己的配對。若要沿用備份中的配對，請開啟「{{option}}」後再還原。",
+    "identityMissing": "備份中沒有 {{bridges}} 的 Matter 配對身份，請重新配對這些橋接器。",
     "includeMappings": "包含實體對應",
     "restoreIdentities": "還原配對身份",
     "restore": "還原",

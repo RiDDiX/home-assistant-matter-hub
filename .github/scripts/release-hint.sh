@@ -8,6 +8,7 @@ version="${1:?usage: release-hint.sh <version> [readme]}"
 readme="${2:-README.md}"
 
 awk -v version="$version" '
+  { sub(/[[:space:]]+$/, "") }
   found && /^#/ { exit }
   found { body[n++] = $0 }
   $0 == "### Read this before updating to v" version { found = 1 }

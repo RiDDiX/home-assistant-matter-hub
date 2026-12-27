@@ -228,9 +228,15 @@ async function mountStandalone(
   return { endpoint: endpoint!, serverNode };
 }
 
-async function mountStandaloneAndCommission(appleAdaptiveTemperature: boolean) {
+async function mountStandaloneAndCommission(
+  appleAdaptiveTemperature: boolean,
+  haState = makeHaState(),
+  nodeId?: string,
+) {
   const { endpoint, serverNode } = await mountStandalone(
     appleAdaptiveTemperature,
+    nodeId,
+    haState,
   );
 
   const port = (
@@ -841,6 +847,136 @@ describe(
       expect(t.appleAttr000B).toBeNull();
       expect(t.appleAttr000C).toBeNull();
       expect(calls).toEqual([]);
+    });
+
+    it.each([
+      {
+        mode: "heat",
+        edited: "heatingSetpoint",
+        absent: "coolingSetpoint",
+        absentFeature: "cooling",
+      },
+      {
+        mode: "cool",
+        edited: "coolingSetpoint",
+        absent: "heatingSetpoint",
+        absentFeature: "heating",
+      },
+    ] as const)("accepts Apple preset edits that carry both setpoints on a $mode-only thermostat", async ({
+      mode,
+      edited,
+      absent,
+      absentFeature,
+    }) => {
+      const nodeId = `adaptive-${mode}-only-node`;
+      const haState = makeHaState({
+        state: mode,
+        attributes: {
+          hvac_modes: ["auto", mode, "off"],
+          supported_features: 1, // TARGET_TEMPERATURE
+        },
+      });
+      const { endpoint, client } = await mountStandaloneAndCommission(
+        true,
+        haState,
+        nodeId,
+      );
+      const t = getThermostatState(endpoint);
+      const occupiedHandle = createPresetHandle(
+        Thermostat.PresetScenario.Occupied,
+      );
+      const isOccupied = (p: Thermostat.Preset) =>
+        p.presetHandle !== null &&
+        Bytes.areEqual(p.presetHandle, occupiedHandle);
+
+      // Edit the active preset, so the new setpoint has to reach Home Assistant.
+      await remoteInvoke(
+        client,
+        endpoint.number,
+        Thermostat,
+        "setActivePresetRequest",
+        { presetHandle: occupiedHandle },
+      );
+      expect(
+        t.activePresetHandle !== null &&
+          Bytes.areEqual(t.activePresetHandle, occupiedHandle),
+      ).toBe(true);
+      calls = [];
+
+      await remoteInvoke(client, endpoint.number, Thermostat, "atomicRequest", {
+        requestType: AtomicRequestType.BeginWrite,
+        attributeRequests: [80],
+        timeout: 3000,
+      });
+      // Apple Home resends every preset with both setpoints and an empty
+      // name, whatever features the thermostat advertises.
+      const appleSent = t.persistedPresets.map((p) => ({
+        ...p,
+        name: "",
+        heatingSetpoint: p.heatingSetpoint ?? 2000,
+        coolingSetpoint: p.coolingSetpoint ?? 2600,
+        ...(isOccupied(p) ? { [edited]: 2350 } : {}),
+      }));
+      await remoteWriteAttr(
+        client,
+        endpoint.number,
+        Thermostat,
+        "presets",
+        appleSent,
+      );
+      let commits = 0;
+      (
+        endpoint.events as unknown as {
+          thermostat: {
+            persistedPresets$Changed: { on: (cb: () => void) => void };
+          };
+        }
+      ).thermostat.persistedPresets$Changed.on(() => {
+        commits++;
+      });
+      await remoteInvoke(client, endpoint.number, Thermostat, "atomicRequest", {
+        requestType: AtomicRequestType.CommitWrite,
+        attributeRequests: [80],
+      });
+      const stored = t.persistedPresets.find(isOccupied);
+      expect(stored?.[edited]).toBe(2350);
+      // The setpoint of the missing feature is dropped right at the commit.
+      expect(t.persistedPresets.every((p) => p[absent] === undefined)).toBe(
+        true,
+      );
+      const served = (await remoteReadAttr(
+        client,
+        endpoint.number,
+        Thermostat,
+        "presets",
+      )) as Thermostat.Preset[];
+      expect(served.find(isOccupied)?.[edited]).toBe(2350);
+      expect(served.every((p) => p[absent] === undefined)).toBe(true);
+      // Apple's commit plus one cleanup write, then the reaction settles.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(commits).toBe(2);
+      // The cleanup write runs the reaction again, which must not repeat
+      // the Home Assistant call.
+      expect(calls).toEqual([
+        { action: "climate.set_temperature", data: { temperature: 23.5 } },
+      ]);
+      // The absent feature must not be advertised to accept Apple's value.
+      expect(
+        (t as unknown as { featureMap: Record<string, boolean> }).featureMap[
+          absentFeature
+        ],
+      ).toBe(false);
+
+      // The stored presets come back without it after a restart.
+      await server?.close();
+      server = undefined;
+      initEnv();
+      const second = await mountStandalone(true, nodeId, haState);
+      const reloaded = getThermostatState(
+        second.endpoint,
+      ).persistedPresets.find(isOccupied);
+      expect(reloaded?.[edited]).toBe(2350);
+      expect(reloaded?.[absent]).toBeUndefined();
     });
 
     it("omits Presets and 0x1349 MEI from ServerMode thermostats when appleAdaptiveTemperature is false", async () => {

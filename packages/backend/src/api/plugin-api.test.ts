@@ -127,6 +127,21 @@ describe("plugin api with a server mode bridge present (#430)", () => {
     });
   });
 
+  it("answers a config update without a JSON body with 400", async () => {
+    await withRouter(
+      async (base) => {
+        const res = await fetch(`${base}/plugins/b1/camera/config`, {
+          method: "POST",
+        });
+        expect(res.status).toBe(400);
+        expect(await res.json()).toEqual({
+          error: "config object is required",
+        });
+      },
+      [{ ...pluginBridge, enablePlugin: async () => undefined }],
+    );
+  });
+
   it("still 404s for an unknown bridge id", async () => {
     await withRouter(async (base) => {
       const res = await fetch(`${base}/plugins/nope/camera/enable`, {

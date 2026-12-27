@@ -139,7 +139,7 @@
     "refreshHint": "新しいデバイスやラベルの変更は、30秒ごとに検出されます。",
     "refreshingStates": "あと {{seconds}} 秒で状態を更新...",
     "serverModeSingleDeviceNote": "注：サーバーモードを使用する場合、このブリッジ上のデバイスはロボット掃除機のみである必要があります。まず、このブリッジから他のデバイスを削除してから、ブリッジの設定でサーバーモードを有効にしてください。",
-    "serverModeEnabled": "サーバーモードが有効になりました。ブリッジはロボット掃除機のみで単一のデバイスとして再起動します。",
+    "serverModeEnabled": "設定を保存しました。サーバーモードを有効にするには、HAMH アプリ全体を再起動してください。",
     "serverModeEnableFailed": "サーバーモードの有効化に失敗しました: {{error}}",
     "pairing": "ペアリング",
     "bridgeInfo": "ブリッジ情報",
@@ -267,7 +267,7 @@
     "addMapping": "マッピングを追加",
     "editMapping": "マッピングを編集",
     "deleteMapping": "マッピングを削除",
-    "saved": "{{entityId}} のマッピングが保存されました。変更を保存するためにブリッジを再起動してください。",
+    "saved": "{{entityId}} のマッピングが保存されました。",
     "saveFailed": "マッピングの保存に失敗しました：{{error}}",
     "deleted": "{{entityId}} のマッピングが削除されました。",
     "deleteFailed": "マッピングの削除に失敗しました。",
@@ -370,7 +370,8 @@
     "enable": "有効",
     "disable": "無効",
     "confirmDeleteTitle": "認証情報を削除",
-    "confirmDeleteMessage": "これにより {{entity}} の認証情報が永久に削除されます。この操作は元に戻せません。"
+    "confirmDeleteMessage": "これにより {{entity}} の認証情報が永久に削除されます。この操作は元に戻せません。",
+    "matterSlot": "Matterコントローラーが設定、ユーザー {{slot}}"
   },
   "labels": {
     "title": "フィルター値を参照",
@@ -424,6 +425,8 @@
     "restoreTitle": "バックアップを復元",
     "selectBridges": "復元するブリッジを選択してください",
     "overwriteExisting": "既存のブリッジを上書き",
+    "identityExists": "{{bridges}} の Matter 識別情報は復元されません。このブリッジはすでに存在し、独自のペアリングを保持します。バックアップのペアリングを引き継ぐには、「{{option}}」をオンにして復元してください。",
+    "identityMissing": "バックアップには {{bridges}} の Matter 識別情報が含まれていません。これらのブリッジを再度ペアリングしてください。",
     "includeMappings": "エンティティマッピングを含める",
     "restoreIdentities": "Matter識別情報を復元（再コミッショニングの必要はありません）",
     "restore": "復元",

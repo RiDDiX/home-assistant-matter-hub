@@ -300,3 +300,78 @@ describe("on fan without a percentage (#546)", () => {
     expect(setPct?.data).toMatchObject({ percentage: 40 });
   });
 });
+
+// matter.js rejects a percent outside 0..100 per attribute, so percentSetting
+// kept its old value while speedSetting followed the bad one.
+describe("percentage outside 0..100", () => {
+  const attrs = { supported_features: 1, percentage_step: 25 };
+
+  it("clamps 101 to 100 with the top speed", async () => {
+    const { server, push, read } = await bringUp(
+      FanDevice,
+      entity("fan.plain", "on", { ...attrs, percentage: 50 }),
+    );
+    await push(entity("fan.plain", "on", { ...attrs, percentage: 101 }));
+    const fc = read("fanControl");
+    await server.close().catch(() => {});
+
+    expect(fc.percentSetting).toBe(100);
+    expect(fc.percentCurrent).toBe(100);
+    expect(fc.speedSetting).toBe(4);
+    expect(calls).toEqual([]);
+  });
+
+  it("rounds a fractional percentage to a whole percent", async () => {
+    const { server, push, read } = await bringUp(
+      FanDevice,
+      entity("fan.plain", "on", { ...attrs, percentage: 25 }),
+    );
+    await push(entity("fan.plain", "on", { ...attrs, percentage: 50.5 }));
+    const fc = read("fanControl");
+    await server.close().catch(() => {});
+
+    expect(fc.percentSetting).toBe(51);
+    expect(fc.percentCurrent).toBe(51);
+    expect(fc.speedSetting).toBe(3);
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    -1,
+    "abc",
+  ])("reads %s on an on fan like a missing percentage", async (percentage) => {
+    const { server, push, read } = await bringUp(
+      FanDevice,
+      entity("fan.plain", "off", { ...attrs, percentage: 0 }),
+    );
+    await push(entity("fan.plain", "on", { ...attrs, percentage }));
+    const fc = read("fanControl");
+    await server.close().catch(() => {});
+
+    expect(fc.percentSetting).toBe(50);
+    expect(fc.percentCurrent).toBe(50);
+    expect(fc.speedSetting).toBe(2);
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    { humidity: 101, percent: 100 },
+    { humidity: -1, percent: 0 },
+  ])("clamps humidifier humidity $humidity to $percent", async ({
+    humidity,
+    percent,
+  }) => {
+    const humidifier = { available_modes: ["normal"], mode: "normal" };
+    const { server, push, read } = await bringUp(
+      HumidifierDevice,
+      entity("humidifier.test", "on", { ...humidifier, humidity: 50 }),
+    );
+    await push(entity("humidifier.test", "on", { ...humidifier, humidity }));
+    const fc = read("fanControl");
+    await server.close().catch(() => {});
+
+    expect(fc.percentSetting).toBe(percent);
+    expect(fc.percentCurrent).toBe(percent);
+    expect(calls).toEqual([]);
+  });
+});

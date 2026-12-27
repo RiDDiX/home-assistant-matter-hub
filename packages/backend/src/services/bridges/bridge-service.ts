@@ -230,7 +230,11 @@ export class BridgeService extends Service {
         const { status } = bridge.data;
         if (status !== "failed") continue;
         try {
-          await bridge.start();
+          if (!(await settlesWithin(bridge.start(), START_TIMEOUT_MS))) {
+            this.log.warn(`Recovery timed out for bridge ${bridge.id}`);
+            this.recordRecovery(bridge, "failed");
+            continue;
+          }
           // start() catches its own errors and leaves the bridge failed
           if (bridge.data.status !== "running") {
             this.log.warn(`Recovery attempt failed for bridge ${bridge.id}`);
@@ -286,11 +290,17 @@ export class BridgeService extends Service {
       ...this.bridges.map((b) => b.data.port),
       ...this.pendingPorts,
     ]);
-    let port = startPort;
-    while (usedPorts.has(port)) {
-      port++;
-    }
-    return port;
+    const start =
+      Number.isInteger(startPort) && startPort >= 1 && startPort <= 65535
+        ? startPort
+        : 5540;
+    for (let port = start; port <= 65535; port++)
+      if (!usedPorts.has(port)) return port;
+    for (let port = 5540; port < start; port++)
+      if (!usedPorts.has(port)) return port;
+    for (let port = 1; port < Math.min(start, 5540); port++)
+      if (!usedPorts.has(port)) return port;
+    throw new Error("No available bridge port");
   }
 
   startAll() {
@@ -461,7 +471,10 @@ export class BridgeService extends Service {
 
   // Apply an imported bridge live: overwrite the bridge with the same id or
   // add and start a new one. A taken port moves like it would on startup.
-  async importBridge(data: BridgeData): Promise<Bridge> {
+  async importBridge(
+    data: BridgeData,
+    overwriteExisting = true,
+  ): Promise<Bridge> {
     if (RESERVED_BRIDGE_IDS.has(data.id)) throw new Error("Invalid bridge id");
     // overwrite or add and the port are decided when the job runs, not when requested
     return this.enqueue(data.id, async () => {
@@ -469,6 +482,8 @@ export class BridgeService extends Service {
       const failed = this.get(data.id)
         ? undefined
         : this.bridgeStorage.bridges.find((b) => b.id === data.id);
+      if (!overwriteExisting && (failed || this.get(data.id)))
+        throw new Error(`Bridge ${data.id} already exists`);
       if (failed) this.pendingPorts.delete(failed.port);
       const port = this.portUsed(data.port, [data.id])
         ? this.getNextAvailablePort(data.port)

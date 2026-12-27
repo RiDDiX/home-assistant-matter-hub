@@ -137,7 +137,7 @@
     "authEnabled": "Authentication enabled. Outside the Home Assistant sidebar, the browser will prompt you to log in on the next request.",
     "authEnabledFor": "Authentication is currently enabled for user \"{{username}}\". Enter a new password to change it, or remove authentication entirely.",
     "authFromEnv": "Authentication is configured via environment variables (<code>HAMH_HTTP_AUTH_USERNAME</code> / <code>HAMH_HTTP_AUTH_PASSWORD</code>). Remove the environment variables to manage authentication from here.",
-    "authLockedOut": "Locked out? With the Home Assistant add-on, open HAMH from the Home Assistant sidebar, which uses your Home Assistant login. Otherwise stop HAMH, delete <code>app/settings.data</code> in the storage directory (<code>/data</code> in Docker) and start it again, or set <code>HAMH_HTTP_AUTH_USERNAME</code> / <code>HAMH_HTTP_AUTH_PASSWORD</code>."
+    "authLockedOut": "Locked out? With the Home Assistant add-on, open HAMH from the Home Assistant sidebar, which uses your Home Assistant login. Otherwise stop HAMH, delete <code>app/settings.data</code> in the storage directory (<code>/data</code> in Docker) and start it again, or set <code>HAMH_HTTP_AUTH_USERNAME</code> / <code>HAMH_HTTP_AUTH_PASSWORD</code>. Deleting the file also resets the backup, auto recovery and ignored controller settings."
   },
   "dashboard": {
     "title": "Dashboard",
@@ -191,7 +191,7 @@
     "refreshHint": "New devices and changes on labels are discovered every 30 seconds.",
     "refreshingStates": "Refreshing states in {{seconds}} seconds...",
     "serverModeSingleDeviceNote": "Note: Server Mode requires the vacuum to be the only device on this bridge. Please remove other entities from this bridge first, then enable Server Mode in the bridge settings.",
-    "serverModeEnabled": "Server Mode enabled. The bridge will restart with your vacuum as a standalone device.",
+    "serverModeEnabled": "Setting saved. Restart the entire HAMH application to enable Server Mode.",
     "serverModeEnableFailed": "Failed to enable Server Mode: {{error}}",
     "pairing": "Pairing",
     "bridgeInfo": "Bridge Info",
@@ -363,6 +363,7 @@
       "cleaningModeEntity": "Cleaning Mode",
       "suctionLevelEntity": "Suction Level",
       "currentRoomEntity": "Current Room",
+      "doorPositionEntity": "Door Contact",
       "roomEntities": "Rooms"
     }
   },
@@ -449,7 +450,7 @@
     "addMapping": "Add Mapping",
     "editMapping": "Edit Mapping",
     "deleteMapping": "Delete Mapping",
-    "saved": "Mapping saved for {{entityId}}. Restart the bridge to apply changes.",
+    "saved": "Mapping saved for {{entityId}}.",
     "saveFailed": "Failed to save mapping: {{error}}",
     "deleted": "Mapping deleted for {{entityId}}.",
     "deleteFailed": "Failed to delete mapping.",
@@ -487,7 +488,7 @@
     "importSummary_other": "Profile: {{name}}, {{count}} entries, {{matched}} matched",
     "unmatchedEntries_one": "{{count}} entry could not be matched to entities on this bridge.",
     "unmatchedEntries_other": "{{count}} entries could not be matched to entities on this bridge.",
-    "confirmDeleteMessage": "This removes the custom mapping for {{entityId}}. The entity goes back to its default behavior after the bridge restarts.",
+    "confirmDeleteMessage": "This removes the custom mapping for {{entityId}}. The entity goes back to its default behavior right away.",
     "dialog": {
       "matterDeviceType": "Matter Device Type",
       "filterLifeSensor": "Filter Life Sensor (optional)",
@@ -539,12 +540,14 @@
       "coverSliderDebounce": "Slider debounce (ms)",
       "disableLockPin": "Disable PIN requirement for this lock",
       "lockWithoutPin": "Lock has no keypad: offer no PIN codes to controllers (re-pair after changing)",
+      "doorPositionEntity": "Door contact sensor",
+      "doorPositionEntityHelp": "Report physical door position from this binary sensor (on = open, off = closed). The lock state still comes from the lock. If a controller sets an auto-lock delay, the lock locks that long after the door closes. Controllers may need the lock removed and added again after adding or removing the sensor.",
       "lockUsercodeService": "Physical lock usercode service",
       "lockUsercodeSlot": "Code slot",
       "lockPinMinLength": "Min PIN length",
       "lockPinMaxLength": "Max PIN length",
       "disableClimateOnOff": "Disable on/off for this climate entity (keeps the thermostat running when a room is turned off by voice)",
-      "disableClimateFanControl": "Expose as plain Thermostat (drop FanControl), workaround for controllers like Aqara that don't recognise the air conditioner device type. Needs a full HAMH restart, then re-pair the bridge in the controller (Aqara caches the device list)",
+      "disableClimateFanControl": "Expose as plain Thermostat (drop FanControl), workaround for controllers like Aqara that don't recognise the air conditioner device type. Re-pair the bridge in the controller afterwards (Aqara caches the device list)",
       "climateKeepModeOnIdle": "Keep last mode on Matter while off + idle (workaround for ACs that report off + hvac_action=idle during internal cleaning, so the controller's Off button stays actionable)",
       "climateForceTurnOn": "Always send climate.turn_on (for IR controlled ACs, where Home Assistant can report on while the device is off)",
       "climateBlockOff": "Refuse Off from Matter controllers (the entity keeps its mode, e.g. a heating schedule; changing the temperature still works)",
@@ -704,6 +707,8 @@
   "lockCredentials": {
     "title": "Lock Credentials",
     "addCredential": "Add Lock Credential",
+    "renameCredential": "Set display name",
+    "renameHelp": "Set a local display name. Leave blank to use the controller's name.",
     "editCredential": "Edit Lock Credential",
     "lockEntityId": "Lock Entity ID",
     "lockEntityHelperText": "The Home Assistant entity ID of the lock",
@@ -727,7 +732,9 @@
     "empty": "No lock credentials configured",
     "emptyHint": "Add a PIN code for your Matter locks to enable remote lock/unlock",
     "addFirst": "Add Your First Credential",
-    "pinMasked": "PIN: ****"
+    "pinMasked": "PIN: ****",
+    "matterSlot": "Set by a Matter controller, user {{slot}}",
+    "pinExists": "This lock already has a PIN. Select it in the list to change it."
   },
   "labels": {
     "title": "Filter Reference",
@@ -793,9 +800,11 @@
     "restoreTitle": "Restore Backup",
     "selectBridges": "Select bridges to restore",
     "overwriteExisting": "Overwrite existing bridges",
+    "identityExists": "The Matter identity of {{bridges}} is not restored: the bridge already exists here and keeps its own pairing. To take over the pairing from the backup, restore with \"{{option}}\" turned on.",
+    "identityMissing": "The backup has no Matter identity for {{bridges}}. Pair these bridges again.",
     "includeMappings": "Include entity mappings",
     "restoreIdentities": "Restore Matter identities (no re-commissioning needed)",
-    "restoreAppData": "Restore app-wide data (web login, settings, lock credentials, and saved device identities)",
+    "restoreAppData": "Restore app-wide data (web login, settings, installed plugin configs, lock credentials, and saved device identities)",
     "restore": "Restore",
     "downloadSuccess": "Backup downloaded successfully!",
     "restartRequired": "Restart Required",

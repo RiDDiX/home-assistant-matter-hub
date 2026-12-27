@@ -169,7 +169,7 @@
     "refreshHint": "Les nouveaux appareils et les changements de labels sont détectés toutes les 30 secondes.",
     "refreshingStates": "Actualisation dans {{seconds}} secondes...",
     "serverModeSingleDeviceNote": "Remarque : Le Mode Serveur nécessite que l'aspirateur soit le seul appareil sur ce bridge. Supprimez d'abord les autres entités, puis activez le Mode Serveur dans les paramètres du bridge.",
-    "serverModeEnabled": "Mode Serveur activé. Le bridge va redémarrer avec votre aspirateur comme appareil autonome.",
+    "serverModeEnabled": "Paramètre enregistré. Redémarrez toute l’application HAMH pour activer le mode serveur.",
     "serverModeEnableFailed": "Impossible d'activer le Mode Serveur : {{error}}",
     "pairing": "Appairage",
     "bridgeInfo": "Info Bridge",
@@ -315,7 +315,7 @@
     "addMapping": "Ajouter un mappage",
     "editMapping": "Modifier le mappage",
     "deleteMapping": "Supprimer le mappage",
-    "saved": "Mappage enregistré pour {{entityId}}. Redémarrez le bridge pour appliquer les modifications.",
+    "saved": "Mappage enregistré pour {{entityId}}.",
     "saveFailed": "Impossible d'enregistrer le mappage : {{error}}",
     "deleted": "Mappage supprimé pour {{entityId}}.",
     "deleteFailed": "Impossible de supprimer le mappage.",
@@ -420,7 +420,8 @@
     "enable": "Activer",
     "disable": "Désactiver",
     "confirmDeleteTitle": "Supprimer l'identifiant",
-    "confirmDeleteMessage": "Cela supprimera définitivement l'identifiant PIN de {{entity}}. Cette action est irréversible."
+    "confirmDeleteMessage": "Cela supprimera définitivement l'identifiant PIN de {{entity}}. Cette action est irréversible.",
+    "matterSlot": "Créé par un contrôleur Matter, utilisateur {{slot}}"
   },
   "labels": {
     "title": "Référence des filtres",
@@ -474,6 +475,8 @@
     "restoreTitle": "Restaurer la sauvegarde",
     "selectBridges": "Sélectionner les bridges à restaurer",
     "overwriteExisting": "Écraser les bridges existants",
+    "identityExists": "L'identité Matter de {{bridges}} n'est pas restaurée : le bridge existe déjà ici et conserve son propre appairage. Pour reprendre l'appairage de la sauvegarde, restaurez avec « {{option}} » activé.",
+    "identityMissing": "La sauvegarde ne contient aucune identité Matter pour {{bridges}}. Ces bridges doivent être appairés à nouveau.",
     "includeMappings": "Inclure les mappages d'entités",
     "restoreIdentities": "Restaurer les identités Matter (pas de nouvelle mise en service nécessaire)",
     "restore": "Restaurer",

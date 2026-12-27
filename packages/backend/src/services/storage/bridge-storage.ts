@@ -1,5 +1,9 @@
-import type { BridgeData } from "@home-assistant-matter-hub/common";
+import {
+  type BridgeData,
+  updateBridgeRequestSchema,
+} from "@home-assistant-matter-hub/common";
 import type { StorageContext, SupportedStorageTypes } from "@matter/main";
+import { Ajv } from "ajv";
 import { pick } from "lodash-es";
 import { Service } from "../../core/ioc/service.js";
 import type { AppStorage } from "./app-storage.js";
@@ -51,6 +55,22 @@ const bridgeDataKeys: Record<keyof BridgeData, true> = {
   sessionMaxAgeHours: true,
   basicInformation: true,
 };
+
+const ajv = new Ajv();
+
+export function validateBridgeConfig(bridge: BridgeData): void {
+  const { basicInformation: _, ...config } = pick(
+    bridge,
+    Object.keys(bridgeDataKeys),
+  );
+  if (!ajv.validate(updateBridgeRequestSchema, config)) {
+    // oneOf matchers repeat the same message once per branch
+    const messages = (ajv.errors ?? []).map(
+      (e) => `${e.instancePath || "/"}: ${e.message}`,
+    );
+    throw new Error([...new Set(messages)].join("; "));
+  }
+}
 
 export class BridgeStorage extends Service {
   private storage!: StorageContext;

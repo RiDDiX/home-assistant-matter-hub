@@ -180,7 +180,7 @@ export function healthApi(
         exposed,
         data.failedEntities ?? [],
         controllerWarnings,
-      );
+      ).map((d) => ({ ...d, ...b.entityNames(d.entityId) }));
       return {
         id: data.id,
         name: data.name,

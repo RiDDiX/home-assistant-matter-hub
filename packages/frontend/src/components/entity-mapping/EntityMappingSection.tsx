@@ -1,6 +1,7 @@
 import type {
   EntityMappingConfig,
   EntityMappingResponse,
+  EntityNames,
   MappingProfile,
   MappingProfileImportPreview,
 } from "@home-assistant-matter-hub/common";
@@ -47,6 +48,11 @@ import { useDevices } from "../../hooks/data/devices.js";
 import { loadDevices } from "../../state/devices/device-actions.js";
 import { useAppDispatch } from "../../state/hooks.js";
 import { collectLeafEndpoints } from "../endpoints/collect-leaf-endpoints.js";
+import {
+  EntityContext,
+  entityLabel,
+  getEndpointEntityId,
+} from "../endpoints/EndpointName.js";
 import { ConfirmDialog } from "../misc/ConfirmDialog.js";
 import { useNotifications } from "../notifications/use-notifications.js";
 import { EntityMappingDialog } from "./EntityMappingDialog.js";
@@ -87,11 +93,7 @@ export function EntityMappingSection({ bridgeId }: EntityMappingSectionProps) {
   const bridgeEntityIds = useMemo(() => {
     if (!devices) return [];
     return collectLeafEndpoints(devices).flatMap((ep) => {
-      const id = (
-        ep.state as {
-          homeAssistantEntity?: { entity?: { entity_id?: string } };
-        }
-      ).homeAssistantEntity?.entity?.entity_id;
+      const id = getEndpointEntityId(ep);
       return id ? [id] : [];
     });
   }, [devices]);
@@ -411,9 +413,10 @@ export function EntityMappingSection({ bridgeId }: EntityMappingSectionProps) {
                 {mappingsList.map((config) => (
                   <TableRow key={config.entityId}>
                     <TableCell>
-                      <Typography variant="body2" fontFamily="monospace">
-                        {config.entityId}
-                      </Typography>
+                      <EntityCell
+                        entityId={config.entityId}
+                        names={mappings?.names?.[config.entityId]}
+                      />
                     </TableCell>
                     <TableCell>
                       {config.matterDeviceType || (
@@ -546,9 +549,10 @@ export function EntityMappingSection({ bridgeId }: EntityMappingSectionProps) {
                         />
                       </TableCell>
                       <TableCell>
-                        <Typography variant="body2" fontFamily="monospace">
-                          {config.entityId}
-                        </Typography>
+                        <EntityCell
+                          entityId={config.entityId}
+                          names={mappings?.names?.[config.entityId]}
+                        />
                       </TableCell>
                       <TableCell>
                         {config.matterDeviceType || (
@@ -698,3 +702,24 @@ export function EntityMappingSection({ bridgeId }: EntityMappingSectionProps) {
     </Card>
   );
 }
+
+const EntityCell = ({
+  entityId,
+  names,
+}: {
+  entityId: string;
+  names?: EntityNames;
+}) => (
+  <>
+    <Typography variant="body2">
+      {entityLabel(entityId, names?.name)}
+    </Typography>
+    <EntityContext
+      name={names?.name}
+      deviceName={names?.deviceName}
+      areaName={names?.areaName}
+      // a table cell wraps, a long device name must not widen the table
+      sx={{ whiteSpace: "normal" }}
+    />
+  </>
+);

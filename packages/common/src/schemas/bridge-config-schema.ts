@@ -307,7 +307,7 @@ const featureFlagSchema: JSONSchema7 = {
         "Add an OnOff cluster to robot vacuum endpoints. " +
         "Alexa REQUIRES this (PowerController) to show robotic vacuums in the app. " +
         "Without it, Alexa commissions the device but never displays it. " +
-        "In Server Mode this is enabled automatically, only check this for bridge mode. " +
+        "Off by default, also in Server Mode. " +
         "WARNING: OnOff is NOT part of the Matter RVC device type specification. " +
         "Enabling this may break Apple Home (shows 'Updating') and Google Home.",
       type: "boolean",
@@ -440,13 +440,15 @@ const featureFlagSchema: JSONSchema7 = {
       description:
         "Rotate the one session that looks wedged, subscriptions still alive " +
         "but no inbound request from the controller for about 45 minutes, " +
-        "earlier than the blind session rotation. Targets Apple Home tiles " +
-        "stuck on 'Updating' and Alexa bridges whose devices all go " +
-        "unresponsive while the session keeps acking. A false positive only " +
-        "triggers a transparent reconnect, the same as normal rotation. " +
-        "Not meant for Google Home: Google hubs only subscribe and send no " +
-        "requests in between, so the rule would rotate a healthy session " +
-        "about every 50 minutes. Default off.",
+        "earlier than the blind session rotation. Only useful for Alexa " +
+        "bridges whose devices all go unresponsive while the session keeps " +
+        "acking, and for Apple Home tiles stuck on 'Updating' on older Apple " +
+        "systems. Testers in #287 no longer saw that on iOS 27 and HomePod OS " +
+        "27. A healthy idle hub looks the same and is offline for up to a " +
+        "minute while it reconnects, so the wait between rotations grows from " +
+        "1 to 2 to 4 hours until the controller sends a request other than a " +
+        "subscribe. Not meant for Google Home, Google hubs only subscribe. " +
+        "Default off.",
       type: "boolean",
       default: false,
     },

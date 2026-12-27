@@ -10,8 +10,6 @@ jobs:
   verify:
     name: "Verify Code"
     runs-on: ubuntu-latest
-    outputs:
-      node-version: ${{ steps.setup.outputs.node-version }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -19,7 +17,6 @@ jobs:
 
       - name: Setup Environment
         uses: ./.github/actions/setup-node
-        id: setup
 
       - name: Install Dependencies
         run: pnpm install --frozen-lockfile

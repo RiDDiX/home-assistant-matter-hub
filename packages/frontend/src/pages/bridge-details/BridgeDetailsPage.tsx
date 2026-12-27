@@ -18,6 +18,7 @@ import Typography from "@mui/material/Typography";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useParams } from "react-router";
+import { restartApp } from "../../api/backup.ts";
 import { updateBridge } from "../../api/bridges.ts";
 import { Breadcrumbs } from "../../components/breadcrumbs/Breadcrumbs.tsx";
 import { BridgeDetails } from "../../components/bridge/BridgeDetails.tsx";
@@ -27,7 +28,7 @@ import { DiagnosticsCard } from "../../components/bridge/DiagnosticsCard.tsx";
 import { EndpointList } from "../../components/endpoints/EndpointList.tsx";
 import { EntityMappingSection } from "../../components/entity-mapping/EntityMappingSection.js";
 import { useNotifications } from "../../components/notifications/use-notifications.ts";
-import { useBridge } from "../../hooks/data/bridges.ts";
+import { useBridge, useBridges } from "../../hooks/data/bridges.ts";
 import { useDevices } from "../../hooks/data/devices.ts";
 import { useTimer } from "../../hooks/timer.ts";
 import { navigation } from "../../routes.tsx";
@@ -63,6 +64,7 @@ export const BridgeDetailsPage = () => {
     isLoading: bridgeLoading,
     error: bridgeError,
   } = useBridge(bridgeId);
+  const { content: bridges } = useBridges();
   const { content: devices, error: devicesError } = useDevices(bridgeId);
 
   useEffect(() => {
@@ -81,6 +83,15 @@ export const BridgeDetailsPage = () => {
       notifications.show({ message: devicesError.message, severity: "error" });
     }
   }, [hasBridge, devicesError, notifications]);
+
+  if (!bridges && bridgeError) {
+    return (
+      <Alert severity="error">
+        {t("bridge.couldNotLoad")}
+        {bridgeError.message ? `: ${bridgeError.message}` : ""}
+      </Alert>
+    );
+  }
 
   if (!bridge && (!bridgeInitialized || bridgeLoading)) {
     return (
@@ -129,7 +140,11 @@ export const BridgeDetailsPage = () => {
 
       <MemoizedBridgeDetails bridge={bridge} />
 
-      <ServerModeRecommendation bridge={bridge} devices={devices} />
+      <ServerModeRecommendation
+        key={bridge.id}
+        bridge={bridge}
+        devices={devices}
+      />
 
       {devices && <DiagnosticsCard devices={devices} />}
 
@@ -176,7 +191,7 @@ function countDeviceEndpoints(endpoint: EndpointData): number {
   return count;
 }
 
-const ServerModeRecommendation = ({
+export const ServerModeRecommendation = ({
   bridge,
   devices,
 }: {
@@ -186,6 +201,8 @@ const ServerModeRecommendation = ({
   const { t } = useTranslation();
   const notifications = useNotifications();
   const [enabling, setEnabling] = useState(false);
+  const [restartRequired, setRestartRequired] = useState(false);
+  const [restarting, setRestarting] = useState(false);
 
   const serverMode = isServerModeBridge(bridge.featureFlags);
   const shouldShow = useMemo(() => {
@@ -214,10 +231,7 @@ const ServerModeRecommendation = ({
         id: bridge.id,
         featureFlags: { ...bridge.featureFlags, serverMode: true },
       });
-      notifications.show({
-        message: t("bridge.serverModeEnabled"),
-        severity: "success",
-      });
+      setRestartRequired(true);
     } catch (e) {
       notifications.show({
         message: t("bridge.serverModeEnableFailed", {
@@ -229,6 +243,36 @@ const ServerModeRecommendation = ({
       setEnabling(false);
     }
   };
+
+  if (restartRequired) {
+    const handleRestart = async () => {
+      setRestarting(true);
+      try {
+        await restartApp(t("backup.restartFailed"));
+      } catch (e) {
+        setRestarting(false);
+        notifications.show({
+          message: e instanceof Error ? e.message : t("backup.restartFailed"),
+          severity: "error",
+        });
+      }
+    };
+    return (
+      <Alert
+        severity="info"
+        action={
+          <Button color="inherit" disabled={restarting} onClick={handleRestart}>
+            {t("backup.restartNow")}
+          </Button>
+        }
+      >
+        <AlertTitle>
+          {t(restarting ? "backup.restarting" : "backup.restartRequired")}
+        </AlertTitle>
+        {t(restarting ? "backup.restartNote" : "bridge.serverModeEnabled")}
+      </Alert>
+    );
+  }
 
   if (!shouldShow) return null;
 

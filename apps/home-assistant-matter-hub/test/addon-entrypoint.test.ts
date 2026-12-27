@@ -27,8 +27,10 @@ bashio::config() {
 bashio::config.true() { [ "$(bashio::config "$1")" = "true" ]; }
 bashio::log.info() { echo "LOG: $*" >&2; }
 bashio::log.warning() { echo "WARN: $*" >&2; }
-bashio::addon.version() { echo 1.0.0; }
-bashio::addon.ingress_port() { echo 8482; }
+bashio::app.ingress_port() {
+  bashio::config ingress_port 8482
+  return "\${OPT_ingress_port_status:-0}"
+}
 `;
 
 describe.skipIf(process.platform === "win32")(
@@ -43,15 +45,20 @@ describe.skipIf(process.platform === "win32")(
       const bin = join(dir, "home-assistant-matter-hub");
       writeFileSync(
         bin,
-        '#!/bin/sh\nfor a in "$@"; do echo "$a"; done\necho "TOKEN=$HAMH_HOME_ASSISTANT_ACCESS_TOKEN"\necho "AUTH=$HAMH_HTTP_AUTH_USERNAME:$HAMH_HTTP_AUTH_PASSWORD"\n',
+        '#!/bin/sh\nfor a in "$@"; do echo "$a"; done\necho "TOKEN=$HAMH_HOME_ASSISTANT_ACCESS_TOKEN"\necho "AUTH=$HAMH_HTTP_AUTH_USERNAME:$HAMH_HTTP_AUTH_PASSWORD"\necho "NODE=$NODE_OPTIONS"\n',
       );
       chmodSync(bin, 0o755);
     });
 
     afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-    function run(options: Record<string, string>) {
+    function run(
+      options: Record<string, string>,
+      nodeOptions?: string,
+      status = 0,
+    ) {
       const env: Record<string, string> = {
+        ...(nodeOptions === undefined ? {} : { NODE_OPTIONS: nodeOptions }),
         PATH: `${dir}:${process.env.PATH}`,
         SUPERVISOR_TOKEN: "supervisor-secret",
       };
@@ -70,17 +77,16 @@ describe.skipIf(process.platform === "win32")(
         ],
         { env, encoding: "utf8", timeout: 15_000 },
       );
-      expect(result.status, result.stderr).toBe(0);
+      expect(result.status, result.stderr).toBe(status);
       const lines = result.stdout.split("\n");
-      const args = lines.filter(
-        (a) => !a.startsWith("TOKEN=") && !a.startsWith("AUTH="),
-      );
+      const args = lines.filter((a) => !/^(TOKEN|AUTH|NODE)=/.test(a));
       const arg = (name: string) =>
         args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
       return {
         url: arg("home-assistant-url"),
         token: lines.find((a) => a.startsWith("TOKEN="))?.slice(6),
         auth: lines.find((a) => a.startsWith("AUTH="))?.slice(5),
+        nodeOptions: lines.find((a) => a.startsWith("NODE="))?.slice(5),
         whitelist: args
           .filter((a) => a.startsWith("--http-ip-whitelist="))
           .map((a) => a.slice(20)),
@@ -172,6 +178,39 @@ describe.skipIf(process.platform === "win32")(
       expect(r.stderr).not.toContain("user-token");
     });
 
+    it("uses a valid heap_size_mb", () => {
+      const r = run({ heap_size_mb: "3072" });
+      expect(r.nodeOptions).toBe("--max-old-space-size=3072");
+      expect(r.stderr).toContain("heap_size_mb option set, using 3072MB");
+    });
+
+    it.each([
+      "",
+      "0",
+      "abc",
+      "-512",
+      "1.5",
+      "12345678",
+    ])("computes the heap with heap_size_mb %j", (heap_size_mb) => {
+      const r = run({ heap_size_mb });
+      const heap = Number(
+        r.nodeOptions?.match(/^--max-old-space-size=(\d+)$/)?.[1],
+      );
+      expect(heap).toBeGreaterThanOrEqual(256);
+      expect(heap).toBeLessThanOrEqual(2048);
+      expect(r.stderr).toContain(`heap: ${heap}MB`);
+      expect(r.stderr).not.toContain("heap_size_mb option set");
+    });
+
+    it("lets a heap size in NODE_OPTIONS win", () => {
+      const r = run({ heap_size_mb: "3072" }, "--max-old-space-size=1234");
+      // node takes the last one
+      expect(r.nodeOptions).toBe(
+        "--max-old-space-size=3072 --max-old-space-size=1234",
+      );
+      expect(r.stderr).toContain("NODE_OPTIONS already sets a heap size");
+    });
+
     const closedWarning =
       "WARN: local_api_password is set but allow_local_access is off, the local API stays closed";
     const openWarning =
@@ -229,6 +268,21 @@ describe.skipIf(process.platform === "win32")(
         "LOG: Local API: http://127.0.0.1:8482 with user name hamh",
       );
       expect(r.stderr).not.toContain("local-secret");
+    });
+
+    const portError =
+      "Could not read the ingress port of the add-on from the Supervisor.";
+
+    it("stops when the ingress port lookup prints nothing", () => {
+      const r = run({ ingress_port: "" }, undefined, 1);
+      expect(r.stderr).toContain(portError);
+      expect(r.args).not.toContain("start");
+    });
+
+    it("stops when the ingress port lookup fails", () => {
+      const r = run({ ingress_port_status: "1" }, undefined, 1);
+      expect(r.stderr).toContain(portError);
+      expect(r.args).not.toContain("start");
     });
 
     describe("anonymous /config guard", () => {

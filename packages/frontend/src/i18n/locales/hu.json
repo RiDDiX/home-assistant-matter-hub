@@ -156,7 +156,7 @@
     "refreshHint": "Az új eszközöket és a címkék változásait 30 másodpercenként észleli a rendszer.",
     "refreshingStates": "Állapotok frissítése {{seconds}} másodperc múlva...",
     "serverModeSingleDeviceNote": "Megjegyzés: a Server Mode megköveteli, hogy a porszívó legyen az egyetlen eszköz ezen a Bridge-en. Először távolítsa el a többi entitást erről a Bridge-ről, majd engedélyezze a Server Mode-ot a Bridge beállításaiban.",
-    "serverModeEnabled": "Server Mode engedélyezve. A Bridge újraindul, a porszívóval mint önálló eszközzel.",
+    "serverModeEnabled": "Beállítás mentve. A szerver mód bekapcsolásához indítsd újra a teljes HAMH alkalmazást.",
     "serverModeEnableFailed": "Nem sikerült engedélyezni a Server Mode-ot: {{error}}",
     "pairing": "Párosítás",
     "bridgeInfo": "Bridge információ",
@@ -284,7 +284,7 @@
     "addMapping": "Hozzárendelés hozzáadása",
     "editMapping": "Hozzárendelés szerkesztése",
     "deleteMapping": "Hozzárendelés törlése",
-    "saved": "Hozzárendelés mentve a következőhöz: {{entityId}}. A módosítások alkalmazásához indítsa újra a Bridge-et.",
+    "saved": "Hozzárendelés mentve a következőhöz: {{entityId}}.",
     "saveFailed": "Nem sikerült menteni a hozzárendelést: {{error}}",
     "deleted": "Hozzárendelés törölve a következőhöz: {{entityId}}.",
     "deleteFailed": "Nem sikerült törölni a hozzárendelést.",
@@ -389,7 +389,8 @@
     "enable": "Engedélyezés",
     "disable": "Letiltás",
     "confirmDeleteTitle": "Hitelesítő adat törlése",
-    "confirmDeleteMessage": "Ez véglegesen törli a(z) {{entity}} PIN-kód hitelesítő adatát. Ez nem vonható vissza."
+    "confirmDeleteMessage": "Ez véglegesen törli a(z) {{entity}} PIN-kód hitelesítő adatát. Ez nem vonható vissza.",
+    "matterSlot": "Matter vezérlő állította be, {{slot}}. felhasználó"
   },
   "labels": {
     "title": "Szűrő referencia",
@@ -443,6 +444,8 @@
     "restoreTitle": "Mentés visszaállítása",
     "selectBridges": "Válaszd ki a visszaállítandó Bridge-eket",
     "overwriteExisting": "Meglévő Bridge-ek felülírása",
+    "identityExists": "{{bridges}} Matter identitása nem lesz visszaállítva: a Bridge már létezik itt, és megtartja a saját párosítását. A mentésben lévő párosítás átvételéhez állítsd vissza bekapcsolt \"{{option}}\" beállítással.",
+    "identityMissing": "A biztonsági mentés nem tartalmaz Matter identitást a következőhöz: {{bridges}}. Ezeket a Bridge-eket újra párosítani kell.",
     "includeMappings": "Entitás-hozzárendelések belefoglalása",
     "restoreIdentities": "Matter identitások visszaállítása (nincs szükség újrapárosításra)",
     "restore": "Visszaállítás",

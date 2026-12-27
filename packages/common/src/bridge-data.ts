@@ -168,7 +168,7 @@ interface AllBridgeFeatureFlags {
    * controller keeps acking pushed reports but stops consuming data. A false
    * positive costs only a transparent re-CASE, the same as blind rotation.
    * Not for Google Home: Google hubs send no requests between subscriptions,
-   * so it rotates a healthy session about every 50min (#526).
+   * so it rotates a healthy session after 1h, 2h, then every 4h (#526).
    * Default: false (disabled)
    */
   readonly wedgeWatchdog: boolean;
@@ -283,7 +283,14 @@ export interface BridgeData extends BridgeConfig {
   readonly basicInformation: BridgeBasicInformation;
 }
 
-export interface FailedEntity {
+// How HA names an entity, so the UI can trace a device back to it (#589)
+export interface EntityNames {
+  readonly name?: string;
+  readonly deviceName?: string;
+  readonly areaName?: string;
+}
+
+export interface FailedEntity extends EntityNames {
   readonly entityId: string;
   readonly reason: string;
   // ISO time the entity failed, so the UI can tell fresh from old failures.

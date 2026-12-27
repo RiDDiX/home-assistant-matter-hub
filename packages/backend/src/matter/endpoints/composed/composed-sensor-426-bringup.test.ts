@@ -5,7 +5,7 @@ import {
   type HomeAssistantEntityState,
   HomeAssistantMatcherType,
 } from "@home-assistant-matter-hub/common";
-import { Environment, VariableService } from "@matter/general";
+import { Environment, Logger, VariableService } from "@matter/general";
 import { VendorId } from "@matter/main";
 import { ServerNode } from "@matter/main/node";
 import type { Connection } from "home-assistant-js-websocket";
@@ -290,6 +290,46 @@ describe("composed sensor endpoint with out-of-filter humidity and pressure subs
 
     // biome-ignore lint/suspicious/noExplicitAny: read cluster state off parent
     expect((endpoint.state as any).powerSource.batPercentRemaining).toBe(110);
+  });
+
+  it("goes unavailable when HA removes an entity and recovers when it returns", async () => {
+    const endpoint = await create();
+    await mount(endpoint);
+    await delay(50);
+    const states: HomeAssistantStates = {
+      [TEMPERATURE]: state(TEMPERATURE, "21.5", "temperature", "°C"),
+      [HUMIDITY]: state(HUMIDITY, "55", "humidity", "%"),
+      [PRESSURE]: state(PRESSURE, "1013", "pressure", "hPa"),
+      [BATTERY]: state(BATTERY, "80", "battery", "%"),
+    };
+    const { [TEMPERATURE]: _primary, ...withoutPrimary } = states;
+    const { [HUMIDITY]: _humidity, ...withoutHumidity } = states;
+    // [parent reachable, temperature, humidity]
+    const push = async (next: HomeAssistantStates) => {
+      await endpoint.updateStates(next);
+      await delay(200);
+      // biome-ignore lint/suspicious/noExplicitAny: read cluster state
+      const subs = [...endpoint.parts].map((p) => p.state as any);
+      return [
+        // biome-ignore lint/suspicious/noExplicitAny: read cluster state
+        (endpoint.state as any).bridgedDeviceBasicInformation.reachable,
+        subs.find((s) => s.temperatureMeasurement).temperatureMeasurement
+          .measuredValue,
+        subs.find((s) => s.relativeHumidityMeasurement)
+          .relativeHumidityMeasurement.measuredValue,
+      ];
+    };
+    const error = vi.spyOn(Logger.prototype, "error");
+
+    // HA has not reported the primary yet
+    expect(await push(withoutPrimary)).toEqual([true, 2150, 5500]);
+    expect(await push(states)).toEqual([true, 2150, 5500]);
+    expect(await push(withoutPrimary)).toEqual([false, null, 5500]);
+    expect(await push(states)).toEqual([true, 2150, 5500]);
+    expect(await push(withoutHumidity)).toEqual([true, 2150, null]);
+    expect(await push(states)).toEqual([true, 2150, 5500]);
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
   });
 
   it("keeps live updates flowing to an out-of-filter humidity sub-endpoint", async () => {

@@ -75,6 +75,92 @@ describe("endpointToJson", () => {
   });
 });
 
+describe("endpointToJson HA names (#589)", () => {
+  const deviceRegistry = {
+    id: "d1",
+    name: "Hue Bulb",
+    name_by_user: "Island Lamp",
+    serial_number: "SN-123",
+    configuration_url: "http://10.0.0.5/setup",
+    identifiers: [["hue", "abc"]],
+    connections: [["mac", "aa:bb:cc:dd:ee:ff"]],
+  };
+  const entityPart = (id: string, entityId: string) => ({
+    id,
+    number: 2,
+    type: { name: "OnOffLightDevice", deviceType: 0x100 },
+    state: {
+      homeAssistantEntity: {
+        entity: { entity_id: entityId, deviceRegistry: { ...deviceRegistry } },
+      },
+    },
+    parts: [],
+  });
+  const root = {
+    id: "node",
+    number: 0,
+    type: { name: "RootNode", deviceType: 0x16 },
+    state: {},
+    parts: [
+      {
+        id: "aggregator",
+        number: 1,
+        type: { name: "Aggregator", deviceType: 0x0e },
+        state: {},
+        parts: [
+          {
+            ...entityPart("light_island", "light.island"),
+            parts: [entityPart("light_island_sub", "sensor.island_power")],
+          },
+        ],
+      },
+    ],
+  };
+  const areas: Record<string, string> = {
+    "light.island": "Kitchen",
+    "sensor.island_power": "Garage",
+  };
+
+  it("sets the area and the uncut name per endpoint, nested ones too", () => {
+    const json = endpointToJson(
+      root as unknown as Endpoint,
+      undefined,
+      (entityId) => ({ name: `${entityId} name`, areaName: areas[entityId] }),
+    );
+    const aggregator = json.parts[0];
+    const light = aggregator.parts[0];
+    expect(json.areaName).toBeUndefined();
+    expect(aggregator.areaName).toBeUndefined();
+    expect(aggregator.entityName).toBeUndefined();
+    expect(light.areaName).toBe("Kitchen");
+    expect(light.entityName).toBe("light.island name");
+    expect(light.parts[0].areaName).toBe("Garage");
+    expect(light.parts[0].entityName).toBe("sensor.island_power name");
+  });
+
+  it("drops device identity fields the UI never reads, the live state keeps them", () => {
+    const text = JSON.stringify(
+      endpointToJson(root as unknown as Endpoint, undefined, () => ({})),
+    );
+    for (const raw of [
+      "SN-123",
+      "10.0.0.5",
+      "aa:bb:cc:dd:ee:ff",
+      "serial_number",
+      "configuration_url",
+      "identifiers",
+      "connections",
+    ]) {
+      expect(text).not.toContain(raw);
+    }
+    expect(text).toContain('"name_by_user":"Island Lamp"');
+    expect(
+      root.parts[0].parts[0].state.homeAssistantEntity.entity.deviceRegistry
+        .serial_number,
+    ).toBe("SN-123");
+  });
+});
+
 describe("safeClone", () => {
   it("redacts entity_picture, its URL carries the proxy token", () => {
     const clone = safeClone({

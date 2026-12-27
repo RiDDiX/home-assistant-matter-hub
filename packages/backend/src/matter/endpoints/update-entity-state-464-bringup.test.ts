@@ -83,6 +83,68 @@ describe("#464 serialized endpoint state writes", () => {
   });
 });
 
+describe("pushing the last state again", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("differs from a state written in the same millisecond (#595)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let current = {
+      ...state("docked"),
+      last_updated: new Date().toISOString(),
+    };
+    const seen = [current.last_updated];
+    const endpoint = {
+      construction: { ready: Promise.resolve() },
+      stateOf: () => ({ entity: { state: current } }),
+      setStateOf: async (
+        _: unknown,
+        patch: { entity: { state: typeof current } },
+      ) => {
+        current = patch.entity.state;
+        seen.push(current.last_updated);
+      },
+      // biome-ignore lint/suspicious/noExplicitAny: endpoint stub
+    } as any;
+
+    await updateEntityState(endpoint);
+    await updateEntityState(endpoint);
+
+    // setStateOf drops a value equal to the one before
+    expect(seen[1]).not.toBe(seen[0]);
+    expect(seen[2]).not.toBe(seen[1]);
+  });
+});
+
+describe("an entity Home Assistant removed", () => {
+  it("goes unavailable and keeps its last attributes", async () => {
+    const last = { ...state("open"), attributes: { friendly_name: "Blind" } };
+    const seen: HomeAssistantEntityState[] = [];
+    const endpoint = {
+      construction: { ready: Promise.resolve() },
+      stateOf: () => ({ entity: { state: last } }),
+      setStateOf: async (
+        _: unknown,
+        patch: { entity: { state: HomeAssistantEntityState } },
+      ) => {
+        seen.push(patch.entity.state);
+      },
+      // biome-ignore lint/suspicious/noExplicitAny: endpoint stub
+    } as any;
+
+    await updateEntityState(endpoint, {} as HomeAssistantEntityState);
+
+    expect(seen).toEqual([
+      {
+        ...last,
+        state: "unavailable",
+        last_updated: expect.not.stringMatching(last.last_updated),
+      },
+    ]);
+  });
+});
+
 describe("warnOnFailedUpdate", () => {
   afterEach(() => {
     vi.restoreAllMocks();

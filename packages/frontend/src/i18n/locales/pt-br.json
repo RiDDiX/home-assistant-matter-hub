@@ -169,7 +169,7 @@
     "refreshHint": "Atualizando dados...",
     "refreshingStates": "Atualizando estados em {{seconds}} segundos...",
     "serverModeSingleDeviceNote": "O Modo Servidor expõe apenas um único dispositivo.",
-    "serverModeEnabled": "Modo Servidor ativado",
+    "serverModeEnabled": "Configuração salva. Reinicie o aplicativo HAMH inteiro para ativar o modo servidor.",
     "serverModeEnableFailed": "Falha ao ativar o Modo Servidor: {{error}}",
     "pairing": "Pareamento",
     "bridgeInfo": "Informações da Bridge",
@@ -302,7 +302,7 @@
     "addMapping": "Adicionar Mapeamento",
     "editMapping": "Editar Mapeamento",
     "deleteMapping": "Excluir Mapeamento",
-    "saved": "Mapeamento salvo para {{entityId}}. Reinicie a bridge para aplicar as alterações.",
+    "saved": "Mapeamento salvo para {{entityId}}.",
     "saveFailed": "Falha ao salvar mapeamento: {{error}}",
     "deleted": "Mapeamento excluído para {{entityId}}.",
     "deleteFailed": "Falha ao excluir mapeamento",
@@ -407,7 +407,8 @@
     "enable": "Ativar",
     "disable": "Desativar",
     "confirmDeleteTitle": "Excluir Credencial",
-    "confirmDeleteMessage": "Isso excluirá permanentemente a credencial PIN de {{entity}}. Esta ação não pode ser desfeita."
+    "confirmDeleteMessage": "Isso excluirá permanentemente a credencial PIN de {{entity}}. Esta ação não pode ser desfeita.",
+    "matterSlot": "Definido por um controlador Matter, usuário {{slot}}"
   },
   "labels": {
     "title": "Rótulos e Filtros",
@@ -461,6 +462,8 @@
     "restoreTitle": "Restaurar Arquivo de Backup",
     "selectBridges": "Selecionar Bridges para Restaurar",
     "overwriteExisting": "Substituir Bridges existentes",
+    "identityExists": "A identidade Matter de {{bridges}} não é restaurada: a Bridge já existe aqui e mantém o próprio pareamento. Para assumir o pareamento do backup, restaure com \"{{option}}\" ativado.",
+    "identityMissing": "O backup não tem identidade Matter para {{bridges}}. Pareie essas Bridges novamente.",
     "includeMappings": "Incluir Mapeamentos Personalizados",
     "restoreIdentities": "Restaurar Identidades Matter (Chaves de Pareamento)",
     "restore": "Restaurar",

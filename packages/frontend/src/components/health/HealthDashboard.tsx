@@ -1,5 +1,6 @@
 import {
   type BridgeFabric,
+  type EntityNames,
   IGNORED_CONTROLLER_LABEL_MAX_LENGTH,
   type IgnoredController,
 } from "@home-assistant-matter-hub/common";
@@ -34,6 +35,7 @@ import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { assertOk } from "../../api/fetch-utils.ts";
 import {
   addIgnoredController,
   fetchIgnoredControllers,
@@ -41,6 +43,7 @@ import {
 } from "../../api/settings.ts";
 import { timeAgo } from "../../time.ts";
 import { bridgeStatusMessage } from "../bridge/bridge-status-message.ts";
+import { EntityContext, entityLabel } from "../endpoints/EndpointName.tsx";
 import { FabricIcon } from "../fabric/FabricIcon.tsx";
 import { getVendorName } from "../fabric/vendor-names.ts";
 import { ConfirmDialog } from "../misc/ConfirmDialog.tsx";
@@ -74,25 +77,29 @@ interface BridgeHealthInfo {
     rootVendorId: number;
   }>;
   failedEntityCount: number;
-  controllerWarnings?: Array<{
-    entityId: string;
-    deviceTypeId: number;
-    controller: string;
-    controllerLabel: string;
-    note?: string;
-  }>;
-  entityDiagnostics?: Array<{
-    entityId: string;
-    deviceTypeId?: number;
-    status: "ok" | "failed" | "limited";
-    reason?: string;
-    failedAt?: string;
-    unsupportedBy?: Array<{
+  controllerWarnings?: Array<
+    EntityNames & {
+      entityId: string;
+      deviceTypeId: number;
       controller: string;
       controllerLabel: string;
       note?: string;
-    }>;
-  }>;
+    }
+  >;
+  entityDiagnostics?: Array<
+    EntityNames & {
+      entityId: string;
+      deviceTypeId?: number;
+      status: "ok" | "failed" | "limited";
+      reason?: string;
+      failedAt?: string;
+      unsupportedBy?: Array<{
+        controller: string;
+        controllerLabel: string;
+        note?: string;
+      }>;
+    }
+  >;
   connectivity?: {
     totalSessions: number;
     totalSubscriptions: number;
@@ -187,7 +194,9 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
         setHealth(data);
         setError(null);
       } else {
-        setError(t("health.fetchFailed"));
+        await assertOk(res, "Request failed").catch((e: Error) =>
+          setError(`${t("health.fetchFailed")}: ${e.message}`),
+        );
       }
     } catch {
       setError(t("health.connectionError"));
@@ -818,16 +827,25 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
                         </Typography>
                         <Box sx={{ maxHeight: 160, overflowY: "auto" }}>
                           {failed.map((d) => (
-                            <Typography
+                            <Box
                               key={d.entityId}
-                              variant="caption"
-                              component="div"
-                              color="text.secondary"
+                              sx={{ overflowWrap: "anywhere" }}
                             >
-                              {d.entityId}
-                              {d.reason ? `: ${d.reason}` : ""}
-                              {d.failedAt ? ` (${timeAgo(d.failedAt)})` : ""}
-                            </Typography>
+                              <Typography
+                                variant="caption"
+                                component="div"
+                                color="text.secondary"
+                              >
+                                {entityLabel(d.entityId, d.name)}
+                                {d.reason ? `: ${d.reason}` : ""}
+                                {d.failedAt ? ` (${timeAgo(d.failedAt)})` : ""}
+                              </Typography>
+                              <EntityContext
+                                name={d.name}
+                                deviceName={d.deviceName}
+                                areaName={d.areaName}
+                              />
+                            </Box>
                           ))}
                         </Box>
                       </Alert>
@@ -848,18 +866,26 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
                         </Typography>
                         <Box sx={{ maxHeight: 160, overflowY: "auto" }}>
                           {bridge.controllerWarnings.map((w) => (
-                            <Typography
+                            <Box
                               key={`${w.entityId}:${w.deviceTypeId}:${w.controller}`}
-                              variant="caption"
-                              component="div"
-                              color="text.secondary"
                             >
-                              {t("health.controllerWarningEntry", {
-                                entityId: w.entityId,
-                                controller: w.controllerLabel,
-                              })}
-                              {w.note ? ` (${w.note})` : ""}
-                            </Typography>
+                              <Typography
+                                variant="caption"
+                                component="div"
+                                color="text.secondary"
+                              >
+                                {t("health.controllerWarningEntry", {
+                                  entityId: entityLabel(w.entityId, w.name),
+                                  controller: w.controllerLabel,
+                                })}
+                                {w.note ? ` (${w.note})` : ""}
+                              </Typography>
+                              <EntityContext
+                                name={w.name}
+                                deviceName={w.deviceName}
+                                areaName={w.areaName}
+                              />
+                            </Box>
                           ))}
                         </Box>
                       </Alert>

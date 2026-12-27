@@ -137,7 +137,7 @@ It depends on how you open HAMH:
 
 | How you open HAMH | Login needed? |
 |-------------------|---------------|
-| Add-on, from the Home Assistant sidebar | No, Home Assistant has already checked who you are. Since v2.1.2 and v2.2.0-alpha.1037 a login set under **Settings** is skipped there. v2.1.1 and older ask for it and the page may not load. After an update to v2.1.2 the page opens again, and you can keep the login or remove it. |
+| Add-on, from the Home Assistant sidebar | No, Home Assistant has already checked who you are. Since v2.1.2 a login set under **Settings** is skipped there. v2.1.1 and older ask for it and the page may not load. After an update to v2.1.2 the page opens again, and you can keep the login or remove it. |
 | Add-on, through `allow_local_access` | Only when `local_api_password` or a login under **Settings** is set, see [the next section](#how-can-an-integration-on-the-same-host-reach-the-add-on-api). |
 | Docker or standalone, at `http://localhost:8482` on the same machine | Only for installing, uploading or removing plugins, restoring a backup, restarting the app and downloading a backup with the Matter identity. |
 | Docker or standalone, from another device or through the LAN address of the machine | Yes, or list the address of the device in `--http-ip-whitelist`. |
@@ -317,14 +317,14 @@ Keep the custom names and entity mappings too: they are keyed by `entity_id`, an
 
 ## What's the difference between Stable and Alpha?
 
-- **Stable** (v2.1.2): Production-ready, recommended for daily use
-- **Alpha**: Ahead of Stable (v2.1.2); fixes and features land here first and may contain bugs
+- **Stable** (v2.2.0): Production-ready, recommended for daily use
+- **Alpha**: Currently level with Stable (v2.2.0); new fixes and features land here first and may contain bugs
 
 See the [Alpha Features Guide](./guides/alpha-features.md) for details on alpha features.
 
 ## How do I keep my entity mappings during a restore?
 
-Since v2.2.0-alpha.1040, uploading a backup with **Include entity mappings** checked replaces all mappings for each bridge you restore. If the backup has no mappings for that bridge, HAMH clears its current mappings. Earlier versions merged the two sets.
+Since v2.2.0, uploading a backup with **Include entity mappings** checked replaces all mappings for each bridge you restore. If the backup has no mappings for that bridge, HAMH clears its current mappings. Earlier versions merged the two sets.
 
 To keep your mappings, upload the ZIP under **Settings → Backup & Restore** and uncheck **Include entity mappings** before choosing **Restore**. If the backup is in **Stored Backups**, download it first. Restoring directly from that list always includes mappings.
 
@@ -396,7 +396,7 @@ Since v2.0.24, thermostats support **auto-resume**, when off and you set a tempe
 
 If not working:
 
-- Update to v2.0.36+ (current stable: v2.1.2)
+- Update to v2.0.36+ (current stable: v2.2.0)
 - Only works for single-temp mode (not range/auto)
 - Thermostat must be in "Off" state
 

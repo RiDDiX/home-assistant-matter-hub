@@ -139,7 +139,7 @@
     "refreshHint": "Los nuevos dispositivos y cambios de etiquetas se detectan cada 30 segundos.",
     "refreshingStates": "Actualizando estados en {{seconds}} segundos...",
     "serverModeSingleDeviceNote": "Nota: El Modo Servidor requiere que la aspiradora sea el único dispositivo en este bridge. Elimina primero las otras entidades y luego activa el Modo Servidor en la configuración del bridge.",
-    "serverModeEnabled": "Modo Servidor activado. El bridge se reiniciará con tu aspiradora como dispositivo independiente.",
+    "serverModeEnabled": "Ajuste guardado. Reinicia toda la aplicación HAMH para activar el modo servidor.",
     "serverModeEnableFailed": "No se pudo activar el Modo Servidor: {{error}}",
     "pairing": "Vinculación",
     "bridgeInfo": "Info del Bridge",
@@ -267,7 +267,7 @@
     "addMapping": "Añadir mapeo",
     "editMapping": "Editar mapeo",
     "deleteMapping": "Eliminar mapeo",
-    "saved": "Mapeo guardado para {{entityId}}. Reinicia el bridge para aplicar los cambios.",
+    "saved": "Mapeo guardado para {{entityId}}.",
     "saveFailed": "No se pudo guardar el mapeo: {{error}}",
     "deleted": "Mapeo eliminado para {{entityId}}.",
     "deleteFailed": "No se pudo eliminar el mapeo.",
@@ -370,7 +370,8 @@
     "enable": "Habilitar",
     "disable": "Deshabilitar",
     "confirmDeleteTitle": "Eliminar credencial",
-    "confirmDeleteMessage": "Esto eliminará permanentemente la credencial PIN para {{entity}}. Esto no se puede deshacer."
+    "confirmDeleteMessage": "Esto eliminará permanentemente la credencial PIN para {{entity}}. Esto no se puede deshacer.",
+    "matterSlot": "Creado por un controlador Matter, usuario {{slot}}"
   },
   "labels": {
     "title": "Referencia de filtros",
@@ -424,6 +425,8 @@
     "restoreTitle": "Restaurar copia de seguridad",
     "selectBridges": "Seleccionar bridges para restaurar",
     "overwriteExisting": "Sobrescribir bridges existentes",
+    "identityExists": "La identidad Matter de {{bridges}} no se restaura: el bridge ya existe aquí y conserva su propia vinculación. Para recuperar la vinculación de la copia de seguridad, restaura con \"{{option}}\" activado.",
+    "identityMissing": "La copia de seguridad no contiene ninguna identidad Matter para {{bridges}}. Vuelve a vincular estos bridges.",
     "includeMappings": "Incluir mapeos de entidades",
     "restoreIdentities": "Restaurar identidades Matter (no requiere nueva puesta en servicio)",
     "restore": "Restaurar",

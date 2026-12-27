@@ -1,8 +1,10 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { matterDeviceTypeLabels } from "@home-assistant-matter-hub/common";
 import { OnOffLightDevice } from "@matter/main/devices";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { getSupportedPluginDeviceTypes } from "./plugin-device-factory.js";
 import {
   PLUGIN_API_VERSION,
   PluginManager,
@@ -29,6 +31,39 @@ describe("PluginManager", () => {
     path.join(os.tmpdir(), "hamh-test-plugins-"),
   );
   afterAll(() => fs.rmSync(storageDir, { recursive: true, force: true }));
+
+  it("preserves enabled state and config on write failure", async () => {
+    const pm = new PluginManager("broken", storageDir);
+    const onConfigChanged = vi.fn();
+    await pm.registerBuiltIn(createMockPlugin({ onConfigChanged }));
+    await pm.startAll();
+    fs.mkdirSync(path.join(storageDir, "plugin-state-broken.json.tmp"));
+    fs.mkdirSync(path.join(storageDir, "plugin-broken-test-plugin.json.tmp"));
+    await expect(pm.disablePlugin("test-plugin")).rejects.toThrow();
+    await expect(pm.updateConfig("test-plugin", { a: 1 })).rejects.toThrow();
+    expect(pm.getMetadata()[0]).toMatchObject({ enabled: true, config: {} });
+    expect(onConfigChanged).not.toHaveBeenCalled();
+    await pm.shutdownAll();
+  });
+
+  it("drops domain mappings on shutdown and ignores late registrations", async () => {
+    const pm = new PluginManager("domains", storageDir);
+    const mapping = { domain: "timer", matterDeviceType: "switch" };
+    let context!: PluginContext;
+    await pm.registerBuiltIn(
+      createMockPlugin({
+        onStart: async (ctx) => {
+          context = ctx;
+          ctx.registerDomainMapping(mapping);
+        },
+      }),
+    );
+    await pm.startAll();
+    expect(pm.getDomainMappings().size).toBe(1);
+    await pm.shutdownAll();
+    context.registerDomainMapping(mapping);
+    expect(pm.getDomainMappings().size).toBe(0);
+  });
 
   describe("registerBuiltIn", () => {
     it("should register a built-in plugin", async () => {
@@ -600,7 +635,9 @@ describe("PluginManager", () => {
 
     async function openBreaker(pm: PluginManager) {
       for (let i = 0; i < 3; i++) {
-        await pm.updateConfig("test-plugin", { attempt: i });
+        await expect(
+          pm.updateConfig("test-plugin", { attempt: i }),
+        ).rejects.toThrow("could not apply");
       }
       expect(pm.getCircuitBreakerStates().get("test-plugin")?.disabled).toBe(
         true,
@@ -1249,6 +1286,53 @@ export default class TestPlugin {
 
       await pm.startAll();
       expect(pm.getDomainMappings().size).toBe(0);
+    });
+
+    it("should reject door_lock for a domain that is no lock", async () => {
+      const pm = new PluginManager("bridge-1", storageDir);
+
+      await pm.registerBuiltIn(
+        createMockPlugin({
+          onStart: async (ctx: PluginContext) => {
+            for (const domain of ["number", "lockbox"]) {
+              ctx.registerDomainMapping({
+                domain,
+                matterDeviceType: "door_lock",
+              });
+            }
+          },
+        }),
+      );
+
+      await pm.startAll();
+      expect(pm.getDomainMappings().size).toBe(0);
+    });
+
+    it("should accept every documented device type key", async () => {
+      const pm = new PluginManager("bridge-1", storageDir);
+      const types = getSupportedPluginDeviceTypes().filter(
+        (type) => type !== "door_lock",
+      );
+
+      await pm.registerBuiltIn(
+        createMockPlugin({
+          onStart: async (ctx: PluginContext) => {
+            for (const type of types) {
+              ctx.registerDomainMapping({
+                domain: `domain_${type}`,
+                matterDeviceType: type,
+              });
+            }
+          },
+        }),
+      );
+
+      await pm.startAll();
+      const mapped = [...pm.getDomainMappings().values()].map(
+        (m) => m.matterDeviceType,
+      );
+      expect(mapped).toHaveLength(types.length);
+      expect(mapped.filter((t) => !(t in matterDeviceTypeLabels))).toEqual([]);
     });
 
     it("should return a copy from getDomainMappings", async () => {

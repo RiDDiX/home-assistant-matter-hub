@@ -1,5 +1,6 @@
 import type {
   DiagnosticBridgeInfo,
+  DiagnosticEntityInfo,
   DiagnosticEventType,
 } from "@home-assistant-matter-hub/common";
 import ClearAllIcon from "@mui/icons-material/ClearAll";
@@ -24,6 +25,11 @@ import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import {
+  EntityContext,
+  entityContext,
+  entityLabel,
+} from "../../components/endpoints/EndpointName.tsx";
 import { useBridges } from "../../hooks/data/bridges.ts";
 import { useDiagnostics } from "../../hooks/useDiagnostics.ts";
 
@@ -128,6 +134,14 @@ export function LiveEventLog({
       return sortDirection === "desc" ? -cmp : cmp;
     });
   }, [snapshot?.bridges, liveBridges, sortField, sortDirection]);
+
+  const entityById = useMemo(() => {
+    const map = new Map<string, DiagnosticEntityInfo>();
+    for (const bridge of snapshot?.bridges ?? []) {
+      for (const entity of bridge.entities) map.set(entity.entityId, entity);
+    }
+    return map;
+  }, [snapshot?.bridges]);
 
   const typeCounts: Record<string, number> = {};
   for (const e of events) {
@@ -298,6 +312,9 @@ export function LiveEventLog({
           ) : (
             filteredEvents.map((event) => {
               const evtColor = eventTypeColors[event.type];
+              const entity = event.entityId
+                ? entityById.get(event.entityId)
+                : undefined;
               return (
                 <Box
                   key={event.id}
@@ -373,8 +390,13 @@ export function LiveEventLog({
                         maxWidth: 220,
                         flexShrink: 1,
                       }}
+                      title={entityContext(
+                        entity?.name,
+                        entity?.deviceName,
+                        entity?.areaName,
+                      )}
                     >
-                      {event.entityId}
+                      {entityLabel(event.entityId, entity?.name)}
                     </Typography>
                   )}
                   <Typography
@@ -484,19 +506,45 @@ function BridgeSnapshotCard({ bridge }: { bridge: DiagnosticBridgeInfo }) {
                   borderColor: "divider",
                 }}
               >
-                <Typography
-                  variant="caption"
-                  sx={{
-                    fontFamily: "monospace",
-                    fontSize: "0.68rem",
-                    minWidth: 180,
-                    flexShrink: 0,
-                    color: entity.available ? "text.primary" : "error.main",
-                  }}
-                  noWrap
-                >
-                  {entity.entityId}
-                </Typography>
+                <Box sx={{ width: 180, flexShrink: 0 }}>
+                  {entity.name && (
+                    <Typography
+                      variant="caption"
+                      display="block"
+                      sx={{
+                        fontSize: "0.68rem",
+                        color: entity.available ? "text.primary" : "error.main",
+                      }}
+                      noWrap
+                      title={entity.name}
+                    >
+                      {entity.name}
+                    </Typography>
+                  )}
+                  <Typography
+                    variant="caption"
+                    display="block"
+                    sx={{
+                      fontFamily: "monospace",
+                      fontSize: "0.68rem",
+                      color: entity.name
+                        ? "text.secondary"
+                        : entity.available
+                          ? "text.primary"
+                          : "error.main",
+                    }}
+                    noWrap
+                    title={entity.entityId}
+                  >
+                    {entity.entityId}
+                  </Typography>
+                  <EntityContext
+                    name={entity.name}
+                    deviceName={entity.deviceName}
+                    areaName={entity.areaName}
+                    sx={{ fontSize: "0.62rem" }}
+                  />
+                </Box>
                 <Box display="flex" gap={0.3} flexWrap="wrap">
                   {entity.matterClusters.map((cluster) => (
                     <Chip

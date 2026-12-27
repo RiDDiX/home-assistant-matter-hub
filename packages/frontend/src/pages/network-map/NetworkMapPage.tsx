@@ -29,7 +29,12 @@ import "@xyflow/react/dist/style.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { collectLeafEndpoints } from "../../components/endpoints/collect-leaf-endpoints.ts";
-import { getEndpointName } from "../../components/endpoints/EndpointName.tsx";
+import {
+  entityContext,
+  getEndpointDeviceName,
+  getEndpointDisplayName,
+  getEndpointEntityId,
+} from "../../components/endpoints/EndpointName.tsx";
 import { BridgeNode } from "../../components/network-map/nodes/BridgeNode.tsx";
 import { DeviceNode } from "../../components/network-map/nodes/DeviceNode.tsx";
 import { FabricNode } from "../../components/network-map/nodes/FabricNode.tsx";
@@ -183,7 +188,7 @@ function buildGraph(
       const col = Math.floor(i / layout.devicesPerColumn);
       const row = i % layout.devicesPerColumn;
       const deviceId = `device-${bridge.id}-${device.id.global}`;
-      const name = getEndpointName(device.state) ?? device.id.local;
+      const name = getEndpointDisplayName(device);
 
       nodes.push({
         id: deviceId,
@@ -195,7 +200,12 @@ function buildGraph(
         data: {
           label: name,
           deviceType: device.type.name,
-          entityId: device.id.local,
+          entityId: getEndpointEntityId(device),
+          context: entityContext(
+            name,
+            getEndpointDeviceName(device),
+            device.areaName,
+          ),
         },
       });
 
@@ -223,7 +233,13 @@ function buildGraph(
           y: deviceStartY + row * layout.deviceSpacingY,
         },
         data: {
-          label: failed.entityId,
+          label: failed.name ?? failed.entityId,
+          entityId: failed.name ? failed.entityId : undefined,
+          context: entityContext(
+            failed.name,
+            failed.deviceName,
+            failed.areaName,
+          ),
           reason: failed.reason,
         },
       });
@@ -337,7 +353,8 @@ export const NetworkMapPage = () => {
     const layout: LayoutConfig = {
       hubX: 400,
       minBridgeSpacingY: 200,
-      deviceSpacingY: 55,
+      // nodes hold up to four lines
+      deviceSpacingY: 95,
       devicesPerColumn: 10,
       deviceColumnSpacingX: 220,
       fabricOffsetX: -350,

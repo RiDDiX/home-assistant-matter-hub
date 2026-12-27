@@ -147,6 +147,9 @@ class HaGenericSwitchServerBase extends SimpleBase {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const entity = homeAssistant.entity;
     if (!entity?.state || !entity.state.attributes) return;
+    // A removed entity keeps its last event in the attributes. That is no new
+    // press, and the key stays so its return is none either.
+    if (!homeAssistant.isAvailable) return;
 
     const attrs = entity.state.attributes as EventDeviceAttributes;
     const eventType = attrs.event_type;

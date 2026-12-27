@@ -20,6 +20,8 @@ import {
 } from "../../../../services/home-assistant/home-assistant-actions.js";
 import type { EntityIdentityStorage } from "../../../../services/storage/entity-identity-storage.js";
 import type { EntityMappingStorage } from "../../../../services/storage/entity-mapping-storage.js";
+import { endpointToJson } from "../../../../utils/json/endpoint-to-json.js";
+import { HomeAssistantEntityBehavior } from "../../../behaviors/home-assistant-entity-behavior.js";
 import type { EntityEndpoint } from "../../entity-endpoint.js";
 import { VacuumAreaSwitchEndpoint } from "./vacuum-area-switch.js";
 
@@ -241,6 +243,8 @@ function fakeLogger(): Logger {
 let dir: string;
 let seq = 0;
 let calls: HomeAssistantAction[];
+// entities behind the mapping, none unless a test sets them
+let mappedStates: Record<string, unknown>;
 const servers: ServerNode[] = [];
 const managers: BridgeEndpointManager[] = [];
 
@@ -256,7 +260,7 @@ function makeEnv(provider: BridgeDataProvider): Environment {
     // biome-ignore lint/suspicious/noExplicitAny: test stub
   } as any);
   env.set(EntityStateProvider, {
-    getState: () => undefined,
+    getState: (id: string) => mappedStates[id],
     getNumericState: () => null,
     getBatteryPercent: () => null,
     // biome-ignore lint/suspicious/noExplicitAny: test stub
@@ -351,6 +355,7 @@ const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "hamh-rs355-"));
   calls = [];
+  mappedStates = {};
 });
 
 afterEach(async () => {
@@ -479,6 +484,68 @@ describe("vacuum room switches (#355)", () => {
     expect(onOff).toBe(false);
   });
 
+  describe("readiness (#595)", () => {
+    const READY = "sensor.robot_ready";
+
+    async function kitchenSwitch(readiness: string, mapped: boolean) {
+      mappedStates[READY] = {
+        entity_id: READY,
+        state: readiness,
+        attributes: {},
+        last_changed: "2026-01-01T00:00:00",
+      };
+      const ha = makeHa();
+      const mapping = new FakeMappingStorage();
+      mapping.put("bridge-355", {
+        entityId: VACUUM,
+        vacuumRoomSwitches: true,
+        ...(mapped ? { readinessEntity: READY } : {}),
+      });
+      const manager = await buildManager(ha, mapping);
+      await manager.refreshDevices();
+      const kitchen = switchEndpoints(manager).find((s) => s.areaId === 16)!;
+      await kitchen.construction.ready;
+      return {
+        turnOn: async () =>
+          kitchen.act((agent) => {
+            // biome-ignore lint/suspicious/noExplicitAny: drive the cluster
+            (agent as any).onOff.on();
+          }),
+        // biome-ignore lint/suspicious/noExplicitAny: read cluster state
+        isOn: () => (kitchen.state as any).onOff.onOff,
+        vacuumState: (state: string) =>
+          kitchen.updateStates({
+            [VACUUM]: { ...ha.states[VACUUM], state },
+          }),
+      };
+    }
+
+    it("fails with the reason while the robot cannot start", async () => {
+      const kitchen = await kitchenSwitch("bin_full", true);
+      await expect(kitchen.turnOn()).rejects.toThrow("bin full");
+      expect(calls).toEqual([]);
+      expect(kitchen.isOn()).toBe(false);
+    });
+
+    it("goes by what the vacuum does now", async () => {
+      const kitchen = await kitchenSwitch("ready", true);
+      await kitchen.vacuumState("returning");
+      await expect(kitchen.turnOn()).rejects.toThrow("Vacuum is returning");
+      expect(calls).toEqual([]);
+
+      await kitchen.vacuumState("docked");
+      await kitchen.turnOn();
+      expect(calls).toHaveLength(1);
+    });
+
+    it("starts as before without a readiness sensor", async () => {
+      const kitchen = await kitchenSwitch("bin_full", false);
+      await kitchen.vacuumState("returning");
+      await kitchen.turnOn();
+      expect(calls).toHaveLength(1);
+    });
+  });
+
   it("without the flag: only the vacuum mounts, no switches", async () => {
     const mapping = new FakeMappingStorage();
     // no mapping entry at all
@@ -569,6 +636,10 @@ describe("vacuum room switches (#355)", () => {
       new Error(`Error initializing part ${BID}.aggregator.vacuum_robot`),
     );
     expect(ok).toBe(true);
+    // the record names the HA entity, not the part id the error carried (#589)
+    expect(manager.failedEntities).toMatchObject([
+      { entityId: VACUUM, name: "Robot" },
+    ]);
 
     // Same pass: the vacuum is gone and so are its switches.
     expect(
@@ -581,6 +652,41 @@ describe("vacuum room switches (#355)", () => {
     await manager.refreshDevices();
     expect(switchEndpoints(manager)).toHaveLength(2);
     expect(manager.failedEntities).toHaveLength(0);
+  });
+
+  it("room switches keep their label in the devices JSON (#580)", async () => {
+    const mapping = new FakeMappingStorage();
+    mapping.put("bridge-355", { entityId: VACUUM, vacuumRoomSwitches: true });
+    const manager = await buildManager(makeHa(), mapping);
+    await manager.refreshDevices();
+
+    const json = endpointToJson(manager.root, undefined, (entityId) => ({
+      name: `${entityId} name`,
+      areaName: "Hall",
+    }));
+    const vacuum = json.parts.find((p) => p.id.local === "vacuum_robot");
+    expect(vacuum).toMatchObject({
+      entityName: "vacuum.robot name",
+      areaName: "Hall",
+    });
+    const switches = json.parts.filter((p) => p.id.local.includes("_roomsw_"));
+    expect(switches).toHaveLength(2);
+    for (const sw of switches) {
+      expect(sw.entityName).toBeUndefined();
+      expect(sw.areaName).toBeUndefined();
+    }
+    expect(
+      switches
+        .map(
+          (sw) =>
+            (
+              sw.state as {
+                bridgedDeviceBasicInformation: { nodeLabel: string };
+              }
+            ).bridgedDeviceBasicInformation.nodeLabel,
+        )
+        .sort(),
+    ).toEqual(["Bedroom", "Kitchen"]);
   });
 
   it("switches advertise their own serial, never the vacuum's", async () => {
@@ -684,6 +790,33 @@ describe("vacuum room switches (#355)", () => {
 
     // Drain the momentary auto-reset timer before teardown.
     await delay(1200);
+  });
+
+  it("a switch goes unreachable once when HA removes the vacuum and recovers", async () => {
+    const ha = makeHa();
+    const mapping = new FakeMappingStorage();
+    mapping.put("bridge-355", { entityId: VACUUM, vacuumRoomSwitches: true });
+    const manager = await buildManager(ha, mapping);
+    await manager.refreshDevices();
+    const kitchen = switchEndpoints(manager).find((s) => s.areaId === 16)!;
+    await kitchen.construction.ready;
+    const push = async (states: typeof ha.states) => {
+      await kitchen.updateStates(states);
+      await delay(50);
+      // biome-ignore lint/suspicious/noExplicitAny: read cluster state
+      return (kitchen.state as any).bridgedDeviceBasicInformation.reachable;
+    };
+    const stamp = () =>
+      kitchen.stateOf(HomeAssistantEntityBehavior).entity.state.last_updated;
+
+    // HA has not reported the vacuum yet
+    expect(await push({})).toBe(true);
+    expect(await push(ha.states)).toBe(true);
+    expect(await push({})).toBe(false);
+    const removedAt = stamp();
+    expect(await push({})).toBe(false);
+    expect(stamp()).toBe(removedAt);
+    expect(await push(ha.states)).toBe(true);
   });
 
   it("vacuum selectAreas/start dispatch survives a raw HA update too", async () => {

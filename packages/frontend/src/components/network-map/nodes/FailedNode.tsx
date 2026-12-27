@@ -6,12 +6,15 @@ import { Handle, type NodeProps, Position } from "@xyflow/react";
 
 export interface FailedNodeData {
   label: string;
+  entityId?: string;
+  context?: string;
   reason: string;
   [key: string]: unknown;
 }
 
 export const FailedNode = ({ data }: NodeProps) => {
-  const { label, reason } = data as unknown as FailedNodeData;
+  const { label, entityId, context, reason } =
+    data as unknown as FailedNodeData;
   const isDark = useTheme().palette.mode === "dark";
   const textColor = isDark ? "#ef5350" : "#d32f2f";
 
@@ -42,11 +45,38 @@ export const FailedNode = ({ data }: NodeProps) => {
           variant="caption"
           fontWeight={600}
           noWrap
+          title={label}
           sx={{ maxWidth: 160, color: textColor }}
         >
           {label}
         </Typography>
       </Box>
+
+      {entityId && (
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          display="block"
+          fontFamily="monospace"
+          sx={{ fontSize: "0.6rem" }}
+          noWrap
+          title={entityId}
+        >
+          {entityId}
+        </Typography>
+      )}
+      {context && (
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          display="block"
+          sx={{ fontSize: "0.6rem" }}
+          noWrap
+          title={context}
+        >
+          {context}
+        </Typography>
+      )}
 
       <Typography
         variant="caption"

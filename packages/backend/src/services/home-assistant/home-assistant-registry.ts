@@ -50,6 +50,19 @@ export type HomeAssistantStates = Record<string, HomeAssistantEntityState>;
 export type HomeAssistantLabels = HomeAssistantLabel[];
 export type HomeAssistantAreas = Map<string, string>;
 
+// The entity's area first, then its device's. An id the area registry does
+// not know is skipped.
+export function resolveAreaId(
+  entity: { area_id?: unknown } | undefined,
+  device: { area_id?: unknown } | undefined,
+  areas: HomeAssistantAreas,
+): string | undefined {
+  for (const id of [entity?.area_id, device?.area_id]) {
+    if (typeof id === "string" && areas.get(id)) return id;
+  }
+  return undefined;
+}
+
 export class HomeAssistantRegistry extends Service {
   private autoRefresh?: NodeJS.Timeout;
   private refreshPending = false;

@@ -42,7 +42,12 @@ import {
 } from "../../api/entity-mappings";
 import { collectLeafEndpoints } from "../../components/endpoints/collect-leaf-endpoints";
 import { EndpointCard } from "../../components/endpoints/EndpointCard";
-import { getEndpointName } from "../../components/endpoints/EndpointName";
+import {
+  EntityContext,
+  endpointMatchesSearch,
+  getEndpointDisplayName,
+  getEndpointEntityId,
+} from "../../components/endpoints/EndpointName";
 import { EntityMappingDialog } from "../../components/entity-mapping/EntityMappingDialog";
 import { useBridges } from "../../hooks/data/bridges";
 import { safeStorage } from "../../safe-storage";
@@ -163,10 +168,7 @@ export const DevicesPage = () => {
   const allEntityIds = useMemo(() => {
     const ids: string[] = [];
     for (const d of devices) {
-      const state = d.endpoint.state as {
-        homeAssistantEntity?: { entity?: { entity_id?: string } };
-      };
-      const eid = state.homeAssistantEntity?.entity?.entity_id;
+      const eid = getEndpointEntityId(d.endpoint);
       if (eid) ids.push(eid);
     }
     return ids;
@@ -219,14 +221,13 @@ export const DevicesPage = () => {
   // Filter devices
   const filteredDevices = useMemo(() => {
     return devices.filter((device) => {
-      const deviceName =
-        getEndpointName(device.endpoint.state) ?? device.endpoint.id.local;
       const deviceType = device.endpoint.type.name;
 
-      const matchesSearch =
-        deviceName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        device.bridgeName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        deviceType.toLowerCase().includes(searchTerm.toLowerCase());
+      const matchesSearch = endpointMatchesSearch(
+        device.endpoint,
+        searchTerm,
+        device.bridgeName,
+      );
 
       const matchesBridge =
         !selectedBridge || device.bridgeId === selectedBridge;
@@ -239,8 +240,8 @@ export const DevicesPage = () => {
   // Sort devices
   const sortedDevices = useMemo(() => {
     const sorted = [...filteredDevices].sort((a, b) => {
-      const nameA = getEndpointName(a.endpoint.state) ?? a.endpoint.id.local;
-      const nameB = getEndpointName(b.endpoint.state) ?? b.endpoint.id.local;
+      const nameA = getEndpointDisplayName(a.endpoint);
+      const nameB = getEndpointDisplayName(b.endpoint);
 
       let comparison = 0;
       switch (sortBy) {
@@ -422,8 +423,26 @@ export const DevicesPage = () => {
                   <WarningIcon color="warning" fontSize="small" />
                 </ListItemIcon>
                 <ListItemText
-                  primary={fe.entityId}
-                  secondary={`${fe.bridgeName}, ${fe.reason}`}
+                  primary={fe.name ?? fe.entityId}
+                  secondary={
+                    <>
+                      {fe.name && (
+                        <Box
+                          component="span"
+                          display="block"
+                          fontFamily="monospace"
+                        >
+                          {fe.entityId}
+                        </Box>
+                      )}
+                      <EntityContext
+                        name={fe.name}
+                        deviceName={fe.deviceName}
+                        areaName={fe.areaName}
+                      />
+                      {`${fe.bridgeName}, ${fe.reason}`}
+                    </>
+                  }
                   primaryTypographyProps={{
                     variant: "body2",
                     fontWeight: "bold",
@@ -570,13 +589,7 @@ export const DevicesPage = () => {
               bridgeId={device.bridgeId}
               onEditMapping={handleEditMapping}
               imageInfo={
-                imageInfoMap[
-                  (
-                    device.endpoint.state as {
-                      homeAssistantEntity?: { entity?: { entity_id?: string } };
-                    }
-                  ).homeAssistantEntity?.entity?.entity_id ?? ""
-                ]
+                imageInfoMap[getEndpointEntityId(device.endpoint) ?? ""]
               }
               onImageChanged={handleImageChanged}
             />

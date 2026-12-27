@@ -12,10 +12,9 @@ function extractErrorMessage(error: unknown): string {
   return String(error);
 }
 
-// Matches endpoint paths inside the aggregator subtree, anchored on the 32-hex
-// bridge id. Also hits the endpoint-terminal "<bridgeId>.aggregator" form a
-// part emits when the aggregator itself is still under construction (#435).
-const AGGREGATOR_PATH_RE = /[0-9a-f]{32}\.aggregator\b/i;
+// Aggregator construction errors may end at <bridgeId>.aggregator. Legacy IDs can be names or dashed UUIDs (#435).
+const AGGREGATOR_PATH_RE =
+  /(?:[0-9a-f]{32}|(?:Error initializing part |reactor<)[\w-]+)\.aggregator\b/i;
 
 // Check if an error should be suppressed (not crash the process)
 export function shouldSuppressError(error: unknown): boolean {

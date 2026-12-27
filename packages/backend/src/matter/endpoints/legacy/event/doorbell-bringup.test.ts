@@ -280,6 +280,39 @@ describe("doorbell override bring-up (#419)", () => {
     expect(firedEvents.filter((e) => e.type === "hamh_action")).toHaveLength(0);
   });
 
+  // A removed entity goes unavailable with its last event still in the
+  // attributes, that used to count as a new press, and so did its return.
+  it("neither the removal nor the return of the entity is a press", async () => {
+    const endpoint = await mount({ entityId: ENTITY });
+    const presses: number[] = [];
+    // biome-ignore lint/suspicious/noExplicitAny: runtime event access
+    (endpoint.events as any).switch.initialPress.on(
+      (e: { newPosition: number }) => presses.push(e.newPosition),
+    );
+    const send = async (states: HomeAssistantStates) => {
+      await endpoint.updateStates(states);
+      await delay(200);
+      return [
+        presses.length,
+        firedEvents.filter((e) => e.type === "hamh_action").length,
+      ];
+    };
+    const reachable = () =>
+      // biome-ignore lint/suspicious/noExplicitAny: read runtime state
+      (endpoint.state as any).bridgedDeviceBasicInformation.reachable;
+    const pressed = { [ENTITY]: state("2026-01-01T00:00:01", "pressed") };
+    expect(await send(pressed)).toEqual([1, 1]);
+
+    expect(await send({})).toEqual([1, 1]);
+    expect(reachable()).toBe(false);
+    expect(await send(pressed)).toEqual([1, 1]);
+    expect(reachable()).toBe(true);
+
+    expect(
+      await send({ [ENTITY]: state("2026-01-01T00:00:02", "pressed") }),
+    ).toEqual([2, 2]);
+  });
+
   it("keeps the generic switch default without an override", async () => {
     const type = createLegacyEndpointType({
       entity_id: ENTITY,

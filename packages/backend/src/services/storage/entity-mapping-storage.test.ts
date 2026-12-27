@@ -2,10 +2,10 @@ import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Environment, VariableService } from "@matter/general";
+import { Environment, Logger, VariableService } from "@matter/general";
 import { StorageService } from "@matter/main";
 import express from "express";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { entityMappingApi } from "../../api/entity-mapping-api.js";
 import { AppStorage } from "./app-storage.js";
 import { EntityMappingStorage } from "./entity-mapping-storage.js";
@@ -58,6 +58,103 @@ it("puts the original mappings back on disk if saving the restored bridge fails"
   expect(storage.getMapping("b", "light.x")?.customName).toBe("Original");
   expect(reloaded.getMapping("b", "light.x")?.customName).toBe("Original");
   expect(reloaded.getMapping("b", "light.new")).toBeUndefined();
+});
+
+it("persists a door contact mapping and accepts only binary sensors for locks", async () => {
+  const storage = new EntityMappingStorage(appStorage);
+  await storage.construction;
+  const lockMapping = { bridgeId: "b", entityId: "lock.front_door" };
+  await storage.setMapping({
+    ...lockMapping,
+    doorPositionEntity: " binary_sensor.front_door ",
+  });
+  await storage.flush();
+
+  const reloaded = new EntityMappingStorage(appStorage);
+  await reloaded.construction;
+  expect(
+    reloaded.getMapping("b", lockMapping.entityId)?.doorPositionEntity,
+  ).toBe("binary_sensor.front_door");
+  await reloaded.setMapping({
+    ...lockMapping,
+    doorPositionEntity: "sensor.temperature",
+  });
+  expect(reloaded.getMapping("b", lockMapping.entityId)).toBeUndefined();
+
+  await reloaded.setMapping({
+    ...lockMapping,
+    entityId: "switch.relay",
+    doorPositionEntity: "binary_sensor.front_door",
+  });
+  expect(reloaded.getMapping("b", "switch.relay")).toBeUndefined();
+  await reloaded.dispose();
+  await storage.dispose();
+});
+
+describe("Door Lock on an entity that is no lock", () => {
+  const door_lock = "door_lock" as const;
+  const mappings = [
+    { entityId: "switch.relay", matterDeviceType: door_lock, customName: "R" },
+    { entityId: "lock.front", matterDeviceType: door_lock },
+    {
+      entityId: "lock.back",
+      composedEntities: [
+        { entityId: "switch.sub", matterDeviceType: door_lock },
+        { entityId: "lock.sub", matterDeviceType: door_lock },
+        {
+          entityId: "switch.other",
+          matterDeviceType: "on_off_switch" as const,
+        },
+      ],
+    },
+  ];
+  const expectStripped = (storage: EntityMappingStorage) => {
+    const type = (id: string) => storage.getMapping("b", id)?.matterDeviceType;
+    expect(type("switch.relay")).toBeUndefined();
+    expect(storage.getMapping("b", "switch.relay")?.customName).toBe("R");
+    expect(type("lock.front")).toBe("door_lock");
+    expect(
+      storage
+        .getMapping("b", "lock.back")
+        ?.composedEntities?.map((e) => e.matterDeviceType),
+    ).toEqual([undefined, "door_lock", "on_off_switch"]);
+  };
+
+  it("is stripped when a mapping is applied", async () => {
+    const storage = new EntityMappingStorage(appStorage);
+    await storage.construction;
+    for (const mapping of mappings) {
+      await storage.setMapping({ bridgeId: "b", ...mapping });
+    }
+    expectStripped(storage);
+
+    await storage.setMapping({
+      bridgeId: "b",
+      entityId: "switch.relay",
+      matterDeviceType: door_lock,
+    });
+    expect(storage.getMapping("b", "switch.relay")).toBeUndefined();
+    await storage.dispose();
+  });
+
+  it("is stripped at load with one warning per entity", async () => {
+    await appStorage
+      .createContext("entity-mappings")
+      .set("data", { version: 1, mappings: { b: mappings } } as never);
+    const warn = vi.spyOn(Logger.prototype, "warn");
+
+    const storage = new EntityMappingStorage(appStorage);
+    await storage.construction;
+
+    expectStripped(storage);
+    const warnings = warn.mock.calls.map(([message]) => String(message));
+    warn.mockRestore();
+    expect(warnings).toEqual([
+      expect.stringContaining("[switch.relay]"),
+      expect.stringContaining("[switch.sub]"),
+    ]);
+    await storage.dispose();
+  });
 });
 
 describe("EntityMappingStorage orphan tombstone", () => {
@@ -315,6 +412,27 @@ describe("mapping validation on load and write", () => {
     expect(vacuum?.customServiceAreas).toBeUndefined();
   });
 
+  it("skips broken records and keeps the rest", async () => {
+    const sub = { entityId: "switch.sub" };
+    const storage = await load(
+      null as never,
+      { matterDeviceType: "door_lock" },
+      {
+        entityId: "light.l",
+        composedEntities: [
+          null,
+          { entityId: 5, matterDeviceType: "door_lock" },
+          sub,
+        ],
+      },
+      { entityId: "light.m", composedEntities: {} },
+    );
+    expect(storage.getMappingsForBridge("b")).toEqual([
+      { entityId: "light.l", composedEntities: [sub] },
+      { entityId: "light.m", composedEntities: undefined },
+    ]);
+  });
+
   it("adds no keys to a mapping without them", async () => {
     const storage = await load({ entityId: "light.l", customName: "L" });
     expect(storage.getMapping("b", "light.l")).toStrictEqual({
@@ -376,7 +494,7 @@ it("accepts an explicit vacuum fault source through the actual mapping API", asy
   await storage.construction;
   const app = express();
   app.use(express.json());
-  app.use(entityMappingApi(storage, {} as never, { bridges: [] } as never));
+  app.use(entityMappingApi(storage, { bridges: [] } as never));
   const listener = app.listen(0, "127.0.0.1");
   await once(listener, "listening");
   try {
@@ -415,4 +533,59 @@ it("leaves a file from a newer build alone until a mapping changes", async () =>
   await storage.dispose();
 
   expect(await ctx.get("data")).toEqual(newer);
+});
+
+it("writes a profile once and replaces the whole mapping set on restore", async () => {
+  const set = vi.fn().mockResolvedValue(undefined);
+  const storage = new EntityMappingStorage({
+    createContext: () => ({ get: async () => undefined, set }),
+  } as unknown as AppStorage);
+  await storage.construction;
+  const entries = ["a", "b"].map((id) => ({
+    entityId: `light.${id}`,
+    bridgeId: "b",
+    customName: id,
+  }));
+  const errors = await storage.setMappings("b", [
+    ...entries,
+    { ...entries[0], customName: 1 } as never,
+  ]);
+  expect(errors).toHaveLength(1);
+  expect(set).toHaveBeenCalledTimes(1);
+  expect(storage.getMappingsForBridge("b")).toHaveLength(2);
+  const stop = vi.fn();
+  await expect(
+    storage.restoreMappings(
+      "b",
+      [{ ...entries[0], customName: 1 } as never],
+      async () => {},
+      stop,
+    ),
+  ).rejects.toThrow();
+  expect(stop).not.toHaveBeenCalled();
+  await storage.restoreMappings("b", entries.slice(0, 1), async () => {});
+  expect(storage.getMappingsForBridge("b")).toHaveLength(1);
+  await storage.restoreMappings("b", [], async () => {});
+  expect(storage.getMappingsForBridge("b")).toEqual([]);
+});
+
+it("keeps failed mapping writes out of subsequent saves", async () => {
+  const set = vi.fn().mockResolvedValue(undefined);
+  const storage = new EntityMappingStorage({
+    createContext: () => ({ get: async () => undefined, set }),
+  } as unknown as AppStorage);
+  await storage.construction;
+  const original = { entityId: "light.a", bridgeId: "b", customName: "a" };
+  await storage.setMapping(original);
+  set.mockRejectedValue(new Error("disk full"));
+  await expect(storage.deleteMapping("b", "light.a")).rejects.toThrow(
+    "disk full",
+  );
+  await expect(storage.deleteBridgeMappings("b")).rejects.toThrow("disk full");
+  await expect(
+    storage.setMapping({ ...original, customName: "new" }),
+  ).rejects.toThrow("disk full");
+  set.mockResolvedValue(undefined);
+  await storage.setMapping({ ...original, bridgeId: "other" });
+  expect(set.mock.calls.at(-1)?.[1].mappings.b[0].customName).toBe("a");
 });

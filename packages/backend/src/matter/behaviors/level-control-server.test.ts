@@ -67,7 +67,11 @@ afterEach(async () => {
 });
 
 // Brightness 128 is Matter level round(128 / 255 * 254) = 127.
-async function mountLight(haState = "on", withOnOff = false) {
+async function mountLight(
+  haState = "on",
+  withOnOff = false,
+  extra: Record<string, unknown> = {},
+) {
   const entityId = `light.level_${counter}`;
   const entity: HomeAssistantEntityInformation = {
     entity_id: entityId,
@@ -78,6 +82,7 @@ async function mountLight(haState = "on", withOnOff = false) {
         supported_color_modes: [LightDeviceColorMode.BRIGHTNESS],
         color_mode: LightDeviceColorMode.BRIGHTNESS,
         brightness: 128,
+        ...extra,
       },
       context: { id: "c" },
       last_changed: "2026-01-01T00:00:00",
@@ -119,6 +124,20 @@ describe("moveToLevel", () => {
     const moveToLevel = await mountLight();
     await moveToLevel(127);
     expect(calls).toEqual([]);
+  });
+
+  it("sends nothing for it with assumed_state false", async () => {
+    const moveToLevel = await mountLight("on", false, { assumed_state: false });
+    await moveToLevel(127);
+    expect(calls).toEqual([]);
+  });
+
+  it("sends it anyway for an assumed_state light", async () => {
+    const moveToLevel = await mountLight("on", false, { assumed_state: true });
+    await moveToLevel(127);
+    expect(
+      calls.map((c) => (c.data as { brightness?: number }).brightness),
+    ).toEqual([128]);
   });
 
   it("still sends it while a newer write is in flight", async () => {

@@ -2,6 +2,7 @@ import {
   type DiagnosticBridgeInfo,
   type DiagnosticEntityInfo,
   type DiagnosticSnapshot,
+  type EntityNames,
   isServerModeBridge,
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
@@ -31,9 +32,10 @@ export class DiagnosticService {
     this.startTime = Date.now();
   }
 
-  private collectEntities(aggregator: {
-    parts: Iterable<{ state: object }>;
-  }): DiagnosticEntityInfo[] {
+  private collectEntities(
+    aggregator: { parts: Iterable<{ state: object }> },
+    names: (entityId: string) => EntityNames,
+  ): DiagnosticEntityInfo[] {
     const entities: DiagnosticEntityInfo[] = [];
     try {
       for (const part of aggregator.parts) {
@@ -64,6 +66,7 @@ export class DiagnosticService {
 
         entities.push({
           entityId,
+          ...names(entityId),
           domain: entityId.split(".")[0],
           haState,
           available,
@@ -94,6 +97,7 @@ export class DiagnosticService {
         // a server mode bridge has no aggregator, its device sits on the node
         const entities = this.collectEntities(
           bridge.aggregator ?? bridge.server,
+          (entityId) => bridge.entityNames(entityId),
         );
 
         return {

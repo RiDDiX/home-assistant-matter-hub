@@ -475,3 +475,12 @@ describe("BridgeService.create", () => {
     expect(svc.bridges).toEqual([bridge]);
   });
 });
+
+it("checks overwrite permission again when a queued import starts", async () => {
+  const { svc, add } = await makeService([]);
+  const first = svc.importBridge(bridgeData("new", 5540), false);
+  const second = svc.importBridge(bridgeData("new", 5541), false);
+  await first;
+  await expect(second).rejects.toThrow("already exists");
+  expect(add).toHaveBeenCalledTimes(1);
+});

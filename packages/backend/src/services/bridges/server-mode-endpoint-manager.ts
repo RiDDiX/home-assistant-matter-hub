@@ -1,5 +1,6 @@
 import type {
   EntityMappingConfig,
+  EntityNames,
   FailedEntity,
   HomeAssistantDomain,
 } from "@home-assistant-matter-hub/common";
@@ -53,6 +54,8 @@ interface ManagedEndpoint {
   fingerprint: string;
   // Common Number tag it was built with, see duplicateNumberTags
   tag?: number;
+  // contact a lock was built with, it only reads it and claims nothing
+  doorPositionEntity?: string;
 }
 
 /**
@@ -99,7 +102,18 @@ export class ServerModeEndpointManager extends Service {
   private refreshing = false;
 
   get failedEntities(): FailedEntity[] {
-    return this._failedEntities;
+    return this._failedEntities.map((f) => ({
+      ...f,
+      ...this.entityNames(f.entityId),
+    }));
+  }
+
+  /** The UI names of an entity: custom name, then its HA names (#589, #580). */
+  entityNames(entityId: string): EntityNames {
+    return this.registry.entityNames(
+      entityId,
+      this.getEntityMapping(entityId)?.customName,
+    );
   }
 
   /** All device endpoints, primary first. */
@@ -580,6 +594,7 @@ export class ServerModeEndpointManager extends Service {
         const claimedBy = [...this.endpoints.entries()].find(
           ([id, entry]) =>
             id !== entityId &&
+            entry.doorPositionEntity !== entityId &&
             entry.endpoint.mappedEntityIds.includes(entityId),
         );
         if (claimedBy) {
@@ -718,6 +733,7 @@ export class ServerModeEndpointManager extends Service {
               entityId,
               endpoint.mappedEntityIds,
             ),
+            doorPositionEntity: mapping?.doorPositionEntity,
           });
           fresh.set(entityId, endpointId);
         } catch (e) {
@@ -776,6 +792,7 @@ export class ServerModeEndpointManager extends Service {
               entityId,
               endpoint.mappedEntityIds,
             ),
+            doorPositionEntity: mapping?.doorPositionEntity,
           });
           if (tag !== undefined) tags.set(endpoint, tag);
           fresh.set(entityId, endpoint.id);

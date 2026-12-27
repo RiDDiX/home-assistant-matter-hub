@@ -47,6 +47,7 @@ import {
   startAllBridges,
   stopAllBridges,
 } from "../../api/bridges.ts";
+import { assertOk } from "../../api/fetch-utils.ts";
 import { BridgeWizard } from "../../components/bridge/BridgeWizard.tsx";
 import {
   getBridgeIcon,
@@ -318,6 +319,7 @@ export const DashboardPage = () => {
   const dispatch = useAppDispatch();
   const notifications = useNotifications();
   const [health, setHealth] = useState<HealthSummary | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [bulkAction, setBulkAction] = useState(false);
@@ -335,11 +337,12 @@ export const DashboardPage = () => {
   const fetchHealth = useCallback(async () => {
     try {
       const res = await fetch("api/health/detailed");
-      if (res.ok) {
-        setHealth(await res.json());
-      }
-    } catch {
+      await assertOk(res, "Request failed");
+      setHealth(await res.json());
+      setHealthError(null);
+    } catch (e) {
       // the next poll retries
+      setHealthError(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
     }
@@ -436,6 +439,7 @@ export const DashboardPage = () => {
           }
         >
           {t("health.unableToLoad")}
+          {healthError ? `: ${healthError}` : ""}
         </Alert>
       </Box>
     );

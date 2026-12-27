@@ -24,11 +24,10 @@ export abstract class EntityEndpoint extends Endpoint {
   protected hasMappedEntityChanged(states: HomeAssistantStates): boolean {
     this.changedMappedIds = [];
     for (const mappedId of this.mappedEntityIds) {
-      const mappedState = states[mappedId];
-      if (!mappedState) continue;
-      const fp = mappedState.state;
+      const fp = states[mappedId]?.state;
       if (fp !== this.lastMappedStates[mappedId]) {
-        this.lastMappedStates[mappedId] = fp;
+        if (fp === undefined) delete this.lastMappedStates[mappedId];
+        else this.lastMappedStates[mappedId] = fp;
         this.changedMappedIds.push(mappedId);
       }
     }
@@ -85,10 +84,10 @@ export function mappedNonSubStateChanged(
   let changed = false;
   for (const mappedId of mappedEntityIds) {
     if (subEntityIds.has(mappedId)) continue;
-    const mappedState = states[mappedId];
-    if (!mappedState) continue;
-    if (mappedState.state !== lastMappedStates.get(mappedId)) {
-      lastMappedStates.set(mappedId, mappedState.state);
+    const fp = states[mappedId]?.state;
+    if (fp !== lastMappedStates.get(mappedId)) {
+      if (fp === undefined) lastMappedStates.delete(mappedId);
+      else lastMappedStates.set(mappedId, fp);
       changed = true;
     }
   }
@@ -102,6 +101,7 @@ export function getMappedEntityIds(mapping?: EntityMappingConfig): string[] {
     ids.push(mapping.batteryEntity);
   }
   if (mapping.faultEntity) ids.push(mapping.faultEntity);
+  if (mapping.doorPositionEntity) ids.push(mapping.doorPositionEntity);
   if (mapping.cleaningJobEntity) ids.push(mapping.cleaningJobEntity);
   if (mapping.chargingStateEntity) ids.push(mapping.chargingStateEntity);
   if (mapping.readinessEntity) ids.push(mapping.readinessEntity);

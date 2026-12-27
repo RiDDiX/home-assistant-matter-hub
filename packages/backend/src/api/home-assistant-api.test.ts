@@ -8,8 +8,12 @@ import { homeAssistantApi } from "./home-assistant-api.js";
 const registry = {
   entities: {
     "camera.front": { entity_id: "camera.front", device_id: "d1" },
+    "light.attic": { entity_id: "light.attic", device_id: "d2" },
   },
-  devices: { d1: { id: "d1", name: "Front door" } },
+  devices: {
+    d1: { id: "d1", name: "Front door" },
+    d2: { id: "d2", name: "Zigbee bulb", name_by_user: "Attic lamp" },
+  },
   states: {
     "camera.front": {
       entity_id: "camera.front",
@@ -55,5 +59,29 @@ describe("homeAssistantApi camera attributes", () => {
     expect(body).toContain('"entity_picture":"[redacted]"');
     expect(body).toContain('"friendly_name":"Front door"');
     expect(body).toContain('"brand":"Reolink"');
+  });
+});
+
+// biome-ignore lint/suspicious/noExplicitAny: parsed response bodies
+type Json = any;
+
+describe("homeAssistantApi device names (#589)", () => {
+  it.each([
+    ["devices", (b: Json) => b.devices.find((d: Json) => d.id === "d2").name],
+    ["devices/d2", (b: Json) => b.name],
+    ["devices/d2", (b: Json) => b.entities[0].device_name],
+    ["entities/light.attic", (b: Json) => b.device_name],
+    ["entities?domain=light", (b: Json) => b.entities[0].device_name],
+  ])("GET %s uses the name the user gave the device", async (path, pick) => {
+    expect(pick(JSON.parse(await get(path)))).toBe("Attic lamp");
+  });
+
+  it("searches by the user and the original name, sorts by the user name", async () => {
+    const found = JSON.parse(await get("devices?search=attic"));
+    expect(found.devices.map((d: { id: string }) => d.id)).toEqual(["d2"]);
+    const original = JSON.parse(await get("devices?search=zigbee"));
+    expect(original.devices.map((d: { id: string }) => d.id)).toEqual(["d2"]);
+    const all = JSON.parse(await get("devices"));
+    expect(all.devices.map((d: { id: string }) => d.id)).toEqual(["d2", "d1"]);
   });
 });

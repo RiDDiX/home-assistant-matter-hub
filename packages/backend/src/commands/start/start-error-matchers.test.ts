@@ -24,6 +24,7 @@ const ROOT_FATALS = [
   `Error initializing part ${BRIDGE_ID}.parts.somethingElse: EACCES`,
   "Cannot read properties of undefined (reading 'aggregator')",
   "Entity sensor.solar_aggregator_power is invalid: FATAL",
+  "Entity sensor.aggregator is invalid: FATAL",
   "EADDRINUSE",
 ];
 
@@ -122,4 +123,10 @@ describe("start-error-matchers module", () => {
     await import("./start-error-matchers.js");
     expect(process.listenerCount("uncaughtException")).toBe(before);
   });
+});
+
+it("recognizes an imported bridge during aggregator construction", () => {
+  const failure = new Error("Error initializing part my-bridge.aggregator");
+  expect(shouldSuppressError(failure)).toBe(true);
+  expect(isIsolatableError(failure)).toBe(true);
 });

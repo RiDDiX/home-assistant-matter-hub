@@ -169,7 +169,7 @@
     "refreshHint": "Nieuwe apparaten en labelwijzigingen worden elke 30 seconden gedetecteerd.",
     "refreshingStates": "Status wordt over {{seconds}} seconden vernieuwd...",
     "serverModeSingleDeviceNote": "Let op: de servermodus vereist dat de robotstofzuiger het enige apparaat op deze bridge is. Verwijder eerst de andere entiteiten en schakel daarna de servermodus in via de bridge-instellingen.",
-    "serverModeEnabled": "Servermodus ingeschakeld. De bridge wordt opnieuw gestart met je robotstofzuiger als zelfstandig apparaat.",
+    "serverModeEnabled": "Instelling opgeslagen. Start de volledige HAMH-app opnieuw om de servermodus in te schakelen.",
     "serverModeEnableFailed": "Servermodus kon niet worden ingeschakeld: {{error}}",
     "pairing": "Koppelen",
     "bridgeInfo": "Bridge-info",
@@ -315,7 +315,7 @@
     "addMapping": "Toewijzing toevoegen",
     "editMapping": "Toewijzing bewerken",
     "deleteMapping": "Toewijzing verwijderen",
-    "saved": "Toewijzing voor {{entityId}} opgeslagen. Herstart de bridge om de wijzigingen toe te passen.",
+    "saved": "Toewijzing voor {{entityId}} opgeslagen.",
     "saveFailed": "Toewijzing kon niet worden opgeslagen: {{error}}",
     "deleted": "Toewijzing voor {{entityId}} verwijderd.",
     "deleteFailed": "Toewijzing kon niet worden verwijderd.",
@@ -420,7 +420,8 @@
     "enable": "Inschakelen",
     "disable": "Uitschakelen",
     "confirmDeleteTitle": "Toegangscode verwijderen",
-    "confirmDeleteMessage": "Hiermee wordt de pincode voor {{entity}} permanent verwijderd. Dit kan niet ongedaan worden gemaakt."
+    "confirmDeleteMessage": "Hiermee wordt de pincode voor {{entity}} permanent verwijderd. Dit kan niet ongedaan worden gemaakt.",
+    "matterSlot": "Ingesteld door een Matter-controller, gebruiker {{slot}}"
   },
   "labels": {
     "title": "Filterreferentie",
@@ -474,6 +475,8 @@
     "restoreTitle": "Back-up terugzetten",
     "selectBridges": "Bridges kiezen om te herstellen",
     "overwriteExisting": "Bestaande bridges overschrijven",
+    "identityExists": "De Matter-identiteit van {{bridges}} wordt niet hersteld: de bridge bestaat hier al en houdt zijn eigen koppeling. Herstel met \"{{option}}\" ingeschakeld om de koppeling uit de back-up over te nemen.",
+    "identityMissing": "De back-up bevat geen Matter-identiteit voor {{bridges}}. Koppel deze bridges opnieuw.",
     "includeMappings": "Entiteittoewijzingen meenemen",
     "restoreIdentities": "Matter-identiteiten herstellen (opnieuw koppelen niet nodig)",
     "restore": "Herstellen",
