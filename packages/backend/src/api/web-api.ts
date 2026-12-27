@@ -6,6 +6,7 @@ import AccessControl from "express-ip-access-control";
 import nocache from "nocache";
 import type { BetterLogger, LoggerService } from "../core/app/logger.js";
 import { Service } from "../core/ioc/service.js";
+import { mappingsOnAllBridges } from "../matter/behaviors/lock-server.js";
 import type { BackupService } from "../services/backup/backup-service.js";
 import type { BridgeService } from "../services/bridges/bridge-service.js";
 import { DiagnosticService } from "../services/diagnostics/diagnostic-service.js";
@@ -147,8 +148,10 @@ export class WebApi extends Service {
           this.lockCredentialStorage,
           this.haActions,
           (entityId) =>
-            this.bridgeStorage.bridges.flatMap(
-              (b) => this.mappingStorage.getMapping(b.id, entityId) ?? [],
+            mappingsOnAllBridges(
+              this.bridgeStorage,
+              this.mappingStorage,
+              entityId,
             ),
           // a lock on several bridges: the first that names it
           (entityId) =>

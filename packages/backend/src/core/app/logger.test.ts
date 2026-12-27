@@ -55,6 +55,10 @@ describe("MATTER_TRAFFIC_FACILITIES", () => {
     expect(categoryFor("FailsafeContext")).toBe("matter-traffic");
   });
 
+  it("surfaces lock events (#586)", () => {
+    expect(categoryFor("LockServer")).toBe("matter-traffic");
+  });
+
   it("surfaces camera plugin logs (#539)", () => {
     expect(categoryFor("CameraPlugin")).toBe("matter-traffic");
     expect(categoryFor("CameraWebRtc")).toBe("matter-traffic");
