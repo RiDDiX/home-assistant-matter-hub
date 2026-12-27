@@ -1,5 +1,13 @@
 import { Logger } from "@matter/general";
-import type { MutableEndpoint } from "@matter/main";
+import type { ActionContext, MutableEndpoint } from "@matter/main";
+import {
+  DoorLockServer,
+  OccupancySensingServer,
+  SwitchServer,
+  ThermostatServer,
+  WindowCoveringServer,
+} from "@matter/main/behaviors";
+import { DoorLock, Thermostat } from "@matter/main/clusters";
 import {
   AirPurifierDevice,
   AirQualitySensorDevice,
@@ -25,6 +33,7 @@ import {
 } from "@matter/main/devices";
 import { DefaultTransitionLevelControlServer } from "../matter/behaviors/default-transition-level-control-server.js";
 import { IdentifyServer } from "../matter/behaviors/identify-server.js";
+import { lockOperationTypes } from "../matter/behaviors/lock-server.js";
 import { validateEndpointType } from "../matter/endpoints/validate-endpoint-type.js";
 import { PluginBasicInformationServer } from "./plugin-basic-information-server.js";
 import { PluginDeviceBehavior } from "./plugin-behavior.js";
@@ -43,6 +52,93 @@ const PluginLevelControlServer = DefaultTransitionLevelControlServer.with(
     maxLevel: { min: 254, max: 254, default: 254 },
   },
 });
+
+// matter.js leaves these four out of the device types because they need a
+// feature choice, without them the endpoint had nothing to report.
+const PluginOccupancySensingServer =
+  OccupancySensingServer.with("PhysicalContact");
+
+const PluginThermostatServer = ThermostatServer.with("Heating", "Cooling").set({
+  controlSequenceOfOperation:
+    Thermostat.ControlSequenceOfOperation.CoolingAndHeating,
+  systemMode: Thermostat.SystemMode.Off,
+});
+
+const PluginWindowCoveringServer = WindowCoveringServer.with(
+  "Lift",
+  "PositionAwareLift",
+);
+
+// Turns every currentPosition push into the matching press events
+const PluginSwitchServer = SwitchServer.with(
+  "MomentarySwitch",
+  "MomentarySwitchRelease",
+  "MomentarySwitchLongPress",
+  "MomentarySwitchMultiPress",
+).set({ numberOfPositions: 2, currentPosition: 0, multiPressMax: 3 });
+
+// matter.js reports the commands of a controller and its own relock, but not a
+// state the plugin pushes (#586).
+// biome-ignore lint/correctness/noUnusedVariables: used in the map below
+class PluginDoorLockServer extends DoorLockServer {
+  declare internal: PluginDoorLockServer.Internal;
+
+  override async initialize() {
+    await super.initialize();
+    this.remember(this.state.lockState);
+    this.reactTo(this.events.lockState$Changed, this.reportPush);
+  }
+
+  override handleLockOperation() {
+    this.internal.reported = this.context.transaction;
+  }
+
+  // Returns the state before it, a gap without a known state does not count.
+  private remember(next: DoorLock.LockState | null) {
+    const { known } = this.internal;
+    if (next !== null && next in lockOperationTypes) this.internal.known = next;
+    return known;
+  }
+
+  private reportPush(
+    next: DoorLock.LockState | null,
+    _previous: DoorLock.LockState | null,
+    context?: ActionContext,
+  ) {
+    const { Unlatched, Unlocked } = DoorLock.LockState;
+    const previous = this.remember(next);
+    const lockOperationType =
+      next === null ? undefined : lockOperationTypes[next];
+    if (
+      lockOperationType === undefined ||
+      previous === undefined ||
+      previous === next ||
+      // the latch falling back
+      (previous === Unlatched && next === Unlocked) ||
+      context?.transaction === this.internal.reported
+    ) {
+      return;
+    }
+    this.events.lockOperation.emit(
+      {
+        lockOperationType,
+        operationSource: DoorLock.OperationSource.Unspecified,
+        userIndex: null,
+        fabricIndex: null,
+        sourceNode: null,
+      },
+      this.context,
+    );
+  }
+}
+
+namespace PluginDoorLockServer {
+  export class Internal extends DoorLockServer.Internal {
+    known?: DoorLock.LockState;
+    // transaction of the last operation matter.js reports itself
+    reported?: ActionContext["transaction"];
+  }
+}
 
 /**
  * Maps plugin device type strings to Matter.js EndpointTypes.
@@ -127,6 +223,7 @@ const deviceTypeMap: Record<string, () => MutableEndpoint> = {
       IdentifyServer,
       PluginBasicInformationServer,
       PluginDeviceBehavior,
+      PluginOccupancySensingServer,
     ),
   contact_sensor: () =>
     ContactSensorDevice.with(
@@ -145,12 +242,14 @@ const deviceTypeMap: Record<string, () => MutableEndpoint> = {
       IdentifyServer,
       PluginBasicInformationServer,
       PluginDeviceBehavior,
+      PluginThermostatServer,
     ),
   door_lock: () =>
     DoorLockDevice.with(
       IdentifyServer,
       PluginBasicInformationServer,
       PluginDeviceBehavior,
+      PluginDoorLockServer,
     ),
   fan: () =>
     FanDevice.with(
@@ -169,12 +268,14 @@ const deviceTypeMap: Record<string, () => MutableEndpoint> = {
       IdentifyServer,
       PluginBasicInformationServer,
       PluginDeviceBehavior,
+      PluginWindowCoveringServer,
     ),
   generic_switch: () =>
     GenericSwitchDevice.with(
       IdentifyServer,
       PluginBasicInformationServer,
       PluginDeviceBehavior,
+      PluginSwitchServer,
     ),
   water_leak_detector: () =>
     WaterLeakDetectorDevice.with(
