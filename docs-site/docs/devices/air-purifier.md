@@ -86,7 +86,7 @@ Since v2.0.27, air purifiers that share a Home Assistant device with temperature
 
 Composed air purifiers are automatically created when `autoComposedDevices` is enabled in Bridge Settings, the fan is mapped as Air Purifier, and it shares a device with temperature/humidity sensors or has them set in its Entity Mapping.
 
-Since v2.2.0-alpha.1053 the options to restore the fan speed on power on (`fanRestoreSpeedOnPowerOn`) and to delay the fan slider (`fanSliderDebounceMs`) also work for a composed air purifier. Earlier versions, including Stable up to v2.1.2, ignore them there.
+Since v2.2.0 the options to restore the fan speed on power on (`fanRestoreSpeedOnPowerOn`) and to delay the fan slider (`fanSliderDebounceMs`) also work for a composed air purifier. Earlier versions, including Stable up to v2.1.2, ignore them there.
 
 ---
 
@@ -98,7 +98,7 @@ Since v2.0.27, air purifiers properly support:
 - **Natural Wind**, Maps the "Natural" or "Nature" preset mode to Matter's naturalWind feature
 - **Sleep Wind**, Maps the "Sleep" preset mode to Matter's sleepWind feature
 
-Other preset names can be mapped with **Natural Wind Presets** and **Sleep Wind Presets** in the Entity Mapping (`fanWindPresets`). Before v2.2.0-alpha.1053, including Stable up to v2.1.2, the dialog hides both fields once **Air Purifier** is selected. Fill them in first there, the values are kept.
+Other preset names can be mapped with **Natural Wind Presets** and **Sleep Wind Presets** in the Entity Mapping (`fanWindPresets`). Before v2.2.0, including Stable up to v2.1.2, the dialog hides both fields once **Air Purifier** is selected. Fill them in first there, the values are kept.
 
 These features were previously missing from the air purifier device type.
 

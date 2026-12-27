@@ -38,7 +38,7 @@ Server Mode exposes a single device as a **standalone Matter device** instead of
 Server Mode nodes carry up to **10 devices**; the first entity is the primary and drives the node name and type. Running more than one device per node is experimental, see [Standalone Devices](../getting-started/standalone-devices.md). For a vacuum it is still best to keep it alone on its node.
 :::
 
-If the vacuum is the only device on an existing bridge and the bridge page recommends Server Mode, choose **Enable Server Mode**. Since v2.2.0-alpha.1040, the page then offers **Restart Now**. This restarts the entire HAMH application and briefly interrupts every bridge. You can also restart HAMH later. The change takes effect when the application starts again.
+If the vacuum is the only device on an existing bridge and the bridge page recommends Server Mode, choose **Enable Server Mode**. Since v2.2.0, the page then offers **Restart Now**. This restarts the entire HAMH application and briefly interrupts every bridge. You can also restart HAMH later. The change takes effect when the application starts again.
 
 ### After Enabling Server Mode
 
@@ -355,7 +355,7 @@ Starting with Home Assistant 2026.3, vacuums that support the **Clean Area** fea
 This is the **preferred method** when available, as it works with any vacuum integration that supports `CLEAN_AREA` (currently Ecovacs, Roborock, and Matter-based vacuums in HA 2026.3+).
 
 :::note
-When `CLEAN_AREA` mapping is detected, it takes priority over all vendor-specific room detection methods (Valetudo segments, Roborock `get_maps`, Dreame rooms, etc.). The vendor-specific methods remain as fallback for vacuums without `CLEAN_AREA` support. Since v2.2.0-alpha.1053 [custom service areas](#custom-service-areas) win over the `CLEAN_AREA` mapping.
+When `CLEAN_AREA` mapping is detected, it takes priority over all vendor-specific room detection methods (Valetudo segments, Roborock `get_maps`, Dreame rooms, etc.). The vendor-specific methods remain as fallback for vacuums without `CLEAN_AREA` support. Since v2.2.0 [custom service areas](#custom-service-areas) win over the `CLEAN_AREA` mapping.
 :::
 
 ### 2. Service Area Cluster (Apple Home)
@@ -508,7 +508,7 @@ Since v2.0.27, you can define **custom room/zone names** for generic zone-based 
 
 Configure `customServiceAreas` in the Entity Mapping for your vacuum. Each entry defines a room name and the service call to trigger cleaning for that zone. Entries without a name or service are ignored when the mapping loads.
 
-Since v2.2.0-alpha.1053 custom service areas win over the Home Assistant area mapping (`CLEAN_AREA`). Earlier versions, including Stable up to v2.1.2, show the HA areas when both are set, and selecting rooms then cleans nothing.
+Since v2.2.0 custom service areas win over the Home Assistant area mapping (`CLEAN_AREA`). Earlier versions, including Stable up to v2.1.2, show the HA areas when both are set, and selecting rooms then cleans nothing.
 
 See [#177](https://github.com/RiDDiX/home-assistant-matter-hub/issues/177) for details.
 
@@ -688,7 +688,7 @@ This one sits on Apple's side, the matter.js maintainer confirmed the same behav
 
 Testers in [#287](https://github.com/RiDDiX/home-assistant-matter-hub/issues/287) no longer saw the stuck "Updating" tile on iOS 27 and HomePod OS 27, so this setting is only useful for older Apple systems and for Alexa bridges whose devices all stop responding. Leave it off otherwise.
 
-On those systems the most targeted fix is **Bridge Settings → Wedge Watchdog** (Stable since v2.0.51, off by default). It watches every session and rotates only the one that keeps acknowledging reports while its controller has not sent a single request on any of its sessions for about 45 minutes, which is exactly what a stuck iPhone looks like. The phone re-establishes the session and the tile comes back without a reboot. Turn it on, then look for `Wedge watchdog: rotating session` lines in the log the next time the tile sticks. If the tile still sticks with the watchdog on, post that log window in [#287](https://github.com/RiDDiX/home-assistant-matter-hub/issues/287). A healthy idle hub looks the same to the bridge and is offline for up to a minute while it reconnects, so the watchdog waits 1 hour after the first rotation, then 2, then 4, until the controller reads or controls something again. Versions before v2.2.0-alpha.1050, including Stable up to v2.1.2, rotate it about every hour. Leave it off for bridges that only Google Home uses, Google hubs never send requests between subscriptions and the watchdog would reconnect them for nothing ([#526](https://github.com/RiDDiX/home-assistant-matter-hub/issues/526)).
+On those systems the most targeted fix is **Bridge Settings → Wedge Watchdog** (Stable since v2.0.51, off by default). It watches every session and rotates only the one that keeps acknowledging reports while its controller has not sent a single request on any of its sessions for about 45 minutes, which is exactly what a stuck iPhone looks like. The phone re-establishes the session and the tile comes back without a reboot. Turn it on, then look for `Wedge watchdog: rotating session` lines in the log the next time the tile sticks. If the tile still sticks with the watchdog on, post that log window in [#287](https://github.com/RiDDiX/home-assistant-matter-hub/issues/287). A healthy idle hub looks the same to the bridge and is offline for up to a minute while it reconnects, so the watchdog waits 1 hour after the first rotation, then 2, then 4, until the controller reads or controls something again. Versions before v2.2.0, including Stable up to v2.1.2, rotate it about every hour. Leave it off for bridges that only Google Home uses, Google hubs never send requests between subscriptions and the watchdog would reconnect them for nothing ([#526](https://github.com/RiDDiX/home-assistant-matter-hub/issues/526)).
 
 #### Built-in session rotation
 

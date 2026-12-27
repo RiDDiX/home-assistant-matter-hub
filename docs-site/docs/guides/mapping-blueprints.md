@@ -278,7 +278,7 @@ Exposes the lock without PIN codes, so controllers skip the access code setup.
 
 ## Door Lock with Door Contact
 
-New in v2.2.0-alpha.1051, not in Stable up to v2.1.2. Reports the open or closed door on the lock. The contact must be a `binary_sensor`.
+New in v2.2.0, not in Stable up to v2.1.2. Reports the open or closed door on the lock. The contact must be a `binary_sensor`.
 
 ```json
 {

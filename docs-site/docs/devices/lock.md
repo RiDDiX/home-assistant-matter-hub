@@ -6,7 +6,7 @@ Home Assistant `lock` entities are mapped to Matter **DoorLock** devices with PI
 
 - **Lock**, Always allowed, no PIN required
 - **Unlock**, Requires PIN if credentials are configured
-- **Unlock with timeout**, Unlocks through Home Assistant like Unlock and locks again when the timeout runs out. The timer lives only in memory: if HAMH restarts before it runs out, the lock stays unlocked. Since v2.2.0-alpha.1052 the timer is dropped if the lock reports locked again more than 30 seconds after the timed unlock, so it no longer locks after a later unlock
+- **Unlock with timeout**, Unlocks through Home Assistant like Unlock and locks again when the timeout runs out. The timer lives only in memory: if HAMH restarts before it runs out, the lock stays unlocked. Since v2.2.0 the timer is dropped if the lock reports locked again more than 30 seconds after the timed unlock, so it no longer locks after a later unlock
 - **Unlatch / Unbolt**, Available when the HA entity supports the `OPEN` feature. Unlatch (unlock) maps to `lock.open`, unbolt maps to `lock.unlock`. Apple Home has no Unlatch button, its Unlock opens the latch.
 
 ## State Mapping
@@ -16,14 +16,14 @@ Home Assistant `lock` entities are mapped to Matter **DoorLock** devices with PI
 | `locked` | Locked |
 | `unlocked` / `unlocking` | Unlocked |
 | `open` / `opening` | Unlatched |
-| `locking` | Previous state since v2.2.0-alpha.1052, Locked in earlier versions |
+| `locking` | Previous state since v2.2.0, Locked in earlier versions |
 | Anything else, like `jammed` or `unavailable` | Not fully locked |
 
-Since v2.2.0-alpha.1052 the controller keeps showing the previous state while Home Assistant reports `locking`, until the lock confirms that it is locked. A jam during locking is not shown as locked. If HAMH starts while the lock is locking, it reads as unlocked. Earlier versions, including Stable up to v2.1.2, show `locking` as Locked right away.
+Since v2.2.0 the controller keeps showing the previous state while Home Assistant reports `locking`, until the lock confirms that it is locked. A jam during locking is not shown as locked. If HAMH starts while the lock is locking, it reads as unlocked. Earlier versions, including Stable up to v2.1.2, show `locking` as Locked right away.
 
 ### Door Position Sensor
 
-New in v2.2.0-alpha.1051. Earlier versions, including Stable up to v2.1.2, do not have it.
+New in v2.2.0. Earlier versions, including Stable up to v2.1.2, do not have it.
 
 In the lock's entity mapping, select a **Door contact sensor** (`doorPositionEntity`). The bridge adds Matter's Door Position Sensor feature to that lock endpoint. The sensor's `on` and `off` states report an open or closed door through `DoorState`. A missing or unavailable reading reports an unknown position.
 
@@ -33,13 +33,13 @@ Apple Home can show the door-left-open notification and an automatic locking del
 
 When a controller sets a delay, the countdown starts once the door is closed and the lock is unlocked, provided the door was open since the lock was last locked. It does not matter whether the contact or the lock reports first. If the door opens and closes while the lock still reads locked, the lock has to report unlocked within 30 seconds of the opening. Unlocking without opening the door does not start the countdown, so the lock then stays unlocked.
 
-The countdown stops when the door opens again, the contact reading becomes unknown or the lock is no longer unlocked. It starts from the beginning when the conditions are met again. Changing the delay or unlocking again from a controller restarts it. **Unlock with timeout** keeps its own timer and locks when the time is up, even with the door open. Since v2.2.0-alpha.1052 that timer stops if the lock reports locked again more than 30 seconds after the timed unlock. A door countdown checks the contact and the lock again right before it sends the lock command. If Home Assistant cannot take the lock command when the countdown ends, or fails to run a lock command from a controller, the countdown is not retried until the door or the lock changes again. A countdown in progress is lost on a restart and when the endpoint is rebuilt, for example after a mapping change, and the lock then stays unlocked.
+The countdown stops when the door opens again, the contact reading becomes unknown or the lock is no longer unlocked. It starts from the beginning when the conditions are met again. Changing the delay or unlocking again from a controller restarts it. **Unlock with timeout** keeps its own timer and locks when the time is up, even with the door open. Since v2.2.0 that timer stops if the lock reports locked again more than 30 seconds after the timed unlock. A door countdown checks the contact and the lock again right before it sends the lock command. If Home Assistant cannot take the lock command when the countdown ends, or fails to run a lock command from a controller, the countdown is not retried until the door or the lock changes again. A countdown in progress is lost on a restart and when the endpoint is rebuilt, for example after a mapping change, and the lock then stays unlocked.
 
 After you add or remove the sensor, a controller may need the lock removed and added again. Door-position features in controller apps depend on the controller and its software version. So far they are tested with Apple Home only.
 
 ### Lock events
 
-Since v2.2.0-alpha.1038 every change between locked, unlocked and unlatched also goes out as a Matter lock operation event. A command from a controller names that controller as the source, the relock after an unlock with timeout or after the door closed is reported as automatic, and any other change (Home Assistant, keypad, thumb turn) has no source, because Home Assistant does not say who moved the lock. No event is sent at startup, when the lock comes back from `unavailable`, or when the latch falls back from unlatched to unlocked. Since v2.2.0-alpha.1052 an event also follows a jam if the lock ends up in another state than before it, and a lock that was already locking when HAMH started sends one when it is done. Whether a controller shows a notification for it is up to the controller.
+Since v2.2.0 every change between locked, unlocked and unlatched also goes out as a Matter lock operation event. A command from a controller names that controller as the source, the relock after an unlock with timeout or after the door closed is reported as automatic, and any other change (Home Assistant, keypad, thumb turn) has no source, because Home Assistant does not say who moved the lock. No event is sent at startup, when the lock comes back from `unavailable`, or when the latch falls back from unlatched to unlocked. Since v2.2.0 an event also follows a jam if the lock ends up in another state than before it, and a lock that was already locking when HAMH started sends one when it is done. Whether a controller shows a notification for it is up to the controller.
 
 ## PIN Credentials
 
@@ -59,7 +59,7 @@ When PIN credentials are configured, controllers will prompt for a code before u
 
 Locking is always allowed without a PIN. Only the unlock action requires PIN entry when credentials are configured.
 
-Only enabled PINs count. Disabling the last enabled PIN, on the Lock Credentials page or, since v2.2.0-alpha.1036, from a controller, also turns off the PIN check for remote unlock.
+Only enabled PINs count. Disabling the last enabled PIN, on the Lock Credentials page or, since v2.2.0, from a controller, also turns off the PIN check for remote unlock.
 
 ### Apple Home access code prompt
 
@@ -73,13 +73,13 @@ For a lock without a keypad, turn on **Lock has no keypad** in the entity mappin
 
 ### Several PINs
 
-New in v2.2.0-alpha.1036. Earlier versions, including Stable up to v2.1.2, keep one PIN per lock.
+New in v2.2.0. Earlier versions, including Stable up to v2.1.2, keep one PIN per lock.
 
 Controllers that support it can set up to ten users on a lock whose PINs are kept by HAMH, each user with one PIN. A PIN that already exists stays user 1. Any of the enabled PINs unlocks the lock.
 
-The **Lock Credentials** page lists the PINs set by controllers and can disable or delete each one. Each PIN can get a display name there (since v2.2.0-alpha.1037). The name stays in HAMH; a controller only sees it, cut to the Matter limit of 10 bytes, for a PIN that has no name set by a controller. Adding or changing a PIN on that page applies to user 1.
+The **Lock Credentials** page lists the PINs set by controllers and can disable or delete each one. Each PIN can get a display name there (since v2.2.0). The name stays in HAMH; a controller only sees it, cut to the Matter limit of 10 bytes, for a PIN that has no name set by a controller. Adding or changing a PIN on that page applies to user 1.
 
-Any paired controller can remove any user or PIN. Matter does not tie removal to the controller that created it. A user that a controller disables keeps its PIN, but that PIN no longer unlocks. Since v2.2.0-alpha.1043 a new PIN for a disabled user starts disabled too. A user without a PIN that was disabled by an earlier version still gets an enabled PIN. Clearing the last PIN of a user removes the user, as the Matter spec requires. When no enabled PIN is left, remote unlock needs no PIN, as before.
+Any paired controller can remove any user or PIN. Matter does not tie removal to the controller that created it. A user that a controller disables keeps its PIN, but that PIN no longer unlocks. Since v2.2.0 a new PIN for a disabled user starts disabled too. A user without a PIN that was disabled by an earlier version still gets an enabled PIN. Clearing the last PIN of a user removes the user, as the Matter spec requires. When no enabled PIN is left, remote unlock needs no PIN, as before.
 
 A lock that programs a physical keypad slot (`lockUsercodeService`) still has one PIN. Older HAMH versions know one PIN per lock. After a downgrade an older version keeps the PIN of user 1. If there is no user 1, it keeps one of the other PINs.
 
@@ -96,11 +96,11 @@ If you want a code that a controller sets or clears to also land on the physical
 
 The clear call is derived from the set service (`zwave_js.clear_lock_usercode`, `zha.clear_lock_user_code`). The slot number is passed verbatim; it defaults to `1` when only the service is set. The service targets the lock entity, so no separate target is needed.
 
-The physical program runs before the stored credential changes: a code the lock rejects fails the controller's command instead of being stored, and a clear the lock refuses keeps the credential instead of reporting it gone. This is independent of `disableLockPin`. Removing a user clears the physical slot also when the PIN was disabled in the web UI, and "clear all PIN credentials" (credential index 0xFFFE) clears all PINs. Since v2.2.0-alpha.1043 the physical slot is only cleared when HAMH holds a PIN for user 1, so a code set on the lock some other way stays. Earlier versions, including Stable up to v2.1.2, also clear the slot without a stored PIN when a controller clears a credential.
+The physical program runs before the stored credential changes: a code the lock rejects fails the controller's command instead of being stored, and a clear the lock refuses keeps the credential instead of reporting it gone. This is independent of `disableLockPin`. Removing a user clears the physical slot also when the PIN was disabled in the web UI, and "clear all PIN credentials" (credential index 0xFFFE) clears all PINs. Since v2.2.0 the physical slot is only cleared when HAMH holds a PIN for user 1, so a code set on the lock some other way stays. Earlier versions, including Stable up to v2.1.2, also clear the slot without a stored PIN when a controller clears a credential.
 
-A code on the keypad cannot be disabled, and HAMH keeps only a hash of the PIN, so it could not program the code again later. Since v2.2.0-alpha.1043 a controller that tries to disable that user, or to give a disabled user a PIN, gets an error. Earlier versions, including Stable up to v2.1.2, give no error and the code keeps working on the keypad.
+A code on the keypad cannot be disabled, and HAMH keeps only a hash of the PIN, so it could not program the code again later. Since v2.2.0 a controller that tries to disable that user, or to give a disabled user a PIN, gets an error. Earlier versions, including Stable up to v2.1.2, give no error and the code keeps working on the keypad.
 
-Since v2.2.0-alpha.1043 the Lock Credentials page follows the same rules for user 1. Earlier versions, including Stable up to v2.1.2, change only the PIN in HAMH there and leave the keypad as it is. Saving a PIN programs the slot first and deleting the PIN clears the slot first. Switching the PIN off is refused, switching it on works: a PIN switched off by an earlier version was never removed from the keypad. To give a switched off user a new PIN, switch it on first. When several bridges map the lock with different slots, each slot is programmed and cleared. If a Home Assistant call fails, the stored PIN stays as it was and the page shows the error. A failed save takes its new code back off the slots it already programmed. Those slots no longer hold the old PIN either, so set the PIN again. A call that timed out may still have run in Home Assistant, so check the lock after a timeout.
+Since v2.2.0 the Lock Credentials page follows the same rules for user 1. Earlier versions, including Stable up to v2.1.2, change only the PIN in HAMH there and leave the keypad as it is. Saving a PIN programs the slot first and deleting the PIN clears the slot first. Switching the PIN off is refused, switching it on works: a PIN switched off by an earlier version was never removed from the keypad. To give a switched off user a new PIN, switch it on first. When several bridges map the lock with different slots, each slot is programmed and cleared. If a Home Assistant call fails, the stored PIN stays as it was and the page shows the error. A failed save takes its new code back off the slots it already programmed. Those slots no longer hold the old PIN either, so set the PIN again. A call that timed out may still have run in Home Assistant, so check the lock after a timeout.
 
 ## Unlatch (Unbolting)
 

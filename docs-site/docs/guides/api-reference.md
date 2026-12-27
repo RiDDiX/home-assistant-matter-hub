@@ -2,7 +2,7 @@
 
 All endpoints return JSON unless otherwise noted. Default port: `8482`.
 
-An unknown path under `/api` answers `404`. Before v2.2.0-alpha.1053 a GET there returns the web UI page with `200`.
+An unknown path under `/api` answers `404`. Before v2.2.0 a GET there returns the web UI page with `200`.
 
 ## Base URL
 
@@ -88,7 +88,7 @@ Sets or replaces the web login. Answers `409` when the login comes from environm
 { "username": "admin", "password": "secret" }
 ```
 
-The username cannot contain a colon, the password cannot start or end with a space. Since v2.2.0-alpha.1049, both take at most 256 characters and no line breaks or control characters.
+The username cannot contain a colon, the password cannot start or end with a space. Since v2.2.0, both take at most 256 characters and no line breaks or control characters.
 
 ### DELETE /api/settings/auth
 
@@ -167,7 +167,7 @@ Delete a bridge. Returns `204 No Content`.
 | `/api/matter/bridges/:bridgeId/actions/restart` | POST | Restart a bridge |
 | `/api/matter/bridges/:bridgeId/actions/refresh` | POST | Refresh devices without restart |
 | `/api/matter/bridges/:bridgeId/actions/factory-reset` | POST | Factory reset (removes fabrics). Answers 409 when the bridge is not running. Since v2.1.0 a failed reset answers 500, keeps the device identities and leaves the bridge Failed |
-| `/api/matter/bridges/:bridgeId/actions/force-sync` | POST | Push current states to controllers. Since v2.2.0-alpha.1040, this includes unchanged states even with `autoForceSync` off. |
+| `/api/matter/bridges/:bridgeId/actions/force-sync` | POST | Push current states to controllers. Since v2.2.0, this includes unchanged states even with `autoForceSync` off. |
 | `/api/matter/bridges/:bridgeId/actions/open-commissioning-window` | POST | Open pairing window for multi-fabric |
 | `/api/matter/bridges/:bridgeId/actions/cleanup-orphans` | POST | Delete orphaned entries, see [orphans](#get-apimatterbridgesorphans). Body: `{ "identityKeys": ["..."] }` with keys from that list. Keys that are no longer orphaned are skipped. Returns `results` with `deleted` per key |
 | `/api/matter/bridges/actions/start-all` | POST | Start all bridges |
@@ -185,7 +185,7 @@ Update bridge startup priorities.
 
 ### POST /api/matter/bridges/:bridgeId/clone
 
-Clone a bridge configuration with a fresh ID and an available port. Since v2.2.0-alpha.1040, the copy keeps `sessionMaxAgeHours`, `serialNumberSuffix` and `uniqueIdSuffix`.
+Clone a bridge configuration with a fresh ID and an available port. Since v2.2.0, the copy keeps `sessionMaxAgeHours`, `serialNumberSuffix` and `uniqueIdSuffix`.
 
 ### GET /api/matter/bridges/:bridgeId/devices
 
@@ -298,7 +298,7 @@ Delete a specific entity mapping.
 
 ### DELETE /api/entity-mappings/:bridgeId
 
-Delete all mappings for a bridge. Since v2.2.0-alpha.1040, this refreshes the bridge and keeps its saved device identities.
+Delete all mappings for a bridge. Since v2.2.0, this refreshes the bridge and keeps its saved device identities.
 
 ---
 
@@ -349,7 +349,7 @@ Export a single bridge.
 
 ### POST /api/bridges/import/preview
 
-Preview an import without applying changes. Since v2.2.0-alpha.1040, the preview assigns stable IDs to entries in legacy exports without IDs. Pass the original export as `data` and the selected preview IDs as `options.bridgeIds` when importing. Both endpoints reject duplicate bridge IDs within one file with HTTP 400.
+Preview an import without applying changes. Since v2.2.0, the preview assigns stable IDs to entries in legacy exports without IDs. Pass the original export as `data` and the selected preview IDs as `options.bridgeIds` when importing. Both endpoints reject duplicate bridge IDs within one file with HTTP 400.
 
 ### POST /api/bridges/import
 
@@ -449,7 +449,7 @@ Restore from a backup. Upload as `multipart/form-data` with `file` and `options`
 
 Since v2.1.0-alpha.1002, set `restoreAppData: true` in the JSON options to restore the app-wide web login, settings, lock credentials, and saved device identities. Older versions restore this data with every restore that brings back Matter identities. This can restart the app and affect bridges outside the chosen selection. The option defaults to `false` for both uploads and stored backup restores.
 
-Since v2.2.0-alpha.1040, `includeMappings` replaces the mappings of each restored bridge, including when its backup has no mappings. Earlier versions merge them into the existing ones. Set `includeMappings` to `false` to keep existing mappings. Full backups also include external plugin settings. With `restoreAppData` enabled, HAMH applies them only to packages already installed on the destination.
+Since v2.2.0, `includeMappings` replaces the mappings of each restored bridge, including when its backup has no mappings. Earlier versions merge them into the existing ones. Set `includeMappings` to `false` to keep existing mappings. Full backups also include external plugin settings. With `restoreAppData` enabled, HAMH applies them only to packages already installed on the destination.
 
 Answers `207` when no bridge was restored and there were errors, see `errors` in the response.
 
@@ -563,7 +563,7 @@ Base path: `/api/lock-credentials`
 
 ### GET /api/lock-credentials
 
-Get all lock credentials: every user slot of every lock. Each entry carries `slot` (`1` is the PIN set in the web UI, `2` to `10` were set by a Matter controller) and an optional `userName`. Slots above `1`, `userName` and the `slot` query parameter exist since v2.2.0-alpha.1036.
+Get all lock credentials: every user slot of every lock. Each entry carries `slot` (`1` is the PIN set in the web UI, `2` to `10` were set by a Matter controller) and an optional `userName`. Slots above `1`, `userName` and the `slot` query parameter exist since v2.2.0.
 
 ### GET /api/lock-credentials/:entityId
 
@@ -586,11 +586,11 @@ Create or update a lock credential (PIN code). Always sets slot 1. Returns `400`
 
 Only `pinCode` is required, a string of digits.
 
-When HAMH also programs the PIN on the lock's keypad (since v2.2.0-alpha.1043), the call returns `502` if the lock did not take the code and `409` if the user is or would be disabled, because a code on the keypad cannot be.
+When HAMH also programs the PIN on the lock's keypad (since v2.2.0), the call returns `502` if the lock did not take the code and `409` if the user is or would be disabled, because a code on the keypad cannot be.
 
 ### PATCH /api/lock-credentials/:entityId/enabled
 
-Enable or disable a lock credential. Returns `404` when the slot holds no credential, and since v2.2.0-alpha.1043 `409` when the PIN is also on the lock's keypad and would be disabled.
+Enable or disable a lock credential. Returns `404` when the slot holds no credential, and since v2.2.0 `409` when the PIN is also on the lock's keypad and would be disabled.
 
 **Request:**
 ```json
@@ -605,7 +605,7 @@ Enable or disable a lock credential. Returns `404` when the slot holds no creden
 
 ### PATCH /api/lock-credentials/:entityId/name
 
-Set or clear the display name of a slot without its PIN. Exists since v2.2.0-alpha.1037. The body carries `name` (at most 128 characters, empty clears it) and the `updatedAt` of the credential as last read. Returns `409` when the credential changed since then and `404` when the slot holds no credential.
+Set or clear the display name of a slot without its PIN. Exists since v2.2.0. The body carries `name` (at most 128 characters, empty clears it) and the `updatedAt` of the credential as last read. Returns `409` when the credential changed since then and `404` when the slot holds no credential.
 
 **Query Parameters:**
 
@@ -615,7 +615,7 @@ Set or clear the display name of a slot without its PIN. Exists since v2.2.0-alp
 
 ### DELETE /api/lock-credentials/:entityId
 
-Delete a lock credential. Since v2.2.0-alpha.1043 it returns `502` and keeps the credential when the PIN could not be cleared from the lock's keypad.
+Delete a lock credential. Since v2.2.0 it returns `502` and keeps the credential when the PIN could not be cleared from the lock's keypad.
 
 **Query Parameters:**
 
@@ -719,7 +719,7 @@ Download a JSON report with system info, bridges, sessions, network checks and r
 | `anonymize` | boolean | `true` | Mask bridge names, entity ids, IP and MAC addresses. `false` turns it off. |
 | `logLimit` | number | 1000 | Number of newest log lines (1-1000) |
 
-Since v2.2.0-alpha.1044, entity ids are also masked in the endpoint list, the failure reasons and the logs, and so are controller labels. Earlier versions, including Stable up to v2.1.2, leave them readable there. Room names can still appear in log lines.
+Since v2.2.0, entity ids are also masked in the endpoint list, the failure reasons and the logs, and so are controller labels. Earlier versions, including Stable up to v2.1.2, leave them readable there. Room names can still appear in log lines.
 
 ---
 

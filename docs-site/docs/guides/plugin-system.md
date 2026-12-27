@@ -41,10 +41,10 @@ Since v2.1.1, installing, uploading, linking or removing plugins needs a login u
 
 Use **Full Backup (with Identity)** or a stored backup in **Settings → Backup & Restore**. Keep the ZIP private because it can contain plaintext passwords and tokens. A **Config Backup** omits plugin settings.
 
-Since v2.2.0-alpha.1040, HAMH writes pending plugin changes before creating a full backup. When restoring, choose the options that match what you want to recover.
+Since v2.2.0, HAMH writes pending plugin changes before creating a full backup. When restoring, choose the options that match what you want to recover.
 
 - **Restore Matter identities** restores the selected bridges' plugin files, including built-in settings such as the camera configuration.
-- **Restore app-wide data** restores the saved web login, app settings, lock credentials and device identities when present, and can restart all bridges. Since v2.2.0-alpha.1040, full backups also contain external plugin settings, and this option restores them for matching package names. Install the packages you need on the destination first. HAMH leaves the installed package list and each package's automatic startup setting unchanged. Earlier versions, including Stable up to v2.1.2, do not back up these settings.
+- **Restore app-wide data** restores the saved web login, app settings, lock credentials and device identities when present, and can restart all bridges. Since v2.2.0, full backups also contain external plugin settings, and this option restores them for matching package names. Install the packages you need on the destination first. HAMH leaves the installed package list and each package's automatic startup setting unchanged. Earlier versions, including Stable up to v2.1.2, do not back up these settings.
 
 ## Writing a Plugin
 
@@ -338,7 +338,7 @@ async onStart(context) {
 }
 ```
 
-The `matterDeviceType` must be one of the [Supported Device Types](#supported-device-types). Since v2.2.0-alpha.1053 `dimmable_plug_in_unit` works here too, older versions need `dimmable_plugin_unit` in a domain mapping. Plugin domain mappings are checked after user-configured overrides but before the built-in domain table, they only apply to domains that HAMH does not already handle. Since v2.2.0-alpha.1052 `door_lock` is refused here, it only works for `lock` entities.
+The `matterDeviceType` must be one of the [Supported Device Types](#supported-device-types). Since v2.2.0 `dimmable_plug_in_unit` works here too, older versions need `dimmable_plugin_unit` in a domain mapping. Plugin domain mappings are checked after user-configured overrides but before the built-in domain table, they only apply to domains that HAMH does not already handle. Since v2.2.0 `door_lock` is refused here, it only works for `lock` entities.
 
 If multiple plugins register the same domain, the last one wins (a warning is logged).
 
