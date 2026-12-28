@@ -15,6 +15,7 @@ import { FabricManager } from "@matter/main/protocol";
 import { BridgeDataProvider } from "../../services/bridges/bridge-data-provider.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
 import type { FeatureSelection } from "../../utils/feature-selection.js";
+import { peekPendingColorStaging } from "./color-control-server.js";
 import { DefaultTransitionLevelControlServer as Base } from "./default-transition-level-control-server.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import { setOptimisticOnOff } from "./on-off-server.js";
@@ -251,6 +252,7 @@ export class LevelControlServerBase extends FeaturedBase {
 
     const targetPercent = targetLevel / this.maxLevel;
     const action = config.moveToLevelPercent(targetPercent, this.agent);
+    this.applyStagedColor(action);
     this.applyTransition(action, transitionTime);
 
     // Update currentLevel immediately so controllers get instant feedback
@@ -373,6 +375,7 @@ export class LevelControlServerBase extends FeaturedBase {
       return;
     }
     const action = config.moveToLevelPercent(levelPercent, this.agent);
+    this.applyStagedColor(action);
     this.applyTransition(action, transitionTime);
     // Update currentLevel immediately so controllers get instant feedback
     // in the command response. Without this, Apple Home reads the stale
@@ -402,6 +405,20 @@ export class LevelControlServerBase extends FeaturedBase {
         ...action.data,
         transition: Seconds.fractionalOf(transitionTime),
       };
+    }
+  }
+
+  // A color set while the light was off waits for the turn-on, and a level
+  // turns the light on just as well as On does.
+  private applyStagedColor(action: { action: string; data?: object }) {
+    if (action.action !== "light.turn_on") {
+      return;
+    }
+    const staged = peekPendingColorStaging(
+      this.agent.get(HomeAssistantEntityBehavior).entityId,
+    );
+    if (staged) {
+      action.data = { ...staged, ...action.data };
     }
   }
 
