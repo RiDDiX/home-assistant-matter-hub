@@ -115,7 +115,7 @@ export function NetworkDiagnosticCard() {
             )}
             {warnCount > 0 && (
               <Chip
-                label={`${warnCount} ${t("health.checksWarning")}`}
+                label={`${warnCount} ${t("health.checksWarning", { count: warnCount })}`}
                 color="warning"
                 size="small"
                 variant="outlined"

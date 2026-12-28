@@ -379,7 +379,7 @@ export const DashboardPage = () => {
           message:
             e instanceof Error
               ? e.message
-              : t("bridge.actionFailed", { action }),
+              : t("bridge.actionFailed", { action: t(`bridge.${action}`) }),
           severity: "error",
         });
       } finally {

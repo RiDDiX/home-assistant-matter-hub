@@ -405,6 +405,7 @@
     "networkDiagnostics": "Network Diagnostics",
     "checksPassed": "passed",
     "checksWarning": "warnings",
+    "checksWarning_one": "warning",
     "checksFailed": "failed",
     "on": "on",
     "off": "off",

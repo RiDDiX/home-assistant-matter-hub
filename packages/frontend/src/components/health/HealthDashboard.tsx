@@ -499,7 +499,9 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
           <MemoryIcon />
           <Typography variant="h6">{t("health.bridgeStatus")}</Typography>
           <Chip
-            label={`${health.services.bridges.running}/${health.services.bridges.total} ${t("common.running")}`}
+            label={t("dashboard.bridgeStatusRunning", {
+              running: `${health.services.bridges.running}/${health.services.bridges.total}`,
+            })}
             size="small"
             variant="outlined"
           />

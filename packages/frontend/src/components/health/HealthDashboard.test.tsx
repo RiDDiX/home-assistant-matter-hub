@@ -1,5 +1,6 @@
 import { act, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import i18n from "../../i18n/index.ts";
 import { renderWithProviders } from "../../test/render.tsx";
 import { HealthDashboard } from "./HealthDashboard.tsx";
 
@@ -27,9 +28,22 @@ function stubHealth(status: number, body: string) {
 }
 
 describe("HealthDashboard", () => {
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    await i18n.changeLanguage("en");
+  });
+
+  it("counts running bridges in German", async () => {
+    await i18n.changeLanguage("de");
+    const bridges = { total: 2, running: 1, stopped: 1, failed: 0 };
+    stubHealth(
+      200,
+      JSON.stringify({ ...health, services: { ...health.services, bridges } }),
+    );
+    renderWithProviders(<HealthDashboard />);
+
+    expect(await screen.findByText("1/2 in Betrieb")).toBeInTheDocument();
   });
 
   it("shows the server's reason when health cannot be loaded", async () => {

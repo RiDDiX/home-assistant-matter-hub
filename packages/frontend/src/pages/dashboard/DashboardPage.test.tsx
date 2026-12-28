@@ -1,6 +1,8 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as bridgesApi from "../../api/bridges.ts";
+import { NotificationsProvider } from "../../components/notifications/notifications-provider.tsx";
+import i18n from "../../i18n/index.ts";
 import { renderWithProviders } from "../../test/render.tsx";
 import { DashboardPage } from "./DashboardPage.tsx";
 
@@ -43,9 +45,10 @@ function stubHealth(status: number, body = JSON.stringify(health)) {
 
 // Full page render, past 5 s under full suite load.
 describe("DashboardPage", { timeout: 20_000 }, () => {
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    await i18n.changeLanguage("en");
   });
 
   it("shows an error instead of the first-run onboarding when health fails", async () => {
@@ -117,6 +120,24 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
     await waitFor(() =>
       expect(bridgesApi.stopAllBridges).toHaveBeenCalledTimes(1),
     );
+  });
+
+  it.each([
+    ["en", "Start All", "Start failed"],
+    ["de", "Alle starten", "Starten fehlgeschlagen"],
+  ])("names a failed bulk action in %s", async (lng, button, message) => {
+    await i18n.changeLanguage(lng);
+    stubHealth(200);
+    vi.mocked(bridgesApi.startAllBridges).mockRejectedValue("no error object");
+    renderWithProviders(
+      <NotificationsProvider>
+        <DashboardPage />
+      </NotificationsProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: button }));
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
   });
 
   it("still renders when site storage is blocked", async () => {
