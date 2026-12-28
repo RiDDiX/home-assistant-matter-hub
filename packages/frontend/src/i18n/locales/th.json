@@ -105,6 +105,7 @@
     "successMessage": "Bridge ของคุณเชื่อมต่อกับ {{count}} Fabric คอนโทรลเลอร์แล้ว อุปกรณ์ควรปรากฏในแอปคอนโทรลเลอร์ของคุณ",
     "noBridgesHint": "ยังไม่มี Bridge ที่กำหนดค่า ใช้ตัวช่วยสร้าง Bridge หรือสร้างด้วยตนเอง",
     "customizeDashboard": "ปรับแต่งแดชบอร์ด",
+    "bridgeStatusRunning": "{{running}} กำลังทำงาน",
     "deviceCount": "{{count}} อุปกรณ์",
     "fabricCount": "{{count}} Fabrics"
   },

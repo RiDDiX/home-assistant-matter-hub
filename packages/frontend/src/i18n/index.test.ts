@@ -19,6 +19,19 @@ describe("unflattenObject", () => {
   });
 });
 
+describe("German plurals", () => {
+  it.each([
+    "dashboard",
+    "devices",
+  ])("counts %s in singular and plural", (ns) => {
+    const t = i18n.getFixedT("de");
+
+    expect(t(`${ns}.deviceCount`, { count: 1 })).toBe("1 Gerät");
+    expect(t(`${ns}.deviceCount`, { count: 2 })).toBe("2 Geräte");
+    expect(t(`${ns}.fabricCount`, { count: 1 })).toBe("1 Fabric");
+  });
+});
+
 describe("applyTranslationOverrides", () => {
   afterEach(() => {
     applyTranslationOverrides("de", {});

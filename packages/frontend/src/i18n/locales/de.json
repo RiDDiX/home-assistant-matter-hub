@@ -65,13 +65,13 @@
     "startupOrder": "Startreihenfolge",
     "lockCredentials": "Schloss-Zugangsdaten",
     "filterReference": "Filterreferenz",
-    "systemLogs": "System-Protokolle",
+    "systemLogs": "Systemprotokolle",
     "lightMode": "Heller Modus",
     "darkMode": "Dunkler Modus"
   },
   "standaloneDevices": {
     "title": "Eigenständige Geräte",
-    "subtitle": "Jedes Gerät läuft auf einem eigenen Matter-Node mit eigenem Kopplungs-Code, statt in einer Bridge.",
+    "subtitle": "Jedes Gerät läuft auf einem eigenen Matter-Node mit eigenem Kopplungscode, statt in einer Bridge.",
     "create": "Gerät hinzufügen",
     "name": "Name",
     "entity": "Entität",
@@ -124,7 +124,7 @@
     "createBridge": "Bridge erstellen",
     "startAll": "Alle starten",
     "stopAll": "Alle stoppen",
-    "restartAll": "Alle neustarten",
+    "restartAll": "Alle neu starten",
     "welcome": "Willkommen bei Home Assistant Matter Hub",
     "welcomeDescription": "Verbinde deine Home Assistant Geräte mit Matter-Controllern wie Apple Home, Google Home und Amazon Alexa.",
     "bridgeWizard": "Bridge-Assistent",
@@ -143,8 +143,10 @@
     "bridgeStatusRunning": "{{running}} in Betrieb",
     "bridgeStatusFailed": "{{failed}} fehlgeschlagen",
     "devicesFailed": "{{count}} fehlgeschlagen",
-    "deviceCount": "{{count}} Geräte",
-    "fabricCount": "{{count}} Fabrics"
+    "deviceCount_one": "{{count}} Gerät",
+    "deviceCount_other": "{{count}} Geräte",
+    "fabricCount_one": "{{count}} Fabric",
+    "fabricCount_other": "{{count}} Fabrics"
   },
   "bridge": {
     "pairHint": "Diese Bridge mit deinem Controller koppeln",
@@ -156,7 +158,7 @@
     "enabling": "Wird aktiviert …",
     "start": "Starten",
     "stop": "Stoppen",
-    "restart": "Neustarten",
+    "restart": "Neu starten",
     "factoryReset": "Werksreset",
     "featureFlags": "Feature Flags",
     "loadFailed": "Bridge-Details konnten nicht geladen werden",
@@ -221,7 +223,8 @@
     "importing": "Wird importiert …",
     "importCount": "{{count}} Bridge(s) importieren",
     "jsonEditor": "JSON-Editor",
-    "formEditor": "Formular-Editor"
+    "formEditor": "Formular-Editor",
+    "prettify": "Formatieren"
   },
   "endpoints": {
     "title": "Endpunkte",
@@ -250,7 +253,25 @@
     "keyHaAttributes": "Wichtige HA-Attribute",
     "entityMappings": "Entitäts-Zuordnungen",
     "copyData": "Daten in Zwischenablage kopieren",
-    "behavior": "Verhalten"
+    "behavior": "Verhalten",
+    "linked": {
+      "batteryEntity": "Batterie",
+      "humidityEntity": "Luftfeuchtigkeit",
+      "powerEntity": "Leistung",
+      "energyEntity": "Energie",
+      "voltageEntity": "Spannung",
+      "currentEntity": "Stromstärke",
+      "batteryPowerEntity": "Batterieleistung",
+      "batteryEnergyEntity": "Batterieenergie",
+      "chargingSwitchEntity": "Ladeschalter",
+      "currentLimitEntity": "Strombegrenzung",
+      "filterLifeEntity": "Filterlebensdauer",
+      "cleaningModeEntity": "Reinigungsmodus",
+      "suctionLevelEntity": "Saugstufe",
+      "currentRoomEntity": "Aktueller Raum",
+      "doorPositionEntity": "Türkontakt",
+      "roomEntities": "Räume"
+    }
   },
   "health": {
     "version": "Version",
@@ -286,6 +307,8 @@
     "checksPassed": "bestanden",
     "checksWarning": "Warnungen",
     "checksFailed": "fehlgeschlagen",
+    "on": "an",
+    "off": "aus",
     "hideDetails": "Details ausblenden",
     "showDetails": "Details einblenden",
     "allChecks": "Alle Prüfungen",
@@ -311,7 +334,7 @@
   },
   "mapping": {
     "title": "Entitäts-Zuordnungen",
-    "entityId": "Entitäs-ID",
+    "entityId": "Entitäts-ID",
     "deviceType": "Gerätetyp",
     "customName": "Benutzerdefinierter Name",
     "status": "Status",
@@ -438,9 +461,11 @@
     "sortBridge": "Bridge",
     "sortType": "Gerätetyp",
     "sortName": "Name",
-    "deviceCount": "{{count}} Gerät(e)",
+    "deviceCount_one": "{{count}} Gerät",
+    "deviceCount_other": "{{count}} Geräte",
     "filteredCount": "{{filtered}} von {{total}} Geräten",
-    "fabricCount": "{{count}} Fabrics"
+    "fabricCount_one": "{{count}} Fabric",
+    "fabricCount_other": "{{count}} Fabrics"
   },
   "diagnostics": {
     "title": "Live-Diagnose",
@@ -490,13 +515,13 @@
     "title": "Schloss-Zugangsdaten",
     "addCredential": "Zugangsdaten hinzufügen",
     "editCredential": "Zugangsdaten bearbeiten",
-    "lockEntityId": "Schloss-Entitäs-ID",
-    "lockEntityHelperText": "Die Entitäs-ID des Schlosses in Home Assistant",
+    "lockEntityId": "Schloss-Entitäts-ID",
+    "lockEntityHelperText": "Die Entitäts-ID des Schlosses in Home Assistant",
     "pinCode": "PIN-Code",
     "nameOptional": "Name (optional)",
     "namePlaceholder": "Haustür",
     "nameHelperText": "Anzeigename für diese Zugangsdaten",
-    "entityRequired": "Entitäs-ID ist erforderlich",
+    "entityRequired": "Entitäts-ID ist erforderlich",
     "pinDigitsOnly": "PIN darf nur Ziffern enthalten",
     "saveFailed": "Speichern fehlgeschlagen",
     "loadFailed": "Zugangsdaten konnten nicht geladen werden",
@@ -538,7 +563,7 @@
     "productNamesHint": "Verwende mit Filtertyp \"product_name\"."
   },
   "logs": {
-    "title": "System-Protokolle",
+    "title": "Systemprotokolle",
     "logLevel": "Protokollstufe",
     "error": "Fehler",
     "warning": "Warnung",

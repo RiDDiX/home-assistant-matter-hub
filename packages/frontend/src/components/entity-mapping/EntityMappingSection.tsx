@@ -386,9 +386,7 @@ export function EntityMappingSection({ bridgeId }: EntityMappingSectionProps) {
         )}
 
         {loading && (
-          <Typography color="text.secondary">
-            {t("common.loading")}...
-          </Typography>
+          <Typography color="text.secondary">{t("common.loading")}</Typography>
         )}
 
         {!loading && mappingsList.length === 0 && (

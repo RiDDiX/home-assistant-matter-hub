@@ -267,7 +267,7 @@ export const LogViewer = ({ open, onClose }: LogViewerProps) => {
         >
           {loading ? (
             <Box sx={{ display: "flex", justifyContent: "center", p: 4 }}>
-              <Typography>{t("common.loading")}...</Typography>
+              <Typography>{t("common.loading")}</Typography>
             </Box>
           ) : logs.length === 0 ? (
             <Box sx={{ display: "flex", justifyContent: "center", p: 4 }}>

@@ -116,7 +116,7 @@
     "successMessage": "Your bridges are connected to {{count}} controller fabric(s). Devices should now appear in your controller app.",
     "noBridgesHint": "Başlamak için ilk köprünüzü oluşturun.",
     "customizeDashboard": "Gösterge panelini özelleştir",
-    "bridgeStatusRunning": "{{running}} running",
+    "bridgeStatusRunning": "{{running}} çalışıyor",
     "bridgeStatusFailed": "{{failed}} failed",
     "devicesFailed": "{{count}} failed",
     "deviceCount": "{{count}} Cihazlar",
