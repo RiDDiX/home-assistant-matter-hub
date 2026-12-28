@@ -783,6 +783,10 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.3.0-alpha.x)</strong></summary>
 
+**v2.3.0-alpha.1058:**
+- **German web UI** ([#601](https://github.com/RiDDiX/home-assistant-matter-hub/pull/601), thanks [@NoRi2909](https://github.com/NoRi2909)): the texts now use the same terms as Home Assistant, such as Entität, Kopplung and Protokolle. Single counts read "1 Gerät" instead of "1 Geräte".
+- **Translated labels**: the linked sensor chips, the IPv4 state and the button that formats the JSON editor were always English. They now follow the language, so far in German.
+
 **v2.3.0-alpha.1057:**
 - **Lock events** ([#586](https://github.com/RiDDiX/home-assistant-matter-hub/discussions/586)): a lock that comes back from unavailable in a different state now reports the change to controllers. Before, no event went out. Controllers also get events for a refused or failed lock command, a jammed lock, and users or PINs a controller changes. See [Lock](https://riddix.github.io/home-assistant-matter-hub/devices/lock).
 - **Remote unlock with a PIN**: on a lock that programs a keypad slot, every enabled PIN now counts. Before, only the PIN of user 1 did, so without that one the lock could be unlocked without a PIN. If your lock now asks for a PIN, check the Lock Credentials page.
