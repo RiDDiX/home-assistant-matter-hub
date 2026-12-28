@@ -148,6 +148,8 @@ The `context` object passed to `onStart` provides:
 | `generic_switch` | Generic Switch (0x000F) |
 | `water_leak_detector` | Water Leak Detector (0x0043) |
 
+Up to v2.3.0-alpha.1056 `occupancy_sensor`, `thermostat`, `window_covering` and `generic_switch` mounted without their main cluster and could not report anything. Now `thermostat` supports heating and cooling, `window_covering` supports lift with a position, and `generic_switch` turns `currentPosition` 1 and 0 into press events. A `lockState` that the plugin pushes to a `door_lock` also goes out as a lock operation event.
+
 ### Custom endpoints (advanced)
 
 If the device type or cluster you need is not in the table above, a plugin can supply its own matter.js `EndpointType` via `endpointType` instead of `deviceType`. This lets you expose any Matter device type, including ones with custom clusters and your own command handlers (a `Behavior` subclass), without changes to HAMH core.

@@ -33,7 +33,7 @@ docker run -d \
 
 ## Current Alpha Features
 
-Alpha is currently level with Stable (v2.2.0); there are no alpha-only features right now. Standalone Devices graduated to Stable in v2.0.47, see [Standalone Devices](../getting-started/standalone-devices.md).
+Alpha is ahead of Stable (v2.2.0). Since v2.3.0-alpha.1057 locks, smoke and CO alarms and buttons send more Matter events, and every enabled PIN of a lock counts for remote unlock, see [Lock](../devices/lock.md). Standalone Devices graduated to Stable in v2.0.47, see [Standalone Devices](../getting-started/standalone-devices.md).
 
 For a complete list of all supported features and device types, see [Supported Device Types](../supported-device-types.md).
 
