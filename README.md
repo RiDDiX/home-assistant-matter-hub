@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.2.0 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.3.0-alpha.1057 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.3.0-alpha.1058 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -780,6 +780,10 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.3.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.3.0-alpha.1058:**
+- **German web UI** ([#601](https://github.com/RiDDiX/home-assistant-matter-hub/pull/601), thanks [@NoRi2909](https://github.com/NoRi2909)): the texts now use the same terms as Home Assistant, such as Entität, Kopplung and Protokolle. Single counts read "1 Gerät" instead of "1 Geräte".
+- **Translated labels**: the linked sensor chips, the IPv4 state and the button that formats the JSON editor were always English. They now follow the language, so far in German.
 
 **v2.3.0-alpha.1057:**
 - **Lock events** ([#586](https://github.com/RiDDiX/home-assistant-matter-hub/discussions/586)): a lock that comes back from unavailable in a different state now reports the change to controllers. Before, no event went out. Controllers also get events for a refused or failed lock command, a jammed lock, and users or PINs a controller changes. See [Lock](https://riddix.github.io/home-assistant-matter-hub/devices/lock).
