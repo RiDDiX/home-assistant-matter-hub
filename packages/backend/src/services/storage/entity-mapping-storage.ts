@@ -1,8 +1,10 @@
-import type {
-  CustomServiceArea,
-  EntityMappingConfig,
-  EntityMappingRequest,
-  FanWindPresets,
+import {
+  type ComposedSubEntity,
+  type CustomServiceArea,
+  type EntityMappingConfig,
+  type EntityMappingRequest,
+  type FanWindPresets,
+  fitsDeviceType,
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import type { StorageContext, SupportedStorageTypes } from "@matter/main";
@@ -85,7 +87,7 @@ export class EntityMappingStorage extends Service {
 
     for (const [bridgeId, configs] of Object.entries(data.mappings ?? {})) {
       const bridgeMap = new Map<string, StoredMapping>();
-      for (const config of configs) {
+      for (const config of configs.filter(hasEntityId)) {
         bridgeMap.set(config.entityId, sanitizeLoaded(config));
       }
       this.mappings.set(bridgeId, bridgeMap);
@@ -96,7 +98,7 @@ export class EntityMappingStorage extends Service {
     if (data.version < CURRENT_VERSION) {
       for (const [bridgeId, configs] of Object.entries(data.mappings)) {
         const bridgeMap = new Map<string, EntityMappingConfig>();
-        for (const config of configs) {
+        for (const config of configs.filter(hasEntityId)) {
           bridgeMap.set(config.entityId, sanitizeLoaded(config));
         }
         this.mappings.set(bridgeId, bridgeMap);
@@ -261,7 +263,7 @@ export class EntityMappingStorage extends Service {
 
     const config: EntityMappingConfig = {
       entityId: request.entityId,
-      matterDeviceType: request.matterDeviceType,
+      matterDeviceType: sanitizeDeviceType(request).matterDeviceType,
       customName: request.customName?.trim() || undefined,
       customProductName: request.customProductName?.trim() || undefined,
       customVendorName: request.customVendorName?.trim() || undefined,
@@ -280,6 +282,10 @@ export class EntityMappingStorage extends Service {
       roomEntities: roomEntities.length > 0 ? roomEntities : undefined,
       disableLockPin: request.disableLockPin || undefined,
       lockWithoutPin: request.lockWithoutPin || undefined,
+      doorPositionEntity: sanitizeDoorPositionEntity(
+        request.entityId,
+        request.doorPositionEntity,
+      ),
       lockUsercodeService: request.lockUsercodeService?.trim() || undefined,
       lockUsercodeSlot: sanitizeUsercodeSlot(request.lockUsercodeSlot),
       lockPinMinLength: pinLengths.min,
@@ -330,8 +336,9 @@ export class EntityMappingStorage extends Service {
       climateExposeFan: request.climateExposeFan || undefined,
       climateAutoMode: request.climateAutoMode || undefined,
       composedEntities:
-        request.composedEntities?.filter((e) => e.entityId?.trim()) ??
-        undefined,
+        request.composedEntities
+          ?.filter((e) => e.entityId?.trim())
+          .map(sanitizeDeviceType) ?? undefined,
       disableMomentaryFlip: request.disableMomentaryFlip || undefined,
     };
 
@@ -355,6 +362,7 @@ export class EntityMappingStorage extends Service {
       !config.roomEntities &&
       !config.disableLockPin &&
       !config.lockWithoutPin &&
+      !config.doorPositionEntity &&
       !config.lockUsercodeService &&
       config.lockUsercodeSlot === undefined &&
       config.lockPinMinLength === undefined &&
@@ -572,11 +580,46 @@ function sanitizeWindPresets(value: unknown): FanWindPresets | undefined {
   return presets.natural?.length || presets.sleep?.length ? presets : undefined;
 }
 
+export function sanitizeDoorPositionEntity(lockId: string, value: unknown) {
+  if (!lockId.startsWith("lock.") || typeof value !== "string") return;
+  const entityId = value.trim();
+  return /^binary_sensor\.[a-z0-9_]+$/.test(entityId) ? entityId : undefined;
+}
+
+// One broken record in the file must not keep the app from starting.
+function hasEntityId(entity: ComposedSubEntity | null): boolean {
+  return typeof entity?.entityId === "string";
+}
+
+function sanitizeDeviceType<T extends ComposedSubEntity>(entity: T): T {
+  if (fitsDeviceType(entity.entityId, entity.matterDeviceType)) return entity;
+  logger.warn(
+    `[${entity.entityId}] Ignoring the Door Lock device type, only lock entities support it`,
+  );
+  return { ...entity, matterDeviceType: undefined };
+}
+
 // A hand-edited or file-restored store never passed applyMapping.
 function sanitizeLoaded(config: StoredMapping): StoredMapping {
-  const { customServiceAreas, customFanSpeedTags, fanWindPresets } = config;
+  const {
+    composedEntities,
+    customServiceAreas,
+    customFanSpeedTags,
+    fanWindPresets,
+  } = config;
   return {
-    ...config,
+    ...sanitizeDeviceType(config),
+    ...(composedEntities !== undefined && {
+      composedEntities: Array.isArray(composedEntities)
+        ? composedEntities.filter(hasEntityId).map(sanitizeDeviceType)
+        : undefined,
+    }),
+    ...(config.doorPositionEntity !== undefined && {
+      doorPositionEntity: sanitizeDoorPositionEntity(
+        config.entityId,
+        config.doorPositionEntity,
+      ),
+    }),
     ...(customServiceAreas !== undefined && {
       customServiceAreas: sanitizeServiceAreas(customServiceAreas),
     }),

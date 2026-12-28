@@ -2,9 +2,17 @@ import { describe, expect, it } from "vitest";
 import {
   type ControllerSupport,
   domainToDefaultMatterTypes,
+  fitsDeviceType,
   matterDeviceTypeControllerSupport,
   matterDeviceTypeLabels,
 } from "./entity-mapping.js";
+
+it("offers Door Lock to lock entities only", () => {
+  expect(fitsDeviceType("lock.front", "door_lock")).toBe(true);
+  expect(fitsDeviceType("switch.relay", "door_lock")).toBe(false);
+  expect(fitsDeviceType("switch.relay", "on_off_switch")).toBe(true);
+  expect(fitsDeviceType("switch.relay", undefined)).toBe(true);
+});
 
 describe("matterDeviceTypeControllerSupport", () => {
   it("has exactly one entry per device-type label", () => {

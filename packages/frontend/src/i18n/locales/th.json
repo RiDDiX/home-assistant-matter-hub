@@ -233,7 +233,7 @@
     "addMapping": "เพิ่มการแมป",
     "editMapping": "แก้ไขการแมป",
     "deleteMapping": "ลบการแมป",
-    "saved": "บันทึกการแมปสำหรับ {{entityId}} แล้ว รีสตาร์ท Bridge เพื่อใช้การเปลี่ยนแปลง",
+    "saved": "บันทึกการแมปสำหรับ {{entityId}} แล้ว",
     "saveFailed": "ไม่สามารถบันทึกการแมป: {{error}}",
     "deleted": "ลบการแมปสำหรับ {{entityId}} แล้ว",
     "deleteFailed": "ไม่สามารถลบการแมป",

@@ -1,6 +1,11 @@
 import type { EntityMappingConfig } from "@home-assistant-matter-hub/common";
 import { describe, expect, it } from "vitest";
-import { createEndpointId, getMappedEntityIds } from "./entity-endpoint.js";
+import type { HomeAssistantStates } from "../../services/home-assistant/home-assistant-registry.js";
+import {
+  createEndpointId,
+  getMappedEntityIds,
+  mappedNonSubStateChanged,
+} from "./entity-endpoint.js";
 
 describe("getMappedEntityIds (#368)", () => {
   it("includes the cleaned-area sensor so its changes wake the endpoint", () => {
@@ -11,6 +16,23 @@ describe("getMappedEntityIds (#368)", () => {
     } as EntityMappingConfig);
     expect(ids).toContain("sensor.vacuum_cleaned_area");
   });
+});
+
+it("reports a mapped entity once when it disappears and again when it returns", () => {
+  const id = "binary_sensor.front_door";
+  const last = new Map<string, string>();
+  const changed = (states: Record<string, { state: string }>) =>
+    mappedNonSubStateChanged(
+      [id],
+      new Map(),
+      states as unknown as HomeAssistantStates,
+      last,
+    );
+  expect(changed({})).toBe(false);
+  expect(changed({ [id]: { state: "off" } })).toBe(true);
+  expect(changed({})).toBe(true);
+  expect(changed({})).toBe(false);
+  expect(changed({ [id]: { state: "off" } })).toBe(true);
 });
 
 describe("createEndpointId (#366)", () => {

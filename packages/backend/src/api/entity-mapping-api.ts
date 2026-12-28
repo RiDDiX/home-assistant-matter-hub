@@ -1,11 +1,17 @@
-import type { EntityMappingRequest } from "@home-assistant-matter-hub/common";
+import {
+  type EntityMappingRequest,
+  fitsDeviceType,
+} from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import express from "express";
 import {
   type BridgeService,
   settlesWithin,
 } from "../services/bridges/bridge-service.js";
-import type { EntityMappingStorage } from "../services/storage/entity-mapping-storage.js";
+import {
+  type EntityMappingStorage,
+  sanitizeDoorPositionEntity,
+} from "../services/storage/entity-mapping-storage.js";
 
 const logger = Logger.get("EntityMappingApi");
 
@@ -71,6 +77,26 @@ export function entityMappingApi(
 
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       res.status(400).json({ error: "Expected a mapping object" });
+      return;
+    }
+    if (
+      body.doorPositionEntity &&
+      !sanitizeDoorPositionEntity(entityId, body.doorPositionEntity)
+    ) {
+      res.status(400).json({
+        error:
+          "doorPositionEntity must be a binary_sensor entity id and needs a lock",
+      });
+      return;
+    }
+    if (
+      [{ ...body, entityId }, ...(body.composedEntities ?? [])].some(
+        (e) => !fitsDeviceType(e.entityId, e.matterDeviceType),
+      )
+    ) {
+      res.status(400).json({
+        error: "matterDeviceType door_lock needs a lock entity",
+      });
       return;
     }
     const config = await mappingStorage.setMapping({

@@ -21,12 +21,14 @@ The thermostat type is automatically selected based on which HVAC modes your dev
 | `off` | Off |
 | `heat` | Heat |
 | `cool` | Cool |
-| `heat_cool` | Auto |
-| `auto` | Auto* |
+| `heat_cool` | Auto. Heat or Cool if the entity has no `heat` and no `cool` |
+| `auto` | Heat or Cool. Auto only if the entity also has `heat_cool` and `heat` or `cool` |
 | `dry` | Dry |
 | `fan_only` | FanOnly |
 
 > **Important:** Matter's "Auto" mode means automatic switching between heat/cool based on temperature. This matches HA's `heat_cool` mode, NOT the `auto` mode which typically means "device decides".
+
+For an entity with `heat`, `cool` and `auto` but no `heat_cool`, HAMH works out Heat or Cool from `hvac_action` and the temperatures. **Auto mode direction** (`climateAutoMode`) in **Entity Mapping** sets a fixed direction instead.
 
 ## Supported Attributes
 
@@ -53,7 +55,7 @@ An IR blaster only sends, it never hears back, so Home Assistant reports the las
 
 Set `climateForceTurnOn` per entity in **Entity Mapping** to always send `climate.turn_on` on a Matter On command ([#462](https://github.com/RiDDiX/home-assistant-matter-hub/issues/462)).
 
-Since v2.2.0-alpha.1039 an Off from a Matter controller is passed to Home Assistant even when HA already shows the AC off, so a wrong IR state can still be corrected by voice or app ([#572](https://github.com/RiDDiX/home-assistant-matter-hub/issues/572)). Block Off below still wins. With `climateForceTurnOn` a repeated mode is passed on too, for example Cool while HA already shows `cool`.
+Since v2.2.0 an Off from a Matter controller is passed to Home Assistant even when HA already shows the AC off, so a wrong IR state can still be corrected by voice or app ([#572](https://github.com/RiDDiX/home-assistant-matter-hub/issues/572)). Block Off below still wins. With `climateForceTurnOn` a repeated mode is passed on too, for example Cool while HA already shows `cool`.
 
 ## Block Off (opt-in)
 
@@ -65,7 +67,7 @@ Set `climateBlockOff` per entity in **Entity Mapping** to refuse Off from Matter
 
 A climate entity with a fan mode is exposed as a Matter **Room Air Conditioner** (0x0072). Aqara Home only knows that type since app 5.1.9 / controller firmware 4.3.5, older versions silently drop the endpoint. Set `disableClimateFanControl` in **Entity Mapping** to expose the entity as a plain **Thermostat** instead, which Aqara has long supported.
 
-The flag only takes effect after a **full HAMH restart** (restarting just the bridge is not enough), and Aqara caches the bridge's device list, so afterwards **remove the bridge from Aqara Home and pair it again**. Skipping either step leaves the old air conditioner endpoint in place and the device stays invisible ([#318](https://github.com/RiDDiX/home-assistant-matter-hub/issues/318), [#389](https://github.com/RiDDiX/home-assistant-matter-hub/issues/389)).
+The flag takes effect when you save the mapping (since v2.1.1, older versions need a **full HAMH restart**). Aqara caches the bridge's device list, so afterwards **remove the bridge from Aqara Home and pair it again**. Without that the device stays invisible ([#318](https://github.com/RiDDiX/home-assistant-matter-hub/issues/318), [#389](https://github.com/RiDDiX/home-assistant-matter-hub/issues/389)).
 
 ## Apple Adaptive Temperature (iOS 26+, opt-in)
 
@@ -77,7 +79,7 @@ To enable it, create a bridge using the **Apple Adaptive Thermostat** template (
 - **Identity:** with this option the bridge identifies itself to controllers as an **Aqara Thermostat Hub W200** (vendor id `0x115F`, product id `0x4801`), because Apple Home was reported to offer Adaptive Temperature only for certain thermostat models. In the contributor's tests Apple Home showed it under that name during pairing; rename it during setup and the custom name sticks.
 - The option is meant for a bridge paired with Apple Home only. Other controllers may treat a bridge with these ids differently. It is unofficial and can stop working with any iOS update.
 - **Changing the flag on an existing bridge** takes effect after a restart of the app (add-on or container), restarting just the bridge is not enough. Then remove the bridge from Apple Home and pair it again, its device type and identity change. Turning the option off again changes the bridge type back after a restart, so remove and re-pair the bridge in that case too. A bridge saved while the option still wrote Server Mode itself keeps Server Mode until you turn it off by hand.
-- **Setpoint latching:** Apple Home edits both heating and cooling bounds for all four states regardless of the current HVAC mode. HAMH persists all preset setpoints on disk and applies the relevant bound on demand when a preset activates, when you edit the active preset, or when you switch HVAC modes (`heat` ↔ `cool` ↔ `heat_cool`). On a heating-only or cooling-only thermostat HAMH drops the setpoint of the missing mode right after Apple saves a preset (since v2.2.0-alpha.1045).
+- **Setpoint latching:** Apple Home edits both heating and cooling bounds for all four states regardless of the current HVAC mode. HAMH persists all preset setpoints on disk and applies the relevant bound on demand when a preset activates, when you edit the active preset, or when you switch HVAC modes (`heat` ↔ `cool` ↔ `heat_cool`). On a heating-only or cooling-only thermostat HAMH drops the setpoint of the missing mode right after Apple saves a preset (since v2.2.0).
 - **Disable internal schedules:** If the physical thermostat runs its own timed schedule or temporary hold timer (for example, Ecobee **Hold Duration** set to *Until next scheduled activity*), a hardware-initiated setpoint change (> ±0.6°C outside the 8 s echo window) is treated as a manual override and clears the active Apple preset. Set your thermostat's hold behavior to permanent (*Until you change it*) so Apple Home owns transitions cleanly.
 
 ## Temperature Display Unit

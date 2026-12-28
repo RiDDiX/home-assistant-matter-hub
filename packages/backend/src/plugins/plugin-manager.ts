@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import { fitsDeviceType } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import { getSupportedPluginDeviceTypes } from "./plugin-device-factory.js";
 import type { PluginRegistry } from "./plugin-registry.js";
@@ -408,12 +409,25 @@ export class PluginManager {
           pluginLogger.warn("Invalid domain mapping, skipping");
           return;
         }
+        if (!fitsDeviceType(`${mapping.domain}.`, mapping.matterDeviceType)) {
+          pluginLogger.warn(
+            `Skipping domain mapping ${mapping.domain} → ${mapping.matterDeviceType}, only lock entities support it`,
+          );
+          return;
+        }
         if (this.domainMappings.has(mapping.domain)) {
           pluginLogger.warn(
             `Domain "${mapping.domain}" already mapped by another plugin, overwriting`,
           );
         }
-        this.domainMappings.set(mapping.domain, mapping);
+        this.domainMappings.set(mapping.domain, {
+          ...mapping,
+          // registerDevice spells this one differently from entity mappings
+          matterDeviceType:
+            mapping.matterDeviceType === "dimmable_plug_in_unit"
+              ? "dimmable_plugin_unit"
+              : mapping.matterDeviceType,
+        });
         this.domainMappingOwners.set(mapping.domain, plugin.name);
         pluginLogger.info(
           `Registered domain mapping: ${mapping.domain} → ${mapping.matterDeviceType}`,

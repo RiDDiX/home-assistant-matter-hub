@@ -37,7 +37,7 @@ This documentation is intended for developers taking over or contributing to the
 - **Backend** (`packages/backend`): Implements bridge logic, Matter protocol, Home Assistant integration, and exposes REST API.
 - **Frontend** (`packages/frontend`): UI for managing bridges and devices.
 - **Common** (`packages/common`): Shared types and utilities.
-- **Docs** (`packages/docs`): Documentation and guides.
+- **Docs** (`docs-site`): Documentation and guides.
 
 ### Key Backend Components
 
@@ -119,7 +119,7 @@ The backend exposes a REST API via Express for bridge management, entity mapping
 
 ## Upgrading matter.js
 
-The `@matter/*` packages are pinned to a specific version in `packages/backend/package.json`. Upgrading requires careful validation because matter.js does not guarantee semver stability for internal APIs used by HAMH (SessionManager, CaseServer, DeviceAdvertiser).
+The `@matter/*` packages are pinned to a specific version in `packages/backend/package.json` and `apps/home-assistant-matter-hub/package.json`. Upgrading requires careful validation because matter.js does not guarantee semver stability for internal APIs used by HAMH (SessionManager, CaseServer, DeviceAdvertiser).
 
 ### Upgrade Checklist
 
@@ -130,7 +130,7 @@ The `@matter/*` packages are pinned to a specific version in `packages/backend/p
    - `ServerNode` / `CommissioningServer` (bridge lifecycle)
    - `MdnsService` / `DeviceAdvertiser` (mDNS advertisement)
    - Device type definitions in `@matter/main/devices`
-3. Update all three packages together: `@matter/general`, `@matter/main`, `@matter/nodejs`.
+3. Update all five packages together in both files: `@matter/general`, `@matter/main`, `@matter/nodejs`, `@matter/protocol`, `@matter/types`.
 4. Run the full validation sequence:
    ```bash
    pnpm run lint
@@ -142,17 +142,17 @@ The `@matter/*` packages are pinned to a specific version in `packages/backend/p
 7. Test server mode (vacuum endpoint).
 8. Test forceSync behavior (enable `autoForceSync`, verify changed states are pushed).
 9. Test session cleanup (when a new CASE session opens for the same peer, an older session without subscriptions is closed once it goes quiet, and one that still holds a subscription stays until matter.js drops it).
-10. Build Docker image and verify it starts correctly:
+10. Build Docker image and verify it starts correctly. The image installs the `package.tgz` that `pnpm run build` creates:
     ```bash
-    docker build -f apps/home-assistant-matter-hub/Dockerfile -t hamh-test .
+    docker build -f apps/home-assistant-matter-hub/standalone.Dockerfile -t hamh-test apps/home-assistant-matter-hub
     ```
 
 ### Known Internal API Dependencies
 
 | HAMH File | matter.js API | Purpose |
 |---|---|---|
-| `bridge.ts` | `SessionManager.sessions`, `.subscriptionsChanged` | Session diagnostics and stale session cleanup |
-| `bridge.ts` | `CommissioningServer.enterCommissionableMode()` | Multi-admin commissioning window |
+| `session-supervisor.ts` | `SessionManager.sessions`, `.subscriptionsChanged` | Session diagnostics and stale session cleanup |
+| `bridge-base.ts` | `CommissioningServer.enterCommissionableMode()` | Multi-admin commissioning window |
 | `create-legacy-endpoint-type.ts` | `MutableEndpoint.with()` | Behavior composition for all device types |
 | `bridge-server-node.ts` | `ServerNode` subclass | Bridge server lifecycle |
 | `mdns.ts` | `MdnsService` | mDNS configuration |

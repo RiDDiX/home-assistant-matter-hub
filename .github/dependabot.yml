@@ -14,3 +14,14 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: "/apps/home-assistant-matter-hub"
+    schedule:
+      interval: "weekly"
+    # The images stay on Node 22 because of arm/v7, so a newer Node is a manual change
+    ignore:
+      - dependency-name: "node"
+    groups:
+      docker:
+        patterns: ["*"]

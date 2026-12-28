@@ -88,13 +88,13 @@ export async function resolveVacuumCompanionMapping(
   }
 
   // HA 2026.3 CLEAN_AREA: when supported and area_mapping is configured, it
-  // takes priority over all vendor-specific room detection.
+  // takes priority over all vendor-specific room detection. Custom service
+  // areas are the user's own list and replace detected rooms, HA areas too.
   const supportedFeatures =
     (state.attributes as VacuumDeviceAttributes).supported_features ?? 0;
-  const cleanAreaRooms = await registry.resolveCleanAreaRooms(
-    entityId,
-    supportedFeatures,
-  );
+  const cleanAreaRooms = mapping?.customServiceAreas?.length
+    ? []
+    : await registry.resolveCleanAreaRooms(entityId, supportedFeatures);
   if (cleanAreaRooms.length > 0) {
     effectiveMapping = {
       ...effectiveMapping,

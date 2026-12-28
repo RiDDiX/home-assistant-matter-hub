@@ -21,6 +21,7 @@ import {
 import type { EntityIdentityStorage } from "../../../../services/storage/entity-identity-storage.js";
 import type { EntityMappingStorage } from "../../../../services/storage/entity-mapping-storage.js";
 import { endpointToJson } from "../../../../utils/json/endpoint-to-json.js";
+import { HomeAssistantEntityBehavior } from "../../../behaviors/home-assistant-entity-behavior.js";
 import type { EntityEndpoint } from "../../entity-endpoint.js";
 import { VacuumAreaSwitchEndpoint } from "./vacuum-area-switch.js";
 
@@ -789,6 +790,33 @@ describe("vacuum room switches (#355)", () => {
 
     // Drain the momentary auto-reset timer before teardown.
     await delay(1200);
+  });
+
+  it("a switch goes unreachable once when HA removes the vacuum and recovers", async () => {
+    const ha = makeHa();
+    const mapping = new FakeMappingStorage();
+    mapping.put("bridge-355", { entityId: VACUUM, vacuumRoomSwitches: true });
+    const manager = await buildManager(ha, mapping);
+    await manager.refreshDevices();
+    const kitchen = switchEndpoints(manager).find((s) => s.areaId === 16)!;
+    await kitchen.construction.ready;
+    const push = async (states: typeof ha.states) => {
+      await kitchen.updateStates(states);
+      await delay(50);
+      // biome-ignore lint/suspicious/noExplicitAny: read cluster state
+      return (kitchen.state as any).bridgedDeviceBasicInformation.reachable;
+    };
+    const stamp = () =>
+      kitchen.stateOf(HomeAssistantEntityBehavior).entity.state.last_updated;
+
+    // HA has not reported the vacuum yet
+    expect(await push({})).toBe(true);
+    expect(await push(ha.states)).toBe(true);
+    expect(await push({})).toBe(false);
+    const removedAt = stamp();
+    expect(await push({})).toBe(false);
+    expect(stamp()).toBe(removedAt);
+    expect(await push(ha.states)).toBe(true);
   });
 
   it("vacuum selectAreas/start dispatch survives a raw HA update too", async () => {

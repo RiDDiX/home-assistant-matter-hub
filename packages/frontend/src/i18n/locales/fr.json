@@ -315,7 +315,7 @@
     "addMapping": "Ajouter un mappage",
     "editMapping": "Modifier le mappage",
     "deleteMapping": "Supprimer le mappage",
-    "saved": "Mappage enregistré pour {{entityId}}. Redémarrez le bridge pour appliquer les modifications.",
+    "saved": "Mappage enregistré pour {{entityId}}.",
     "saveFailed": "Impossible d'enregistrer le mappage : {{error}}",
     "deleted": "Mappage supprimé pour {{entityId}}.",
     "deleteFailed": "Impossible de supprimer le mappage.",

@@ -318,7 +318,7 @@
     "addMapping": "Zuordnung hinzufügen",
     "editMapping": "Zuordnung bearbeiten",
     "deleteMapping": "Zuordnung löschen",
-    "saved": "Zuordnung für {{entityId}} gespeichert. Starte die Bridge neu, um Änderungen anzuwenden.",
+    "saved": "Zuordnung für {{entityId}} gespeichert.",
     "saveFailed": "Zuordnung konnte nicht gespeichert werden: {{error}}",
     "deleted": "Zuordnung für {{entityId}} gelöscht.",
     "deleteFailed": "Zuordnung konnte nicht gelöscht werden.",

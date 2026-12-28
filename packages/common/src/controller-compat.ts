@@ -242,7 +242,7 @@ const deviceTypeIdSupport: Record<number, DeviceTypeSupport> = {
   },
   // generic switch
   15: {
-    apple: "partial",
+    apple: "yes",
     google: "no",
     alexa: "yes",
     aqara: "yes",

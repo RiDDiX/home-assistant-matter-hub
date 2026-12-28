@@ -3,52 +3,10 @@ import type { HomeAssistantClient } from "./home-assistant-client.js";
 
 /** Optional HA-side protocol; no integration domain or service routing involved. */
 export class LockAttribution {
-  private generation = -1;
-  private capabilities?: Promise<Set<string>>;
-  private checkedAt = 0;
-
   constructor(
     private readonly client: HomeAssistantClient,
     private readonly debug: (message: string) => void = () => {},
   ) {}
-
-  private discover(): Promise<Set<string>> {
-    const now = Date.now();
-    if (
-      this.generation !== this.client.runningSince ||
-      now - this.checkedAt > 60_000
-    ) {
-      this.capabilities = undefined;
-      this.generation = this.client.runningSince;
-    }
-    if (!this.capabilities) {
-      this.checkedAt = now;
-      this.capabilities = sendHaMessage<{
-        version: number;
-        entities: string[];
-      }>(
-        this.client.connection,
-        { type: "lock_attribution/capabilities", version: 1 },
-        Math.min(this.client.messageTimeoutMs, 5000),
-      )
-        .then((result) => {
-          if (result?.version !== 1 || !Array.isArray(result.entities)) {
-            this.debug("Lock attribution capabilities missing or incompatible");
-            return new Set<string>();
-          }
-          return new Set(
-            result.entities.filter(
-              (id) => typeof id === "string" && id.startsWith("lock."),
-            ),
-          );
-        })
-        .catch(() => {
-          this.debug("Lock attribution capabilities unavailable");
-          return new Set<string>();
-        });
-    }
-    return this.capabilities;
-  }
 
   async report(
     entityId: string,
@@ -70,51 +28,40 @@ export class LockAttribution {
       )
     )
       return false;
-    if (!(await this.discover()).has(entityId)) {
-      this.debug(`Lock attribution capability not advertised for ${entityId}`);
+    // Never deliver an old operation through a replacement HA session.
+    if (
+      generation !== this.client.runningSince ||
+      connection !== this.client.connection
+    )
       return false;
-    }
-    // Retry metadata only when the receiver explicitly identifies a pending
-    // exact operation. A rejection, timeout or replacement session is final.
-    const deadline = Date.now() + 30_000;
-    const sameSession = () =>
-      available() &&
-      generation === this.client.runningSince &&
-      connection === this.client.connection;
-    const payload = {
-      type: "lock_attribution/report",
-      version: 1,
-      entity_id: entityId,
-      action,
-      context_id: contextId,
-      source: source.trim(),
-    };
-    while (sameSession() && Date.now() < deadline) {
-      const response = await sendHaMessage<{
-        accepted: boolean;
-        pending?: boolean;
-      }>(
+    try {
+      const response = await sendHaMessage<{ accepted: boolean }>(
         connection,
-        payload,
-        Math.min(this.client.messageTimeoutMs, 5000, deadline - Date.now()),
+        {
+          type: "lock_attribution/report",
+          version: 1,
+          entity_id: entityId,
+          action,
+          context_id: contextId,
+          source: source.trim(),
+        },
+        Math.min(this.client.messageTimeoutMs, 5000),
       );
-      if (!sameSession()) return false;
       if (
-        response?.accepted === true &&
-        (response.pending === undefined || response.pending === false)
+        !available() ||
+        generation !== this.client.runningSince ||
+        connection !== this.client.connection
       )
-        return true;
-      if (response?.accepted !== false || response.pending !== true) {
-        this.debug(`Lock attribution report not accepted for ${entityId}`);
+        return false;
+      if (response?.accepted === true) return true;
+      this.debug(`Lock attribution report not accepted for ${entityId}`);
+      return false;
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === "unknown_command") {
+        this.debug("Lock attribution receiver unavailable");
         return false;
       }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      await new Promise<void>((resolve) =>
-        setTimeout(resolve, Math.min(500, remaining)),
-      );
+      throw error;
     }
-    this.debug(`Lock attribution confirmation wait ended for ${entityId}`);
-    return false;
   }
 }

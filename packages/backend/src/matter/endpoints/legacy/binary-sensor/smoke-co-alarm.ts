@@ -49,34 +49,42 @@ function getBatteryPercent(
 
 // batteryAlert reuses the PowerSource thresholds (<=10 Critical, <=20 Warning).
 // A binary low-battery sensor only signals "low", so treat its "on" as Warning.
+// undefined while the source has no reading, the last alert stays then.
 function getBatteryAlert(
   entity: HomeAssistantEntityState,
   agent: Agent,
-): SmokeCoAlarm.AlarmState {
-  const batteryEntity = agent.get(HomeAssistantEntityBehavior).state.mapping
-    ?.batteryEntity;
+): SmokeCoAlarm.AlarmState | undefined {
+  const { mapping } = agent.get(HomeAssistantEntityBehavior).state;
+  const batteryEntity = mapping?.batteryEntity;
   if (batteryEntity?.startsWith("binary_sensor.")) {
-    const state = agent.env.get(EntityStateProvider).getState(batteryEntity);
-    return state?.state === "on"
+    const low = getOnOff(batteryEntity, agent);
+    if (low === undefined) return undefined;
+    return low
       ? SmokeCoAlarm.AlarmState.Warning
       : SmokeCoAlarm.AlarmState.Normal;
   }
 
   const percent = getBatteryPercent(entity, agent);
-  if (percent == null) return SmokeCoAlarm.AlarmState.Normal;
+  if (percent == null) {
+    return mapping?.disableBatteryMapping
+      ? SmokeCoAlarm.AlarmState.Normal
+      : undefined;
+  }
   if (percent <= 10) return SmokeCoAlarm.AlarmState.Critical;
   if (percent <= 20) return SmokeCoAlarm.AlarmState.Warning;
   return SmokeCoAlarm.AlarmState.Normal;
 }
 
 // hardwareFaultAlert comes from a same-device problem/safety sensor (#408).
-function getHardwareFault(agent: Agent): boolean {
+function getHardwareFault(agent: Agent): boolean | undefined {
   const faultEntity = agent.get(HomeAssistantEntityBehavior).state.mapping
     ?.faultEntity;
-  if (!faultEntity) return false;
-  return (
-    agent.env.get(EntityStateProvider).getState(faultEntity)?.state === "on"
-  );
+  return faultEntity ? getOnOff(faultEntity, agent) : false;
+}
+
+function getOnOff(entityId: string, agent: Agent): boolean | undefined {
+  const state = agent.env.get(EntityStateProvider).getState(entityId)?.state;
+  return state === "on" ? true : state === "off" ? false : undefined;
 }
 
 // expressedState is the highest-priority active condition per Matter spec:
@@ -94,76 +102,91 @@ function getExpressedState(
   return SmokeCoAlarm.ExpressedState.Normal;
 }
 
-const SmokeAlarmServerWithFeature = Base.with(SmokeCoAlarm.Feature.SmokeAlarm);
-const CoAlarmServerWithFeature = Base.with(SmokeCoAlarm.Feature.CoAlarm);
-
-class SmokeAlarmServerImpl extends SmokeAlarmServerWithFeature {
+// Both sensors for the typing, the variants below keep one each.
+class AlarmServer extends Base.with(
+  SmokeCoAlarm.Feature.SmokeAlarm,
+  SmokeCoAlarm.Feature.CoAlarm,
+) {
   override async initialize() {
     await super.initialize();
     const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
-    this.update(homeAssistant.entity);
+    const { entity, isAvailable, state } = homeAssistant;
+    // The alert is persisted, the battery can be gone since the last start.
+    if (
+      isAvailable &&
+      !state.mapping?.batteryEntity &&
+      getBatteryPercent(entity.state, this.agent) == null
+    ) {
+      this.state.batteryAlert = SmokeCoAlarm.AlarmState.Normal;
+    }
+    this.update(entity);
     this.reactTo(homeAssistant.onChange, this.update, {
       offline: true,
       lock: true,
     });
   }
 
+  // An outage must not clear an alarm, so whatever HA cannot tell right now
+  // keeps its last state.
   private update(entity: HomeAssistantEntityInformation) {
-    const isOn =
-      this.agent.get(HomeAssistantEntityBehavior).isAvailable &&
-      entity.state.state === "on";
-    const smokeState = isOn
-      ? SmokeCoAlarm.AlarmState.Warning
-      : SmokeCoAlarm.AlarmState.Normal;
-    const batteryAlert = getBatteryAlert(entity.state, this.agent);
-    const hardwareFaultAlert = getHardwareFault(this.agent);
-    applyPatchState(this.state, {
-      smokeState,
+    const { state } = this;
+    const { AlarmState, ExpressedState } = SmokeCoAlarm;
+    const smoke = this.features.smokeAlarm;
+
+    let primary = smoke ? state.smokeState : state.coState;
+    if (this.agent.get(HomeAssistantEntityBehavior).isAvailable) {
+      primary =
+        entity.state.state === "on" ? AlarmState.Warning : AlarmState.Normal;
+    }
+    const batteryAlert =
+      getBatteryAlert(entity.state, this.agent) ?? state.batteryAlert;
+    const hardwareFaultAlert =
+      getHardwareFault(this.agent) ?? state.hardwareFaultAlert;
+
+    const changed = applyPatchState(state, {
+      ...(smoke ? { smokeState: primary } : { coState: primary }),
       batteryAlert,
       hardwareFaultAlert,
       expressedState: getExpressedState(
-        smokeState,
-        SmokeCoAlarm.ExpressedState.SmokeAlarm,
+        primary,
+        smoke ? ExpressedState.SmokeAlarm : ExpressedState.CoAlarm,
         batteryAlert,
         hardwareFaultAlert,
       ),
     });
+    this.emitEvents(changed);
+  }
+
+  // The attributes are persisted, so a restart changes nothing by itself.
+  // AlarmState.Normal is 0.
+  private emitEvents(changed: Partial<AlarmServer["state"]>) {
+    const { events, context } = this;
+    if (changed.smokeState) {
+      events.smokeAlarm.emit(
+        { alarmSeverityLevel: changed.smokeState },
+        context,
+      );
+    }
+    if (changed.coState) {
+      events.coAlarm.emit({ alarmSeverityLevel: changed.coState }, context);
+    }
+    if (changed.batteryAlert) {
+      events.lowBattery.emit(
+        { alarmSeverityLevel: changed.batteryAlert },
+        context,
+      );
+    }
+    if (changed.hardwareFaultAlert) {
+      events.hardwareFault.emit(undefined, context);
+    }
+    if (changed.expressedState === SmokeCoAlarm.ExpressedState.Normal) {
+      events.allClear.emit(undefined, context);
+    }
   }
 }
 
-class CoAlarmServerImpl extends CoAlarmServerWithFeature {
-  override async initialize() {
-    await super.initialize();
-    const homeAssistant = await this.agent.load(HomeAssistantEntityBehavior);
-    this.update(homeAssistant.entity);
-    this.reactTo(homeAssistant.onChange, this.update, {
-      offline: true,
-      lock: true,
-    });
-  }
-
-  private update(entity: HomeAssistantEntityInformation) {
-    const isOn =
-      this.agent.get(HomeAssistantEntityBehavior).isAvailable &&
-      entity.state.state === "on";
-    const coState = isOn
-      ? SmokeCoAlarm.AlarmState.Warning
-      : SmokeCoAlarm.AlarmState.Normal;
-    const batteryAlert = getBatteryAlert(entity.state, this.agent);
-    const hardwareFaultAlert = getHardwareFault(this.agent);
-    applyPatchState(this.state, {
-      coState,
-      batteryAlert,
-      hardwareFaultAlert,
-      expressedState: getExpressedState(
-        coState,
-        SmokeCoAlarm.ExpressedState.CoAlarm,
-        batteryAlert,
-        hardwareFaultAlert,
-      ),
-    });
-  }
-}
+const SmokeAlarmServerImpl = AlarmServer.with(SmokeCoAlarm.Feature.SmokeAlarm);
+const CoAlarmServerImpl = AlarmServer.with(SmokeCoAlarm.Feature.CoAlarm);
 
 // PowerSource configuration for battery-powered smoke/CO alarms
 const AlarmPowerSourceServer = PowerSourceServer({ getBatteryPercent });

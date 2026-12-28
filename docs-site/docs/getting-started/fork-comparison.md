@@ -18,7 +18,7 @@ This fork is the actively maintained successor of [t0bst4r/home-assistant-matter
 |---|---|---|
 | Development | Active, stable and alpha release channels | Archived, read-only since March 2026 |
 | Issue tracker | Open, actively triaged | Closed, more than 160 issues left open |
-| matter.js | 0.17.9 | 0.16.7 (pinned, no further updates) |
+| matter.js | 0.18.2 | 0.16.7 (pinned, no further updates) |
 | Home Assistant add-on | `hamh` (stable), `hamh-alpha`, `hamh-testing` | Original add-on, no longer updated |
 
 ## Features added in the fork
@@ -43,7 +43,7 @@ Everything the upstream project supported still works here; the storage format i
 | Per-fabric health card with subscription scope | Stable |
 | Manual cleanup of orphaned identity and mapping records | Stable |
 | Plugin system with a settings UI per bridge | Stable |
-| UI translations: 15 locales, including pt-BR | Stable |
+| UI translations: 18 locales, including pt-BR | Stable |
 | Doorbell device type | Stable |
 | Electrical utility meter device type | Stable |
 

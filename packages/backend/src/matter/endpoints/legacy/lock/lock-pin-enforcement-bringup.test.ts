@@ -5,11 +5,16 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { HomeAssistantEntityInformation } from "@home-assistant-matter-hub/common";
+import type {
+  EntityMappingConfig,
+  HomeAssistantEntityInformation,
+} from "@home-assistant-matter-hub/common";
 import { Environment, VariableService } from "@matter/general";
 import { Endpoint, VendorId } from "@matter/main";
 import { DoorLock } from "@matter/main/clusters";
 import { ServerNode } from "@matter/main/node";
+import { OccurrenceManager } from "@matter/main/protocol";
+import { Priority } from "@matter/main/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeDataProvider } from "../../../../services/bridges/bridge-data-provider.js";
 import {
@@ -17,7 +22,10 @@ import {
   HomeAssistantActions,
 } from "../../../../services/home-assistant/home-assistant-actions.js";
 import type { AppStorage } from "../../../../services/storage/app-storage.js";
+import { BridgeStorage } from "../../../../services/storage/bridge-storage.js";
+import { EntityMappingStorage } from "../../../../services/storage/entity-mapping-storage.js";
 import { LockCredentialStorage } from "../../../../services/storage/lock-credential-storage.js";
+import { HomeAssistantEntityBehavior } from "../../../behaviors/home-assistant-entity-behavior.js";
 import { AggregatorEndpoint } from "../../aggregator-endpoint.js";
 import { LockDevice } from "./index.js";
 
@@ -26,6 +34,7 @@ let env: Environment;
 let calls: HomeAssistantAction[];
 let storage: LockCredentialStorage;
 let server: ServerNode | undefined;
+let keypadCall: (service: string, data: object) => Promise<void>;
 
 const memoryAppStorage = () =>
   ({
@@ -40,11 +49,13 @@ beforeEach(async () => {
   env = new Environment("test", Environment.default);
   env.get(VariableService).set("storage.path", dir);
   calls = [];
+  keypadCall = async () => {};
   env.set(HomeAssistantActions, {
     call(action: HomeAssistantAction) {
       calls.push(action);
     },
-    async callAction() {},
+    callAction: (_domain: string, service: string, data: object) =>
+      keypadCall(service, data),
     // biome-ignore lint/suspicious/noExplicitAny: test stub
   } as any);
   storage = new LockCredentialStorage(memoryAppStorage());
@@ -78,11 +89,17 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function lockEntity(): HomeAssistantEntityInformation {
+function lockEntity(
+  lockState: string,
+  supportedFeatures: number,
+): HomeAssistantEntityInformation {
   const state = {
     entity_id: "lock.front_door",
-    state: "locked",
-    attributes: { friendly_name: "Front Door", supported_features: 0 },
+    state: lockState,
+    attributes: {
+      friendly_name: "Front Door",
+      supported_features: supportedFeatures,
+    },
     context: { id: "ctx" },
     last_changed: "2026-01-01T00:00:00",
     last_updated: "2026-01-01T00:00:00",
@@ -91,7 +108,7 @@ function lockEntity(): HomeAssistantEntityInformation {
   return { entity_id: "lock.front_door", state: state as any };
 }
 
-async function mount() {
+async function mount(features = 0, mapping?: EntityMappingConfig) {
   server = await ServerNode.create({
     // biome-ignore lint/suspicious/noExplicitAny: env valid at runtime
     environment: env as any,
@@ -102,10 +119,20 @@ async function mount() {
   });
   const aggregator = new AggregatorEndpoint("aggregator");
   await server.add(aggregator);
-  const endpoint = new Endpoint(LockDevice({ entity: lockEntity() } as never), {
+  const entity = lockEntity("locked", features);
+  const endpoint = new Endpoint(LockDevice({ entity, mapping } as never), {
     id: "lock",
   });
   await aggregator.add(endpoint);
+  // The first event ever waits for its number, take that one here.
+  await server.env.get(OccurrenceManager).add({
+    endpointId: 0,
+    clusterId: 0,
+    eventId: 0,
+    priority: Priority.Debug,
+    epochTimestamp: 0,
+    payload: {},
+  } as never);
   return endpoint;
 }
 
@@ -123,6 +150,34 @@ function unlock(endpoint: Endpoint, pinCode?: Uint8Array) {
     await (agent as any).doorLock.unlockDoor({ pinCode: pinCode ?? null });
   });
 }
+
+// biome-ignore lint/suspicious/noExplicitAny: requests as a controller sends them
+function invoke(endpoint: Endpoint, command: string, request: any) {
+  return endpoint.act((agent) =>
+    // biome-ignore lint/suspicious/noExplicitAny: invoke the door lock command
+    (agent as any).doorLock[command](request),
+  );
+}
+
+// The event store a controller's read and subscription are served from.
+async function stored(name: keyof typeof DoorLock.events) {
+  const payloads: unknown[] = [];
+  const store = server?.env.get(OccurrenceManager);
+  for await (const { clusterId, eventId, payload } of store?.get() ?? []) {
+    if (clusterId === DoorLock.id && eventId === DoorLock.events[name].id) {
+      payloads.push(payload);
+    }
+  }
+  return payloads;
+}
+
+const bytes = (pin: string) => new TextEncoder().encode(pin);
+const entityId = "lock.front_door";
+const remote = {
+  operationSource: DoorLock.OperationSource.Remote,
+  fabricIndex: null,
+  sourceNode: null,
+};
 
 describe("PIN enforcement follows the credential store (#464 follow-up)", () => {
   it("enforces a PIN added without any Home Assistant state change", async () => {
@@ -217,5 +272,248 @@ describe("PIN enforcement follows the credential store (#464 follow-up)", () => 
       unlock(endpoint, new TextEncoder().encode("4321")),
     ).rejects.toThrow("lockout");
     expect(calls.length).toBe(0);
+  });
+});
+
+describe.each([
+  ["PIN", 0],
+  ["PIN and unbolting", 1],
+])("lock events of PIN commands (%s)", (_, features) => {
+  const { Add, Modify, Clear } = DoorLock.DataOperationType;
+  const { UserIndex, Pin } = DoorLock.LockDataType;
+  const pin = (credentialIndex: number) => ({
+    credentialType: DoorLock.CredentialType.Pin,
+    credentialIndex,
+  });
+  const change = (
+    lockDataType: DoorLock.LockDataType,
+    dataOperationType: DoorLock.DataOperationType,
+    userIndex: number,
+    dataIndex = userIndex,
+  ) => ({ lockDataType, dataOperationType, ...remote, userIndex, dataIndex });
+
+  it("stores the error and the alarm of a refused command", async () => {
+    const endpoint = await mount(features);
+    await storage.setCredential({ entityId, pinCode: "4321" });
+    const refused = {
+      lockOperationType: DoorLock.LockOperationType.Unlock,
+      operationError: DoorLock.OperationError.InvalidCredential,
+      ...remote,
+      userIndex: null,
+      credentials: null,
+    };
+    await expect(unlock(endpoint)).rejects.toThrow("PIN code required");
+    await expect(unlock(endpoint, bytes("1"))).rejects.toThrow("Invalid PIN");
+    expect(await stored("lockOperationError")).toEqual([refused, refused]);
+    expect(await stored("doorLockAlarm")).toEqual([]);
+    await expect(unlock(endpoint, bytes("2"))).rejects.toThrow("Invalid PIN");
+    await expect(unlock(endpoint, bytes("4321"))).rejects.toThrow("lockout");
+    expect(await stored("lockOperationError")).toHaveLength(4);
+    expect(await stored("doorLockAlarm")).toEqual([
+      { alarmCode: DoorLock.AlarmCode.WrongCodeEntryLimit },
+    ]);
+    expect(calls).toEqual([]);
+  });
+
+  it("names the user whose PIN unlocked", async () => {
+    const endpoint = await mount(features);
+    await storage.setCredential({ entityId, pinCode: "4321" });
+    await storage.setCredential(
+      { entityId, pinCode: "8765", credentialIndex: 7 },
+      2,
+    );
+    await unlock(endpoint, bytes("8765"));
+    await endpoint.setStateOf(HomeAssistantEntityBehavior, {
+      entity: lockEntity("unlocked", features),
+    });
+    const events = await stored("lockOperation");
+    expect(events).toEqual([
+      {
+        lockOperationType: DoorLock.LockOperationType.Unlock,
+        ...remote,
+        userIndex: 2,
+        credentials: [pin(7)],
+      },
+    ]);
+  });
+
+  it("reports user and PIN changes once they are stored", async () => {
+    const endpoint = await mount(features);
+    const setCredential = (
+      operationType: DoorLock.DataOperationType,
+      index: number,
+      code: string,
+      userIndex: number | null,
+    ) =>
+      invoke(endpoint, "setCredential", {
+        operationType,
+        credential: pin(index),
+        credentialData: bytes(code),
+        userIndex,
+        userStatus: null,
+        userType: null,
+      });
+    const setUser = (operationType: DoorLock.DataOperationType) =>
+      invoke(endpoint, "setUser", {
+        operationType,
+        userIndex: 3,
+        userName: "Ann",
+        userUniqueId: null,
+        userStatus: null,
+        userType: null,
+        credentialRule: null,
+      });
+    const seen: unknown[] = [];
+    const news = async () => {
+      const added = (await stored("lockUserChange")).slice(seen.length);
+      seen.push(...added);
+      return added;
+    };
+
+    await setUser(Add);
+    await setUser(Modify);
+    expect(await news()).toEqual([
+      change(UserIndex, Add, 3),
+      change(UserIndex, Modify, 3),
+    ]);
+    await expect(setUser(Add)).rejects.toThrow("occupied");
+    // too short, refused
+    await setCredential(Add, 5, "1", 3);
+    expect(await news()).toEqual([]);
+
+    await setCredential(Add, 5, "1111", 3);
+    await setCredential(Modify, 5, "2222", null);
+    // the lock picks index and user
+    await setCredential(Add, 0, "3333", null);
+    expect(await news()).toEqual([
+      change(Pin, Add, 3, 5),
+      change(Pin, Modify, 3, 5),
+      change(UserIndex, Add, 1),
+      change(Pin, Add, 1),
+    ]);
+
+    // the user goes with its only PIN
+    await invoke(endpoint, "clearCredential", { credential: pin(5) });
+    await invoke(endpoint, "clearCredential", { credential: pin(5) });
+    await invoke(endpoint, "clearUser", { userIndex: 1 });
+    await invoke(endpoint, "clearUser", { userIndex: 1 });
+    expect(await news()).toEqual([
+      change(Pin, Clear, 3, 5),
+      change(UserIndex, Clear, 3),
+      change(UserIndex, Clear, 1),
+    ]);
+
+    await setCredential(Add, 1, "1111", null);
+    await invoke(endpoint, "clearCredential", { credential: null });
+    await setCredential(Add, 1, "1111", null);
+    await invoke(endpoint, "clearUser", { userIndex: 0xfffe });
+    expect((await news()).slice(2)).toEqual([
+      change(Pin, Clear, 0xfffe),
+      change(UserIndex, Clear, 1),
+      change(UserIndex, Add, 1),
+      change(Pin, Add, 1),
+      change(UserIndex, Clear, 0xfffe),
+    ]);
+    expect(JSON.stringify(seen)).not.toMatch(/1111|2222|3333/);
+  });
+});
+
+// The keypad holds one PIN, a lock that got its keypad later can have more.
+it("asks for the PIN of user 2 on a keypad lock too", async () => {
+  const lockUsercodeService = "zwave_js.set_lock_usercode";
+  const endpoint = await mount(0, { entityId, lockUsercodeService });
+  await storage.setCredential({ entityId, pinCode: "8765" }, 2);
+  // biome-ignore lint/suspicious/noExplicitAny: inspect cluster state
+  const state = () => (endpoint.state as any).doorLock;
+  await expect.poll(() => state().requirePinForRemoteOperation).toBe(true);
+  await expect(unlock(endpoint)).rejects.toThrow("PIN code required");
+  await expect(unlock(endpoint, bytes("1111"))).rejects.toThrow("Invalid PIN");
+  expect(calls).toEqual([]);
+  await unlock(endpoint, bytes("8765"));
+  expect(calls).toEqual([{ action: "lock.unlock", data: { code: "8765" } }]);
+
+  await storage.toggleEnabled(entityId, false, 2);
+  await unlock(endpoint);
+  expect(calls).toHaveLength(2);
+});
+
+describe("a keypad that only another bridge maps", () => {
+  const otherBridge: EntityMappingConfig = {
+    entityId,
+    lockUsercodeService: "zwave_js.set_lock_usercode",
+    lockUsercodeSlot: 4,
+  };
+  let keypadCalls: unknown[];
+
+  beforeEach(() => {
+    env.set(BridgeStorage, {
+      bridges: [{ id: "a" }, { id: "b" }],
+    } as unknown as BridgeStorage);
+    env.set(EntityMappingStorage, {
+      getMapping: (bridgeId: string) =>
+        bridgeId === "b" ? otherBridge : undefined,
+    } as unknown as EntityMappingStorage);
+    keypadCalls = [];
+    keypadCall = async (service, data) => {
+      keypadCalls.push([service, data]);
+    };
+  });
+
+  it.each([
+    ["clearUser", { userIndex: 1 }],
+    ["clearUser", { userIndex: 0xfffe }],
+    ["clearCredential", { credential: null }],
+  ])("%s with %j clears it, or keeps the PIN", async (command, request) => {
+    const endpoint = await mount();
+    await storage.setCredential({ entityId, pinCode: "4321" });
+    const works = keypadCall;
+    keypadCall = async () => {
+      throw new Error("lock said no");
+    };
+    await expect(invoke(endpoint, command, request)).rejects.toThrow(
+      "Could not clear the PIN on the lock",
+    );
+    expect(storage.getSlots(entityId)).toEqual([1]);
+    expect(await stored("lockUserChange")).toEqual([]);
+
+    keypadCall = works;
+    await invoke(endpoint, command, request);
+    expect(keypadCalls).toEqual([["clear_lock_usercode", { code_slot: 4 }]]);
+    expect(storage.getSlots(entityId)).toEqual([]);
+  });
+
+  it("gets a new PIN of user 1, and only that one", async () => {
+    const endpoint = await mount();
+    const add = (slot: number, pinCode: string) =>
+      invoke(endpoint, "setCredential", {
+        operationType: DoorLock.DataOperationType.Add,
+        credential: {
+          credentialType: DoorLock.CredentialType.Pin,
+          credentialIndex: slot,
+        },
+        credentialData: bytes(pinCode),
+        userIndex: slot,
+        userStatus: null,
+        userType: null,
+      });
+    await add(1, "4321");
+    await add(2, "8765");
+    expect(storage.getSlots(entityId)).toEqual([1, 2]);
+    await invoke(endpoint, "clearUser", { userIndex: 2 });
+    expect(keypadCalls).toEqual([
+      ["set_lock_usercode", { code_slot: 4, usercode: "4321" }],
+    ]);
+    // a keypad code cannot be switched off
+    await expect(
+      invoke(endpoint, "setUser", {
+        operationType: DoorLock.DataOperationType.Modify,
+        userIndex: 1,
+        userName: null,
+        userUniqueId: null,
+        userStatus: DoorLock.UserStatus.OccupiedDisabled,
+        userType: null,
+        credentialRule: null,
+      }),
+    ).rejects.toThrow("cannot be disabled");
   });
 });

@@ -7,7 +7,7 @@ Alexa, follow this guide to address common problems.
 
 Open **Health & Diagnostics** in the HAMH web UI. The **Network Diagnostics** card lists every network interface, shows which one mDNS is bound to, and runs automated checks that flag the most common problems (for example a configured mDNS interface that does not exist) with a direct hint on what to change. It is the fastest way to see what your bridge is actually advertising before you touch any settings.
 
-HAMH logs the same warnings at startup, so the add-on log is a good second place to look. The **Controller Health** card on the same page shows each connected controller and whether its link has gone stale.
+HAMH also logs the main mDNS warnings at startup, so the add-on log is a good second place to look. The **Controller Health** card on the same page shows each connected controller and whether its link has gone stale.
 
 :::
 

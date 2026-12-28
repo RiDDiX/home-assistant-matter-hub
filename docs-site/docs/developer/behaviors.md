@@ -9,7 +9,7 @@ Behaviors are modular components that implement Matter clusters and map Home Ass
 - Each endpoint is built by combining device types and behaviors, e.g.:
 
 ```ts
-const LightEndpointType = LightDevice.with(
+const LightEndpointType = DimmableLightDevice.with(
   BasicInformationServer,
   IdentifyServer,
   HomeAssistantEntityBehavior,
@@ -24,11 +24,12 @@ const LightEndpointType = LightDevice.with(
 - Behaviors are configured by passing options or callbacks (e.g., for state getters/setters).
 - Example:
 ```ts
-const InputButtonOnOffServer = OnOffServer({
+const InputButtonOnOffServer = PlugOnOffServer({
   isOn: () => false,
   turnOn: () => ({ action: "input_button.press" }),
   turnOff: null,
-}).with(["Lighting"]);
+  momentary: true,
+});
 ```
 - Custom behaviors can be created for new device types or clusters.
 
@@ -44,27 +45,29 @@ Below is a short example of how to implement a custom OnOffServer behavior, foll
 import { OnOffServer } from "@matter/main/behaviors";
 
 // Custom implementation for the OnOffServer behavior
-export class CustomOnOffServer extends OnOffServer {
-  
-  override initialize() {
+export class CustomOnOffServer extends OnOffServer.with("Lighting") {
+  override async initialize() {
+    await super.initialize();
     // Init the behavior
     this.state.onOff = true;
   }
 
   override on() {
     // device was turned on via matter
+    return super.on(); // sets onOff
   }
-  
+
   override off() {
     // device was turned off via matter
+    return super.off(); // sets onOff
   }
 }
 
 // Usage with a device type
-const MockSwitchEndpointType = SwitchDevice.with(
+const MockSwitchEndpointType = OnOffPlugInUnitDevice.with(
   BasicInformationServer,
   IdentifyServer,
-  CustomOnOffServer.with(["Lighting"]),
+  CustomOnOffServer,
 );
 ```
 

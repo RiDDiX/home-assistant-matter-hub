@@ -13,7 +13,7 @@
 [![License](https://img.shields.io/github/license/RiDDiX/home-assistant-matter-hub)](LICENSE)
 [![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/RiDDiX/badge.svg)](https://hub.xerj.org/contributors/RiDDiX.html)
 
-[📖 Documentation](https://riddix.github.io/home-assistant-matter-hub) • [� Discord](https://discord.gg/Kubv7sSGyW) • [�🐛 Report Bug](https://github.com/RiDDiX/home-assistant-matter-hub/issues/new?labels=bug) • [💡 Request Feature](https://github.com/RiDDiX/home-assistant-matter-hub/issues/new?labels=enhancement)
+[📖 Documentation](https://riddix.github.io/home-assistant-matter-hub) • [Discord](https://discord.gg/Kubv7sSGyW) • [🐛 Report Bug](https://github.com/RiDDiX/home-assistant-matter-hub/issues/new?labels=bug) • [💡 Request Feature](https://github.com/RiDDiX/home-assistant-matter-hub/issues/new?labels=enhancement)
 
 </div>
 
@@ -38,15 +38,25 @@ of port forwarding etc.
 
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
-| **Stable** | `main` | v2.1.2 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.2.0-alpha.1050 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Stable** | `main` | v2.2.0 | Production-ready, recommended for most users |
+| **Alpha** | `alpha` | v2.3.0-alpha.1057 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
 
 - **Most users**: Use **Stable** (`main` branch) - thoroughly tested
-- **Early adopters**: Use **Alpha** (`alpha` branch) - gets every fix and feature first, see Alpha Features below
+- **Early adopters**: Use **Alpha** (`alpha` branch) - currently level with Stable until the next pre-release lands
 - **Developers/Testers**: Use **Testing** (`testing` branch) - bleeding edge, expect breakage
+
+### Read this before updating to v2.2.0
+
+Most setups have nothing to do: pairings, mappings and lock PINs stay as they are, in the add-on as well as in Docker and standalone. Check these points if you use one of them:
+
+- **Restoring a HAMH backup**: a restore now replaces the entity mappings of each restored bridge, and a backup without mappings clears them. Before, both sets were merged. To [keep your current mappings](https://riddix.github.io/home-assistant-matter-hub/faq#how-do-i-keep-my-entity-mappings-during-a-restore), upload the file and uncheck **Include entity mappings**.
+- **Door Lock mapping on something that is not a lock**: it is ignored now, and the log shows a warning. The device goes back to its default type, so your controller may show it as a different device and you may have to assign its room again.
+- **Flow sensors** in `m³/min`, `m³/s`, `L/s`, `mL/s`, `ft³/h`, `ft³/min`, `gal/h` or `gal/d`: they were read as `m³/h` and now show the correct, different value. Check automations in your controller that use them.
+- **Robot vacuums with both custom service areas and the Home Assistant area mapping**: your controller now shows the custom areas. Check automations and scenes that clean a room. See [Custom Service Areas](https://riddix.github.io/home-assistant-matter-hub/devices/robot-vacuum#custom-service-areas).
+- **Locks with `lockUsercodeService`**: saving or deleting a PIN on the **Lock Credentials** page now also changes the code on the keypad of the lock. See [Programming the physical lock](https://riddix.github.io/home-assistant-matter-hub/devices/lock#programming-the-physical-lock-opt-in).
 
 ### Read this before updating to v2.1.1
 
@@ -81,12 +91,66 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 ## 🎉 What's New
 
 <details>
-<summary><strong>📦 Stable Features (v2.1.2)</strong> - Click to expand</summary>
+<summary><strong>📦 Stable Features (v2.2.0)</strong> - Click to expand</summary>
 
-**New in v2.1.2:**
+**New in v2.2.0:**
+- **Several PINs per lock**: controllers that support it can set up to ten users with one PIN each on a lock whose PIN is kept by HAMH. The Lock Credentials page lists these PINs and can disable or delete each one. Any paired controller can remove a user or PIN, and a PIN that is already in use on the lock is rejected. Locks that program a keypad slot keep one PIN. See [Several PINs](https://riddix.github.io/home-assistant-matter-hub/devices/lock#several-pins) ([#583](https://github.com/RiDDiX/home-assistant-matter-hub/pull/583), thanks @Wheemer).
+- **Wrong code lockout**: wrong PINs that arrive at the same moment are now counted one by one, so the lockout after three wrong codes holds.
+- **Disabled lock users**: a user that a controller disables keeps its PIN, but the PIN no longer unlocks. A PIN added to that user later starts disabled too.
+- **PIN display names**: each PIN on the Lock Credentials page can get a display name, also a PIN set by a controller. The name is set or cleared without entering the PIN. It stays in HAMH; a controller reads it, cut to the Matter limit of 10 bytes, only for a PIN that has no name set by a controller. See [Several PINs](https://riddix.github.io/home-assistant-matter-hub/devices/lock#several-pins) ([#584](https://github.com/RiDDiX/home-assistant-matter-hub/pull/584), thanks @Wheemer).
+- **PIN removal**: a PIN whose removal could not be saved now stays in the list.
+- **Lock events**: a lock now sends the Matter lock operation event on every lock, unlock and unlatch, also when the change comes from Home Assistant, the keypad or the thumb turn. Before, controllers only got the new lock state. A command from a controller names that controller as the source. A lock that locks after a jam sends the event too. See [Lock events](https://riddix.github.io/home-assistant-matter-hub/devices/lock#lock-events) ([#586](https://github.com/RiDDiX/home-assistant-matter-hub/discussions/586)).
+- **Repeated thermostat mode**: an Off from a controller now reaches Home Assistant even when HA already shows the AC off, so a wrong state of an IR AC can be corrected by voice or app. With `climateForceTurnOn` a repeated mode such as Cool is passed on too. Block Off still wins. See [Forced turn on for IR ACs](https://riddix.github.io/home-assistant-matter-hub/devices/climate#forced-turn-on-for-ir-acs-opt-in) ([#572](https://github.com/RiDDiX/home-assistant-matter-hub/issues/572)).
+- **Restoring a backup replaces the mappings** on each restored bridge. An empty set clears them. To [keep your current mappings](https://riddix.github.io/home-assistant-matter-hub/faq#how-do-i-keep-my-entity-mappings-during-a-restore), uncheck **Include entity mappings** when uploading the file. HAMH checks the bridge configuration and mappings before stopping the bridge.
+- **Full backups** capture pending plugin changes. [Restore app-wide data](https://riddix.github.io/home-assistant-matter-hub/guides/plugin-system#backing-up-plugin-settings) can also recover settings for external plugins you already have installed.
+- **[Bridge imports](https://riddix.github.io/home-assistant-matter-hub/getting-started/bridge-configuration#importing-and-copying-bridges)** preserve filters that require every include rule to match. You can select bridges from older exports without IDs. Imports reject duplicate IDs. Copies keep the session age limit and both identity suffixes.
+- **Failed saves** leave your PINs, login, backup and recovery settings, and mappings intact. Clearing mappings keeps saved device identities and refreshes the bridge. Importing a mapping profile writes the changes in one batch.
+- **Force Sync** sends all current states even when Auto Force Sync is off. A bridge stuck on startup no longer blocks recovery of other bridges. Entity isolation also works with older bridge IDs.
+- **Rapid commands** reach Home Assistant individually, including button presses, toggles, volume steps and track skips.
+- **Bridge setup** counts buttons, input buttons, lawn mowers, remotes and sirens in area totals. After enabling [Server Mode for a vacuum](https://riddix.github.io/home-assistant-matter-hub/devices/robot-vacuum#how-to-enable-server-mode), you can choose when to restart HAMH.
+- **Restoring a backup warns about skipped pairings**: if a bridge already exists and **Overwrite existing bridges** is off, or the backup has no Matter identity for it, HAMH now names the bridge and what to do. See [Switching between Stable and Alpha](https://riddix.github.io/home-assistant-matter-hub/faq#i-switched-from-alpha-to-stable-or-vice-versa-and-lost-all-my-devices--custom-names) ([#572](https://github.com/RiDDiX/home-assistant-matter-hub/issues/572)).
+- **Backups** no longer contain the storage lock files of the running app, and a restore ignores them in older backups. A restored lock could keep a bridge from starting.
+- **Fans**: an Off from a controller reaches Home Assistant even when HA already shows the fan off. Setting a speed on a fan that is off no longer ends at another speed, and with `fanSliderDebounceMs` an Off is no longer lost.
+- **Lights with `assumed_state`** get a brightness sent even when HA already shows it.
+- **Lock PINs from controllers**: a PIN that is already in use or a slot that is taken now reaches the controller as that error instead of a failed command, and saving an unchanged PIN works next to an old duplicate ([#588](https://github.com/RiDDiX/home-assistant-matter-hub/pull/588), thanks @Wheemer).
+- **Locks with `lockUsercodeService`**: saving or deleting a PIN on the **Lock Credentials** page now also sets or clears the code on the keypad. Such a PIN can no longer be switched off, delete it instead. When not every keypad of a lock took the PIN, the error says that the keypads written before the failure no longer hold the old PIN. See [Programming the physical lock](https://riddix.github.io/home-assistant-matter-hub/devices/lock#programming-the-physical-lock-opt-in).
+- **Lock PINs** no longer end up in the log when Home Assistant repeats them in an error message. **Add credential** no longer replaces a PIN that is already there.
+- **Covers**: moving the slider back to the current position while the cover moves is sent to Home Assistant. Covers with only tilt get one command for open and close instead of two. A cover that turns unavailable keeps its last position.
+- **Device names in the web UI**: cards, lists and the network map show the Home Assistant entity name with the device name and area next to it. A custom name from the entity mapping still comes first. The name sent to Matter stays the same, so nothing is renamed in your controller ([#580](https://github.com/RiDDiX/home-assistant-matter-hub/issues/580), [#589](https://github.com/RiDDiX/home-assistant-matter-hub/issues/589)).
+- **Search** on the devices page also finds entity ID, device name and area.
+- **Failed devices** that HAMH isolated are listed with their real entity ID.
+- **Anonymized diagnostic export**: entity IDs are now masked in the endpoint list, the failure reasons and the logs too, and so are controller labels. Room names can still appear in log lines.
+- **Covers with an unknown position**: a position outside 0 to 100, like the `-1` that Shelly Gen1 covers report until they are calibrated, now counts as unknown. The cover shows fully open or fully closed from its state instead of closed. Covers exposed as a light read the same axis they move ([#591](https://github.com/RiDDiX/home-assistant-matter-hub/pull/591), thanks @teemow).
+- **Apple Adaptive Temperature presets**: editing a preset in Apple Home now saves on heating-only and cooling-only thermostats ([#592](https://github.com/RiDDiX/home-assistant-matter-hub/pull/592), thanks @grgar).
+- **Fans**: a percentage from Home Assistant outside 0 to 100 or with decimals is rounded and clamped, so the percentage and the speed in your controller stay in step.
+- **Security updates**: vite, npm-check-updates and the packages behind the documentation site are updated to close the open security alerts. They are build tools only, the add-on and the Docker images did not ship the affected versions.
+- **Labels page**: when you copy a second value right after the first, its checkmark now stays visible for the full two seconds.
+- **Pairing refused by a controller**: the warning about a controller that stops at the device attestation now also shows up on the log page and in the diagnostics export, and links to the docs section that explains it. UniFi Network is listed there as a suspected case ([#593](https://github.com/RiDDiX/home-assistant-matter-hub/issues/593)).
+- **Actions that need a login**: the `403` text now says where to set the login and that the Home Assistant sidebar does not need one. The plugins page shows why a request was refused, before it showed only `403 Forbidden`.
+- **Login limits** ([#594](https://github.com/RiDDiX/home-assistant-matter-hub/issues/594)): Settings now refuses a username or password with more than 256 characters, line breaks or control characters. Before, a far too long login or one with such characters could be saved and lock you out of the web UI. A login that is already saved keeps working as before.
+- **Failed loads**: the dashboard and the health page now show why loading failed. The bridge pages show that the bridges could not be loaded, before they said that the bridge was not found or opened an empty form.
+- **API**: requests without a JSON body now get a `400`, before some routes answered with a `500`.
+- **Vacuum start** ([#595](https://github.com/RiDDiX/home-assistant-matter-hub/issues/595)): a start from a controller stays on cleaning for up to 30 seconds until Home Assistant confirms it. Before, an update that still said docked put the tile back to docked while the robot was starting. Sending the robot home during that time now works too.
+- **Vacuum jobs**: stop and go home keep the running job when Home Assistant cannot be reached. A queued room that fails to start shows as skipped, and rooms that are already done stay done. Room switches refuse a start with the reason when the readiness sensor says no.
+- **Alexa and room selections**: a start from Alexa no longer cleans the rooms that were selected in Apple Home before. The Apple selection comes back after the job.
+- **Wedge Watchdog**: a controller that stays quiet is reconnected after 1 hour, then 2, then at most every 4 hours, before it was about every hour. Testers in [#287](https://github.com/RiDDiX/home-assistant-matter-hub/issues/287) no longer saw the stuck "Updating" tile on iOS 27, so most setups can leave the setting off.
+- **Door contact on locks**: a lock's entity mapping can name a door contact (`binary_sensor`). The lock then reports the open or closed door to controllers. Apple Home shows the door state and offers Lock After Closing: with a delay set there, the lock locks that long after the door closed, if the door was open since it was last locked. Unlocking without opening the door does not lock it again. Tested with Apple Home only so far. See [Door Position Sensor](https://riddix.github.io/home-assistant-matter-hub/devices/lock#door-position-sensor) ([#597](https://github.com/RiDDiX/home-assistant-matter-hub/pull/597), thanks @omerfaruk-aran).
+- **Locks** ([#597](https://github.com/RiDDiX/home-assistant-matter-hub/pull/597)): while Home Assistant reports `locking`, the lock keeps its previous state until it confirms. A jam is no longer shown as locked for a moment. After an unlock with timeout, locking again by hand more than 30 seconds later drops the timer.
+- **Removed entities**: an entity that disappears from Home Assistant reads as unreachable, also when it disappeared while the connection was down. A template or YAML reload that brings it back within 5 seconds is not shown.
+- **Entity mapping**: Door Lock can only be chosen for `lock` entities. A saved Door Lock mapping on any other entity is ignored with a warning in the log, and the device goes back to its default type. A broken saved mapping is skipped and no longer blocks the others.
+- **Custom service areas**: a robot vacuum with both custom service areas and the Home Assistant area mapping now shows the custom ones. Before, controllers showed the Home Assistant areas and selecting rooms cleaned nothing. See [Custom Service Areas](https://riddix.github.io/home-assistant-matter-hub/devices/robot-vacuum#custom-service-areas).
+- **Air purifiers**: restoring the fan speed on power on and the fan slider delay also work for a composed air purifier. The wind preset fields stay visible in the entity mapping when Air Purifier is selected.
+- **Flow sensors**: every Home Assistant flow rate unit is converted. Before, `m³/min`, `m³/s`, `L/s`, `mL/s`, `ft³/h`, `ft³/min`, `gal/h` and `gal/d` were read as `m³/h`, so those sensors now show different values.
+- **Entity mapping**: the web UI no longer asks for a bridge restart after saving a mapping, changes apply right away.
+- **API and plugins**: an unknown path under `/api` answers `404` instead of the web UI page. A plugin domain mapping also accepts `dimmable_plug_in_unit`.
+- **Add-on base image** ([#598](https://github.com/RiDDiX/home-assistant-matter-hub/pull/598)): the add-on is built on the community add-on base image 22.0.0 with Alpine 3.25, the same Alpine version as the bundled Node.js. Before, it was Alpine 3.22.
+- **Add-on start**: when the Supervisor returns no ingress port, the add-on stops with a clear error. Before, it kept running on a random port and the web UI could not be reached.
+- **Smaller images**: the npm cache is gone from the add-on and the standalone image. The add-on image takes about 130 MB less disk space.
+
+**Previously in v2.1.2:**
 - **Login set under Settings** ([#585](https://github.com/RiDDiX/home-assistant-matter-hub/issues/585)): the add-on page in the Home Assistant sidebar no longer asks for it. Before, the page asked for that login as well and could fail to load. Access by address and port still needs the login.
 
-**New in v2.1.1:**
+**Previously in v2.1.1:**
 - **Login handled by the proxy** ([#558](https://github.com/RiDDiX/home-assistant-matter-hub/issues/558)): the reverse proxy guide has a new section for a proxy that asks for its own login, such as Cloudflare Access, Authelia or Authentik. Leave the HAMH login unset, put the proxy's address in `--http-ip-whitelist` and the public name in `--http-allowed-hosts`, and there is no second HAMH login. See [Login handled by the proxy](https://riddix.github.io/home-assistant-matter-hub/guides/reverse-proxy#login-handled-by-the-proxy).
 - **Login password** ([#558](https://github.com/RiDDiX/home-assistant-matter-hub/issues/558)): Settings refuses a password that starts or ends with a space. Before, it was stored trimmed and could then never log in.
 - **Endpoint renumbering announced** ([#543](https://github.com/RiDDiX/home-assistant-matter-hub/issues/543)): an entity that disappears from Home Assistant for longer than the 5 minute grace comes back with a new endpoint number. The bridge now counts endpoint numbers in its topology check, so controllers always get a ConfigurationVersion bump for that, also when the entity returns within the 90 s settle window. Endpoint numbers of removed devices are still never given to another device.
@@ -619,7 +683,7 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 - 🪟 `device_class=window` covers no longer emit `EndProductType.Unknown` ([#312](https://github.com/RiDDiX/home-assistant-matter-hub/issues/312))
 - 🖼️ Bridge-icon existence check now uses the `/exists` endpoint instead of a HEAD probe ([#336](https://github.com/RiDDiX/home-assistant-matter-hub/issues/336))
 - 🧩 JSON editor de-duplicates `@codemirror/state` ([#345](https://github.com/RiDDiX/home-assistant-matter-hub/issues/345))
-- 🌍 Polish translation update, credited to [@MStankiewiczOfficial](https://github.com/MStankiewiczOfficial) ([#329](https://github.com/RiDDiX/home-assistant-matter-hub/pull/329))
+- 🌍 Polish translation update, credited to [@stankiewiczmichal](https://github.com/stankiewiczmichal) ([#329](https://github.com/RiDDiX/home-assistant-matter-hub/pull/329))
 - ✅ Added regression test coverage for the session-max-age parser ([#287](https://github.com/RiDDiX/home-assistant-matter-hub/issues/287))
 - ⬆️ Dependency hygiene: transitive deps flagged by Dependabot patched, `serialize-javascript` bumped to 7.0.5 in docs-site
 
@@ -715,80 +779,15 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 </details>
 
 <details>
-<summary><strong>🧪 Alpha Features (v2.2.0-alpha.x)</strong> - Click to expand</summary>
+<summary><strong>🧪 Alpha Features (v2.3.0-alpha.x)</strong> - Click to expand</summary>
 
-**v2.2.0-alpha.1050:**
-- **Vacuum start** ([#595](https://github.com/RiDDiX/home-assistant-matter-hub/issues/595)): a start from a controller stays on cleaning for up to 30 seconds until Home Assistant confirms it. Before, an update that still said docked put the tile back to docked while the robot was starting. Sending the robot home during that time now works too.
-- **Vacuum jobs**: stop and go home keep the running job when Home Assistant cannot be reached. A queued room that fails to start shows as skipped, and rooms that are already done stay done. Room switches refuse a start with the reason when the readiness sensor says no.
-- **Alexa and room selections**: a start from Alexa no longer cleans the rooms that were selected in Apple Home before. The Apple selection comes back after the job.
-- **Wedge Watchdog**: a controller that stays quiet is reconnected after 1 hour, then 2, then at most every 4 hours, before it was about every hour. Testers in [#287](https://github.com/RiDDiX/home-assistant-matter-hub/issues/287) no longer saw the stuck "Updating" tile on iOS 27, so most setups can leave the setting off.
-
-**v2.2.0-alpha.1049:**
-- **Login limits** ([#594](https://github.com/RiDDiX/home-assistant-matter-hub/issues/594)): Settings now refuses a username or password with more than 256 characters, line breaks or control characters. Before, a far too long login or one with such characters could be saved and lock you out of the web UI. A login that is already saved keeps working as before.
-- **Failed loads**: the dashboard and the health page now show why loading failed. The bridge pages show that the bridges could not be loaded, before they said that the bridge was not found or opened an empty form.
-- **API**: requests without a JSON body now get a `400`, before some routes answered with a `500`.
-
-**v2.2.0-alpha.1048:**
-- **Update notes for v2.1.1** ([#560](https://github.com/RiDDiX/home-assistant-matter-hub/discussions/560)): the notes now say who is affected, add-on users first. The new FAQ section [Do I need a login?](https://riddix.github.io/home-assistant-matter-hub/faq#do-i-need-a-login) lists when a login is needed and what happens when a Home Assistant backup is restored.
-- **Actions that need a login**: the `403` text now says where to set the login and that the Home Assistant sidebar does not need one. The plugins page shows why a request was refused, before it showed only `403 Forbidden`.
-
-**v2.2.0-alpha.1047:**
-- **Pairing refused by a controller**: the warning about a controller that stops at the device attestation now also shows up on the log page and in the diagnostics export, and links to the docs section that explains it. UniFi Network is listed there as a suspected case ([#593](https://github.com/RiDDiX/home-assistant-matter-hub/issues/593)).
-
-**v2.2.0-alpha.1046:**
-- **Security updates**: vite and the packages behind the documentation site are updated to close the open security alerts. They are build tools only, the add-on and the Docker images did not ship the affected versions.
-- **Labels page**: when you copy a second value right after the first, its checkmark now stays visible for the full two seconds.
-
-**v2.2.0-alpha.1045:**
-- **Covers with an unknown position**: a position outside 0 to 100, like the `-1` that Shelly Gen1 covers report until they are calibrated, now counts as unknown. The cover shows fully open or fully closed from its state instead of closed. Covers exposed as a light read the same axis they move ([#591](https://github.com/RiDDiX/home-assistant-matter-hub/pull/591), thanks @teemow).
-- **Apple Adaptive Temperature presets**: editing a preset in Apple Home now saves on heating-only and cooling-only thermostats ([#592](https://github.com/RiDDiX/home-assistant-matter-hub/pull/592), thanks @grgar).
-- **Fans**: a percentage from Home Assistant outside 0 to 100 or with decimals is rounded and clamped, so the percentage and the speed in your controller stay in step.
-
-**v2.2.0-alpha.1044:**
-- **Device names in the web UI**: cards, lists and the network map show the Home Assistant entity name with the device name and area next to it. A custom name from the entity mapping still comes first. The name sent to Matter stays the same, so nothing is renamed in your controller ([#580](https://github.com/RiDDiX/home-assistant-matter-hub/issues/580), [#589](https://github.com/RiDDiX/home-assistant-matter-hub/issues/589)).
-- **Search** on the devices page also finds entity ID, device name and area.
-- **Failed devices** that HAMH isolated are listed with their real entity ID.
-- **Anonymized diagnostic export**: entity IDs are now masked in the endpoint list, the failure reasons and the logs too, and so are controller labels. Room names can still appear in log lines.
-
-**v2.2.0-alpha.1043:**
-- **Locks**: a PIN added to a user that a controller disabled stays disabled. Before, that PIN unlocked the door.
-- **Locks with `lockUsercodeService`**: saving or deleting a PIN on the **Lock Credentials** page now also sets or clears the code on the keypad. Such a PIN can no longer be switched off, delete it instead. See [Programming the physical lock](https://riddix.github.io/home-assistant-matter-hub/devices/lock#programming-the-physical-lock-opt-in).
-- **Lock PINs** no longer end up in the log when Home Assistant repeats them in an error message. **Add credential** no longer replaces a PIN that is already there.
-- **Covers**: moving the slider back to the current position while the cover moves is sent to Home Assistant. Covers with only tilt get one command for open and close instead of two. A cover that turns unavailable keeps its last position.
-
-**v2.2.0-alpha.1042:**
-- **Lock PINs from controllers**: a PIN that is already in use or a slot that is taken now reaches the controller as that error instead of a failed command, and saving an unchanged PIN works next to an old duplicate ([#588](https://github.com/RiDDiX/home-assistant-matter-hub/pull/588), thanks @Wheemer).
-
-**v2.2.0-alpha.1041:**
-- **Restoring a backup warns about skipped pairings**: if a bridge already exists and **Overwrite existing bridges** is off, or the backup has no Matter identity for it, HAMH now names the bridge and what to do. See [Switching between Stable and Alpha](https://riddix.github.io/home-assistant-matter-hub/faq#i-switched-from-alpha-to-stable-or-vice-versa-and-lost-all-my-devices--custom-names) ([#572](https://github.com/RiDDiX/home-assistant-matter-hub/issues/572)).
-- **Backups** no longer contain the storage lock files of the running app, and a restore ignores them in older backups. A restored lock could keep a bridge from starting.
-- **Fans**: an Off from a controller reaches Home Assistant even when HA already shows the fan off. Setting a speed on a fan that is off no longer ends at another speed, and with `fanSliderDebounceMs` an Off is no longer lost.
-- **Lights with `assumed_state`** get a brightness sent even when HA already shows it.
-
-**v2.2.0-alpha.1040:**
-- **Restoring a backup replaces the mappings** on each restored bridge. An empty set clears them. To [keep your current mappings](https://riddix.github.io/home-assistant-matter-hub/faq#how-do-i-keep-my-entity-mappings-during-a-restore), uncheck **Include entity mappings** when uploading the file. HAMH checks the bridge configuration and mappings before stopping the bridge.
-- **Full backups** capture pending plugin changes. [Restore app-wide data](https://riddix.github.io/home-assistant-matter-hub/guides/plugin-system#backing-up-plugin-settings) can also recover settings for external plugins you already have installed.
-- **[Bridge imports](https://riddix.github.io/home-assistant-matter-hub/getting-started/bridge-configuration#importing-and-copying-bridges)** preserve filters that require every include rule to match. You can select bridges from older exports without IDs. Imports reject duplicate IDs. Copies keep the session age limit and both identity suffixes.
-- **Failed saves** leave your PINs, login, backup and recovery settings, and mappings intact. Clearing mappings keeps saved device identities and refreshes the bridge. Importing a mapping profile writes the changes in one batch.
-- **Force Sync** sends all current states even when Auto Force Sync is off. A bridge stuck on startup no longer blocks recovery of other bridges. Entity isolation also works with older bridge IDs.
-- **Rapid commands** reach Home Assistant individually, including button presses, toggles, volume steps and track skips.
-- **Bridge setup** counts buttons, input buttons, lawn mowers, remotes and sirens in area totals. After enabling [Server Mode for a vacuum](https://riddix.github.io/home-assistant-matter-hub/devices/robot-vacuum#how-to-enable-server-mode), you can choose when to restart HAMH.
-
-**v2.2.0-alpha.1039:**
-- **Repeated thermostat mode**: an Off from a controller now reaches Home Assistant even when HA already shows the AC off, so a wrong state of an IR AC can be corrected by voice or app. With `climateForceTurnOn` a repeated mode such as Cool is passed on too. Block Off still wins. See [Forced turn on for IR ACs](https://riddix.github.io/home-assistant-matter-hub/devices/climate#forced-turn-on-for-ir-acs-opt-in) ([#572](https://github.com/RiDDiX/home-assistant-matter-hub/issues/572)).
-
-**v2.2.0-alpha.1038:**
-- **Lock events**: a lock now sends the Matter lock operation event on every lock, unlock and unlatch, also when the change comes from Home Assistant, the keypad or the thumb turn. Before, controllers only got the new lock state. A command from a controller names that controller as the source. See [Lock events](https://riddix.github.io/home-assistant-matter-hub/devices/lock#lock-events) ([#586](https://github.com/RiDDiX/home-assistant-matter-hub/discussions/586)).
-
-**v2.2.0-alpha.1037:**
-- **PIN display names**: each PIN on the Lock Credentials page can get a display name, also a PIN set by a controller. The name is set or cleared without entering the PIN. It stays in HAMH; a controller reads it, cut to the Matter limit of 10 bytes, only for a PIN that has no name set by a controller. See [Several PINs](https://riddix.github.io/home-assistant-matter-hub/devices/lock#several-pins) ([#584](https://github.com/RiDDiX/home-assistant-matter-hub/pull/584), thanks @Wheemer).
-- **Login inside Home Assistant**: the web UI opened from the Home Assistant sidebar no longer asks for a login set in Settings, since Home Assistant already checks your login there. If that login locks you out, open HAMH from the sidebar and change or remove it in Settings. See [Installation](https://riddix.github.io/home-assistant-matter-hub/getting-started/installation) ([#585](https://github.com/RiDDiX/home-assistant-matter-hub/issues/585)).
-- **PIN removal**: a PIN whose removal could not be saved now stays in the list.
-
-**v2.2.0-alpha.1036:**
-- **Several PINs per lock**: controllers that support it can set up to ten users with one PIN each on a lock whose PIN is kept by HAMH. The Lock Credentials page lists these PINs and can disable or delete each one. Any paired controller can remove a user or PIN, and a PIN that is already in use on the lock is rejected. Locks that program a keypad slot keep one PIN. See [Several PINs](https://riddix.github.io/home-assistant-matter-hub/devices/lock#several-pins) ([#583](https://github.com/RiDDiX/home-assistant-matter-hub/pull/583), thanks @Wheemer).
-- **Wrong code lockout**: wrong PINs that arrive at the same moment are now counted one by one, so the lockout after three wrong codes holds.
-- **Disabled lock users**: a user that a controller disables keeps its PIN, but the PIN no longer unlocks.
+**v2.3.0-alpha.1057:**
+- **Lock events** ([#586](https://github.com/RiDDiX/home-assistant-matter-hub/discussions/586)): a lock that comes back from unavailable in a different state now reports the change to controllers. Before, no event went out. Controllers also get events for a refused or failed lock command, a jammed lock, and users or PINs a controller changes. See [Lock](https://riddix.github.io/home-assistant-matter-hub/devices/lock).
+- **Remote unlock with a PIN**: on a lock that programs a keypad slot, every enabled PIN now counts. Before, only the PIN of user 1 did, so without that one the lock could be unlocked without a PIN. If your lock now asks for a PIN, check the Lock Credentials page.
+- **Smoke and CO alarms**: alarms, a low battery, a fault and the all clear now also go out as Matter events. While Home Assistant has no reading, the last state stays. Before, an outage looked like an all clear.
+- **Buttons**: a double or triple press now sends an event for every single press, not only the total at the end.
+- **EV chargers**: more status texts are understood, such as `available`, `unplugged`, `no_ev_connected`, `suspended` and `plugged_in`. See [Mapping Blueprints](https://riddix.github.io/home-assistant-matter-hub/guides/mapping-blueprints).
+- **Plugins**: `thermostat`, `window_covering`, `occupancy_sensor` and `generic_switch` devices now report their state. Before, they were missing their main cluster. A plugin `door_lock` also sends lock events. See [Plugin System](https://riddix.github.io/home-assistant-matter-hub/guides/plugin-system).
 
 </details>
 
@@ -909,7 +908,7 @@ Matter Bridge, Multi-Fabric support, Health Monitoring, Bridge Wizard, AirQualit
 | `media_player` | Speaker, Basic Video Player for TVs | |
 | `valve` | Water Valve | |
 | `vacuum` | Robot Vacuum Cleaner | `serverMode`, `roomEntities`, `customServiceAreas`, `vacuumRoomSwitches`, `vacuumOnOff`, `batteryEntity`, `cleaningModeEntity`, `suctionLevelEntity`, `mopIntensityEntity`, `chargingStateEntity` ([#377](https://github.com/RiDDiX/home-assistant-matter-hub/issues/377)) |
-| `lawn_mower` | Robot Vacuum Cleaner, Matter has no mower type yet | Same flags as the vacuum ([#301](https://github.com/RiDDiX/home-assistant-matter-hub/issues/301)) |
+| `lawn_mower` | Robot Vacuum Cleaner, Matter has no mower type yet | `serverMode`, `batteryEntity` ([#301](https://github.com/RiDDiX/home-assistant-matter-hub/issues/301)) |
 | `water_heater` | Thermostat (heating) | Override: Matter 1.4 Water Heater (0x050F) with Boost |
 | `siren`, `remote` | On/Off Plug-in Unit | |
 | `weather` | Temperature Sensor with humidity and pressure | |
@@ -926,7 +925,7 @@ Filter rules match on these matcher types: `pattern`, `regex`, `domain`, `platfo
 
 ### Reliability & Health
 
-Configurable auto-recovery with failure timestamps in Settings, controller-compatibility warnings on each bridge page, per-entity device-health diagnostics on the health dashboard, and a warning when a bridge exposes device types its controller does not support.
+Auto-recovery you can configure in Settings, failure timestamps on the health dashboard and the bridge pages, controller-compatibility warnings on each bridge page, per-entity device-health diagnostics on the health dashboard, and a warning when a bridge exposes device types its controller does not support.
 
 ### Experimental: Camera Plugin
 
@@ -1085,6 +1084,8 @@ Migrating from the original `t0bst4r/home-assistant-matter-hub` is easy. **Your 
 
 ### Home Assistant Add-on
 
+> In the Terminal & SSH add-on since version 10.5.0 the folder `/addon_configs` is called `/app_configs`. Change the path in all commands below, `rm -rf` prints no error for a wrong path.
+
 1. **Backup your data:**
    ```bash
    cp -r /addon_configs/*_hamh /config/hamh-backup
@@ -1125,7 +1126,7 @@ ghcr.io/riddix/home-assistant-matter-hub:latest
 
 Your volume mounts stay the same - no data migration needed.
 
-> For detailed instructions, see the [full Migration Guide](https://riddix.github.io/home-assistant-matter-hub/migration-from-t0bst4r/).
+> For detailed instructions, see the [full Migration Guide](https://riddix.github.io/home-assistant-matter-hub/getting-started/migration-from-t0bst4r).
 
 ---
 
@@ -1145,7 +1146,7 @@ Newest first.
 | [@toineenzo](https://github.com/toineenzo) | 🌐 **Translator** - Dutch translation ([#503](https://github.com/RiDDiX/home-assistant-matter-hub/pull/503)) |
 | [@qbattersby](https://github.com/qbattersby) | 🤖 **Code Contributor** - LevelControl transitionTime patch for matter.js 0.17, so Google Home can dim already-on lights ([#383](https://github.com/RiDDiX/home-assistant-matter-hub/pull/383)) |
 | [@Yllelder](https://github.com/Yllelder) | 🌐 **Translator** - Spanish translation ([#314](https://github.com/RiDDiX/home-assistant-matter-hub/pull/314)) |
-| [@MStankiewiczOfficial](https://github.com/MStankiewiczOfficial) | 🌐 **Translator** - Polish translation ([#288](https://github.com/RiDDiX/home-assistant-matter-hub/pull/288), [#329](https://github.com/RiDDiX/home-assistant-matter-hub/pull/329)) |
+| [@stankiewiczmichal](https://github.com/stankiewiczmichal) | 🌐 **Translator** - Polish translation ([#288](https://github.com/RiDDiX/home-assistant-matter-hub/pull/288), [#329](https://github.com/RiDDiX/home-assistant-matter-hub/pull/329)) |
 | [@aetasoul](https://github.com/aetasoul) | 🤖 **Code Contributor** - Immediate force sync on startup to beat stale Alexa queues ([#282](https://github.com/RiDDiX/home-assistant-matter-hub/pull/282)) |
 | [@omerfaruk-aran](https://github.com/omerfaruk-aran) | 🌐 Turkish translation ([#260](https://github.com/RiDDiX/home-assistant-matter-hub/pull/260)) + 🔧 Network debugging for "No Response" issues ([#129](https://github.com/RiDDiX/home-assistant-matter-hub/issues/129)) |
 | [@gustavakerstrom](https://github.com/gustavakerstrom) | 🤖 **Code Contributor** - Custom fan speed mapping ([#226](https://github.com/RiDDiX/home-assistant-matter-hub/pull/226)), template description fix ([#215](https://github.com/RiDDiX/home-assistant-matter-hub/pull/215)) |

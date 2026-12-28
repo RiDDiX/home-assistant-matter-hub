@@ -302,7 +302,7 @@
     "addMapping": "新增對應",
     "editMapping": "編輯對應",
     "deleteMapping": "刪除對應",
-    "saved": "已為 {{entityId}} 儲存對應。請重啟橋接器以套用變更。",
+    "saved": "已為 {{entityId}} 儲存對應。",
     "saveFailed": "無法儲存對應：{{error}}",
     "deleted": "已刪除 {{entityId}} 的對應。",
     "deleteFailed": "無法刪除對應。",

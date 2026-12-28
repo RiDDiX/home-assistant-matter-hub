@@ -1025,9 +1025,10 @@ export class BridgeRegistry {
   ): void {
     const registryStates = this.registry.states;
     for (const entityId of changed ?? Object.keys(states)) {
-      // changed also names removed entities, those never were written here
       const state = states[entityId];
       if (state) registryStates[entityId] = state;
+      // changed only names an id without a state once HA removed the entity
+      else delete registryStates[entityId];
     }
   }
 

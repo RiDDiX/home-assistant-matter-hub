@@ -33,18 +33,18 @@ curl -X POST http://localhost:8482/api/plugins/install-local \
   -d '{"path": "/path/to/your/plugin"}'
 ```
 
-This creates a symlink, so changes to your plugin source apply on bridge restart. Note that locally linked plugins are not added to the internal `package.json` dependencies, they rely on the symlink persisting. This method is intended for development only.
+This creates a symlink. Once a plugin is loaded, changes to its source only apply after a restart of the app (add-on or container). A bridge restart keeps running the loaded copy. Note that locally linked plugins are not added to the internal `package.json` dependencies, they rely on the symlink persisting. This method is intended for development only.
 
-Since v2.1.1, installing, uploading or removing plugins needs a login unless the request comes through Home Assistant ingress or from an address in `--http-ip-whitelist`. Without a login these calls answer 403, so add `-u user:password` once a login is set.
+Since v2.1.1, installing, uploading, linking or removing plugins needs a login unless the request comes through Home Assistant ingress or from an address in `--http-ip-whitelist`. Without a login these calls answer 403, so add `-u user:password` once a login is set.
 
 ## Backing up plugin settings
 
 Use **Full Backup (with Identity)** or a stored backup in **Settings → Backup & Restore**. Keep the ZIP private because it can contain plaintext passwords and tokens. A **Config Backup** omits plugin settings.
 
-Since v2.2.0-alpha.1040, HAMH writes pending plugin changes before creating a full backup. When restoring, choose the options that match what you want to recover.
+Since v2.2.0, HAMH writes pending plugin changes before creating a full backup. When restoring, choose the options that match what you want to recover.
 
 - **Restore Matter identities** restores the selected bridges' plugin files, including built-in settings such as the camera configuration.
-- **Restore app-wide data** also restores external plugin settings for matching package names. Install the packages you need on the destination first. HAMH leaves the installed package list and each package's automatic startup setting unchanged. This option also restores the saved web login, app settings, lock credentials and device identities when present, and can restart all bridges.
+- **Restore app-wide data** restores the saved web login, app settings, lock credentials and device identities when present, and can restart all bridges. Since v2.2.0, full backups also contain external plugin settings, and this option restores them for matching package names. Install the packages you need on the destination first. HAMH leaves the installed package list and each package's automatic startup setting unchanged. Earlier versions, including Stable up to v2.1.2, do not back up these settings.
 
 ## Writing a Plugin
 
@@ -76,8 +76,8 @@ The `hamhPluginApiVersion` field declares which plugin API version your plugin t
 
 ```javascript
 export default class MyPlugin {
-  readonly name = "hamh-plugin-my-plugin";
-  readonly version = "1.0.0";
+  name = "hamh-plugin-my-plugin";
+  version = "1.0.0";
 
   async onStart(context) {
     await context.registerDevice({
@@ -120,6 +120,7 @@ The `context` object passed to `onStart` provides:
 - **`storage`**, Persistent key-value store (survives restarts)
 - **`log`**, Scoped logger (`info`, `warn`, `error`, `debug`)
 - **`bridgeId`**, ID of the bridge this plugin is attached to
+- **`homeAssistant`**, The bridge's Home Assistant connection (`url` and `accessToken`), can be undefined
 
 ### Supported Device Types
 
@@ -146,6 +147,8 @@ The `context` object passed to `onStart` provides:
 | `window_covering` | Window Covering (0x0202) |
 | `generic_switch` | Generic Switch (0x000F) |
 | `water_leak_detector` | Water Leak Detector (0x0043) |
+
+Up to v2.3.0-alpha.1056 `occupancy_sensor`, `thermostat`, `window_covering` and `generic_switch` mounted without their main cluster and could not report anything. Now `thermostat` supports heating and cooling, `window_covering` supports lift with a position, and `generic_switch` turns `currentPosition` 1 and 0 into press events. A `lockState` that the plugin pushes to a `door_lock` also goes out as a lock operation event.
 
 ### Custom endpoints (advanced)
 
@@ -183,6 +186,8 @@ A built-in plugin registers no devices until it is actually configured: the came
 | `cameras` | Camera entity ids, comma-separated, e.g. `camera.front,camera.garage`. This is the only field you need to set. Copy the ids from HA as they are, an id HA can't accept (uppercase, a hyphen) is skipped with a warning. |
 | `haUrl` | Optional. Leave empty to reuse the bridge's Home Assistant connection. Only set it to point at a different HA. |
 | `haToken` | Optional. Leave empty to reuse the bridge's connection, or set a long-lived token to match a custom `haUrl`. |
+| `sensorWidth` / `sensorHeight` | Optional. Video sensor size in pixels reported to controllers. Default 1920 and 1080. |
+| `maxFps` | Optional. Maximum frame rate reported to controllers. Default 30. |
 
 Plugin config is stored per bridge, so set the cameras on each bridge that should expose them. Upgrading from a build before this split resets the config once, so re-enter the cameras after updating.
 
@@ -335,7 +340,7 @@ async onStart(context) {
 }
 ```
 
-The `matterDeviceType` must be one of the [Supported Device Types](#supported-device-types). Plugin domain mappings are checked after user-configured overrides but before the built-in domain table, they only apply to domains that HAMH does not already handle.
+The `matterDeviceType` must be one of the [Supported Device Types](#supported-device-types). Since v2.2.0 `dimmable_plug_in_unit` works here too, older versions need `dimmable_plugin_unit` in a domain mapping. Plugin domain mappings are checked after user-configured overrides but before the built-in domain table, they only apply to domains that HAMH does not already handle. Since v2.2.0 `door_lock` is refused here, it only works for `lock` entities.
 
 If multiple plugins register the same domain, the last one wins (a warning is logged).
 
@@ -376,7 +381,8 @@ The bridge continues running even if a plugin fails. See `examples/hamh-plugin-b
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/api/plugins` | GET | List installed packages and active plugins per bridge |
+| `/api/plugins` | GET | List plugins per bridge |
+| `/api/plugins/installed` | GET | List installed packages |
 | `/api/plugins/install` | POST | Install from npm (`{ packageName }`) |
 | `/api/plugins/upload` | POST | Install from uploaded `.tgz` (binary body) |
 | `/api/plugins/install-local` | POST | Link local folder (`{ path }`) |

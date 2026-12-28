@@ -117,6 +117,34 @@ describe("pushing the last state again", () => {
   });
 });
 
+describe("an entity Home Assistant removed", () => {
+  it("goes unavailable and keeps its last attributes", async () => {
+    const last = { ...state("open"), attributes: { friendly_name: "Blind" } };
+    const seen: HomeAssistantEntityState[] = [];
+    const endpoint = {
+      construction: { ready: Promise.resolve() },
+      stateOf: () => ({ entity: { state: last } }),
+      setStateOf: async (
+        _: unknown,
+        patch: { entity: { state: HomeAssistantEntityState } },
+      ) => {
+        seen.push(patch.entity.state);
+      },
+      // biome-ignore lint/suspicious/noExplicitAny: endpoint stub
+    } as any;
+
+    await updateEntityState(endpoint, {} as HomeAssistantEntityState);
+
+    expect(seen).toEqual([
+      {
+        ...last,
+        state: "unavailable",
+        last_updated: expect.not.stringMatching(last.last_updated),
+      },
+    ]);
+  });
+});
+
 describe("warnOnFailedUpdate", () => {
   afterEach(() => {
     vi.restoreAllMocks();

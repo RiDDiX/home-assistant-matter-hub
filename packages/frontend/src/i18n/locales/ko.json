@@ -315,7 +315,7 @@
     "addMapping": "매핑 추가",
     "editMapping": "매핑 편집",
     "deleteMapping": "매핑 삭제",
-    "saved": "{{entityId}}의 매핑을 저장했습니다. 변경 사항을 적용하려면 브리지를 재시작하세요.",
+    "saved": "{{entityId}}의 매핑을 저장했습니다.",
     "saveFailed": "매핑을 저장하지 못했습니다: {{error}}",
     "deleted": "{{entityId}}의 매핑을 삭제했습니다.",
     "deleteFailed": "매핑을 삭제하지 못했습니다.",

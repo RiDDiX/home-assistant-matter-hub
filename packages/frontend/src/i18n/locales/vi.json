@@ -315,7 +315,7 @@
     "addMapping": "Thêm ánh xạ",
     "editMapping": "Sửa ánh xạ",
     "deleteMapping": "Xóa ánh xạ",
-    "saved": "Đã lưu ánh xạ cho {{entityId}}. Khởi động lại bridge để áp dụng thay đổi.",
+    "saved": "Đã lưu ánh xạ cho {{entityId}}.",
     "saveFailed": "Không thể lưu ánh xạ: {{error}}",
     "deleted": "Đã xóa ánh xạ cho {{entityId}}.",
     "deleteFailed": "Không thể xóa ánh xạ.",

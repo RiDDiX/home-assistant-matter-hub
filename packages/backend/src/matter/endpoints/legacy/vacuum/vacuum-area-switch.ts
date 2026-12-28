@@ -11,7 +11,10 @@ import { HomeAssistantEntityBehavior } from "../../../behaviors/home-assistant-e
 import { IdentifyServer } from "../../../behaviors/identify-server.js";
 import { PlugOnOffServer } from "../../../behaviors/on-off-server.js";
 import { EntityEndpoint } from "../../entity-endpoint.js";
-import { updateEntityState } from "../../update-entity-state.js";
+import {
+  stateOrRemoved,
+  updateEntityState,
+} from "../../update-entity-state.js";
 import { getVacuumStartError } from "./behaviors/vacuum-readiness.js";
 import {
   dispatchRoomClean,
@@ -117,6 +120,8 @@ export class VacuumAreaSwitchEndpoint extends EntityEndpoint {
     );
   }
 
+  private reported = false;
+
   private constructor(
     type: EndpointType,
     entityId: string,
@@ -132,7 +137,9 @@ export class VacuumAreaSwitchEndpoint extends EntityEndpoint {
   }
 
   async updateStates(states: HomeAssistantStates): Promise<void> {
-    const state = states[this.entityId];
+    const state = stateOrRemoved(states, this.entityId, this.reported);
+    // a removal goes out once
+    this.reported = states[this.entityId] !== undefined;
     if (!state) return;
     await updateEntityState(this, state);
   }

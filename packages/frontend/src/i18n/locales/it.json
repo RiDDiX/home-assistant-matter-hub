@@ -233,7 +233,7 @@
     "addMapping": "Aggiungi mappatura",
     "editMapping": "Modifica mappatura",
     "deleteMapping": "Elimina mappatura",
-    "saved": "Mappatura salvata per {{entityId}}. Riavvia il bridge per applicare le modifiche.",
+    "saved": "Mappatura salvata per {{entityId}}.",
     "saveFailed": "Impossibile salvare la mappatura: {{error}}",
     "deleted": "Mappatura eliminata per {{entityId}}.",
     "deleteFailed": "Impossibile eliminare la mappatura.",

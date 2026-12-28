@@ -267,7 +267,7 @@
     "addMapping": "マッピングを追加",
     "editMapping": "マッピングを編集",
     "deleteMapping": "マッピングを削除",
-    "saved": "{{entityId}} のマッピングが保存されました。変更を保存するためにブリッジを再起動してください。",
+    "saved": "{{entityId}} のマッピングが保存されました。",
     "saveFailed": "マッピングの保存に失敗しました：{{error}}",
     "deleted": "{{entityId}} のマッピングが削除されました。",
     "deleteFailed": "マッピングの削除に失敗しました。",

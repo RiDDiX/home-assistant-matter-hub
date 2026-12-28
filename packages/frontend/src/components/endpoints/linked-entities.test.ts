@@ -7,11 +7,13 @@ describe("linkedEntities", () => {
       linkedEntities({
         batteryEntity: "sensor.battery",
         powerEntity: "",
+        doorPositionEntity: "binary_sensor.front_door",
         matterDeviceType: "on_off_light",
         roomEntities: ["button.kitchen", "button.hall"],
       }),
     ).toEqual([
       { field: "batteryEntity", entity: "sensor.battery" },
+      { field: "doorPositionEntity", entity: "binary_sensor.front_door" },
       { field: "roomEntities", entity: "button.kitchen, button.hall" },
     ]);
   });

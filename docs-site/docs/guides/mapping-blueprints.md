@@ -163,8 +163,8 @@ Only pick this on a controller that knows the type (Google Home lists 0x0511, th
 Home Assistant has no charger convention, so an EVSE is mapped by hand. Set the Matter device type to **EV Charger (EVSE)** on the charger's **status** entity (a `sensor` or `switch` whose state reads like `charging`, `connected`, `not connected`, `error`, ...). The status keyword drives the Matter EnergyEvse state:
 
 - `charging` -> plugged in and charging
-- `connected` / `ready` / `awaiting` / `completed` / `paused` / `sleeping` -> plugged in, idle
-- `not connected` / `disconnected` / `no vehicle` -> unplugged
+- `connected` / `plugged in` / `ready` / `awaiting` / `completed` / `paused` / `suspended` / `sleeping` -> plugged in, idle
+- `not connected` / `disconnected` / `unplugged` / `no vehicle` / `no_ev_connected` / `available` -> unplugged
 - `error` / `fault` -> fault
 - anything else (incl. `unknown` / `unavailable`) -> reported unknown, charging left disabled
 
@@ -230,10 +230,12 @@ Maps a vacuum with room-specific cleaning buttons and a cleaning mode selector.
 
 ```json
 {
-  "entityId": "vacuum.valetudo_robot",
-  "valetudoIdentifier": "valetudo_robot"
+  "entityId": "vacuum.valetudo_gentlefinishedspider",
+  "valetudoIdentifier": "GentleFinishedSpider"
 }
 ```
+
+`valetudoIdentifier` is the MQTT identifier shown in Valetudo. It is only needed when it differs from the part after `vacuum.valetudo_`, for example in upper and lower case.
 
 ### Vacuum with Suction Change While Cleaning
 
@@ -274,6 +276,19 @@ Exposes the lock without PIN codes, so controllers skip the access code setup.
 
 ---
 
+## Door Lock with Door Contact
+
+New in v2.2.0, not in Stable up to v2.1.2. Reports the open or closed door on the lock. The contact must be a `binary_sensor`.
+
+```json
+{
+  "entityId": "lock.front_door",
+  "doorPositionEntity": "binary_sensor.front_door_contact"
+}
+```
+
+---
+
 ## Cover with Swapped Open/Close
 
 For covers that move the wrong way on open and close. Swaps only the open and close commands, the percentage stays unchanged.
@@ -304,8 +319,8 @@ For covers that stop instead of reversing when they get open/close while moving 
 
 You can export and import mapping configurations as profiles via the HAMH UI or API:
 
-1. **Export:** Go to Bridge Settings → Export Mapping Profile
-2. **Import:** Go to Bridge Settings → Import Mapping Profile → Select entities to apply
+1. **Export:** Open the bridge → **Entity Mappings** → **Export**
+2. **Import:** Open the bridge → **Entity Mappings** → **Import** → Select entities to apply
 
 A mapping profile bundles multiple entity mappings into a single JSON file that can be shared between installations.
 
@@ -318,18 +333,18 @@ A mapping profile bundles multiple entity mappings into a single JSON file that 
   "description": "Mappings for all devices",
   "author": "username",
   "createdAt": "2025-01-01T00:00:00Z",
-  "domains": ["sensor", "fan", "vacuum", "switch"],
-  "entryCount": 4,
+  "domains": ["sensor", "fan"],
+  "entryCount": 2,
   "entries": [
     {
       "domain": "sensor",
-      "entityIdPattern": "sensor.*_temperature",
-      "humidityEntity": "sensor.*_humidity",
-      "pressureEntity": "sensor.*_pressure"
+      "entityIdPattern": "sensor.living_room_temperature",
+      "humidityEntity": "sensor.living_room_humidity",
+      "pressureEntity": "sensor.living_room_pressure"
     },
     {
       "domain": "fan",
-      "entityIdPattern": "fan.air_purifier*",
+      "entityIdPattern": "fan.air_purifier",
       "matterDeviceType": "air_purifier",
       "temperatureEntity": "sensor.air_purifier_temperature"
     }
@@ -338,5 +353,5 @@ A mapping profile bundles multiple entity mappings into a single JSON file that 
 ```
 
 :::tip
-Entity ID patterns in profiles use glob-style matching. Use `*` to match any characters within the entity ID.
+`entityIdPattern` takes a full entity ID, no wildcards. If the bridge does not have that entity, the entry goes to the bridge's only entity of the same domain. With none or several of them, it is skipped. Companion entity IDs like `humidityEntity` are copied as written, so adjust them to your setup.
 :::

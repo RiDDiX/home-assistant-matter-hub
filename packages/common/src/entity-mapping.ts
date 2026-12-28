@@ -65,6 +65,14 @@ export interface ComposedSubEntity {
   readonly matterDeviceType?: MatterDeviceType;
 }
 
+/** The lock endpoint reads lock states and calls lock actions on its entity. */
+export function fitsDeviceType(
+  entityId: string,
+  matterDeviceType: string | undefined,
+): boolean {
+  return matterDeviceType !== "door_lock" || entityId.startsWith("lock.");
+}
+
 export type ClimateAutoMode = "heat" | "cool";
 
 export interface FanWindPresets {
@@ -196,6 +204,8 @@ export interface EntityMappingConfig {
    * the features at pairing, re-pair after changing it. Default: false.
    */
   readonly lockWithoutPin?: boolean;
+  /** Binary sensor that reports physical door position independently of the lock state. */
+  readonly doorPositionEntity?: string;
   /**
    * Optional: HA service that programs a usercode on the physical lock when a
    * controller sets or clears the PIN credential, e.g.
@@ -552,6 +562,7 @@ export interface EntityMappingRequest {
   readonly roomEntities?: string[];
   readonly disableLockPin?: boolean;
   readonly lockWithoutPin?: boolean;
+  readonly doorPositionEntity?: string;
   readonly lockUsercodeService?: string;
   readonly lockUsercodeSlot?: number;
   readonly lockPinMinLength?: number;
@@ -1029,7 +1040,7 @@ export const matterDeviceTypeControllerSupport: Record<
     smartthings: "yes",
   },
   occupancy_sensor: {
-    apple: "partial",
+    apple: "yes",
     google: "yes",
     alexa: "yes",
     aqara: "yes",
@@ -1098,7 +1109,7 @@ export const matterDeviceTypeControllerSupport: Record<
     note: "Matter 1.4 Water Heater (0x050F) with WaterHeaterManagement Boost/CancelBoost. Aqara and SmartThings list it.",
   },
   generic_switch: {
-    apple: "partial",
+    apple: "yes",
     google: "no",
     alexa: "yes",
     aqara: "yes",

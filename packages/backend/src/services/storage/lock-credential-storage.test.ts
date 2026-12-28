@@ -125,8 +125,8 @@ describe("LockCredentialStorage.setCredential", () => {
     const indexOf = (slot: number) =>
       storage.getCredential("lock.front", slot)?.credentialIndex ?? slot;
     expect(indexOf(1)).not.toBe(indexOf(2));
-    expect(await storage.verifyPin("lock.front", "1111")).toBe(true);
-    expect(await storage.verifyPin("lock.front", "2222")).toBe(true);
+    expect(await storage.verifyPin("lock.front", "1111")).toBeDefined();
+    expect(await storage.verifyPin("lock.front", "2222")).toBeDefined();
   });
 });
 
@@ -146,9 +146,9 @@ describe("LockCredentialStorage slots", () => {
     for (const slot of slots) {
       expect(
         await reloaded.storage.verifyPin(entityId, String(4100 + slot)),
-      ).toBe(true);
+      ).toBe(slot);
     }
-    expect(await reloaded.storage.verifyPin(entityId, "4099")).toBe(false);
+    expect(await reloaded.storage.verifyPin(entityId, "4099")).toBeUndefined();
   }, 20000);
 
   it("preserves an existing slot through save, reload, and removal of slot 2", async () => {
@@ -163,11 +163,11 @@ describe("LockCredentialStorage slots", () => {
     await storage.setCredential({ entityId, pinCode: "5678" }, 2);
     const reloaded = await load(written.at(-1));
     expect(reloaded.storage.getSlots(entityId)).toEqual([1, 2]);
-    expect(await reloaded.storage.verifyPin(entityId, "1234")).toBe(true);
-    expect(await reloaded.storage.verifyPin(entityId, "5678")).toBe(true);
+    expect(await reloaded.storage.verifyPin(entityId, "1234")).toBeDefined();
+    expect(await reloaded.storage.verifyPin(entityId, "5678")).toBeDefined();
     await reloaded.storage.deleteCredential(entityId, 2);
-    expect(await reloaded.storage.verifyPin(entityId, "1234")).toBe(true);
-    expect(await reloaded.storage.verifyPin(entityId, "5678")).toBe(false);
+    expect(await reloaded.storage.verifyPin(entityId, "1234")).toBeDefined();
+    expect(await reloaded.storage.verifyPin(entityId, "5678")).toBeUndefined();
   });
 });
 
@@ -212,16 +212,8 @@ describe("LockCredentialStorage slot bounds", () => {
     await storage.setCredential({ entityId: "lock.front", pinCode: "2222" }, 2);
     await storage.toggleEnabled("lock.front", false, 2);
     expect(storage.getCredential("lock.front")?.enabled).toBe(true);
-    expect(await storage.verifyPin("lock.front", "2222")).toBe(false);
+    expect(await storage.verifyPin("lock.front", "2222")).toBeUndefined();
     expect(await storage.matchingSlots("lock.front", "2222")).toEqual([2]);
-  });
-
-  it("ignores a PIN beyond the capacity", async () => {
-    const { storage } = await load({ version: 3, credentials: [] });
-    await storage.setCredential({ entityId: "lock.front", pinCode: "2222" }, 2);
-    expect(storage.hasCredential("lock.front", 1)).toBe(false);
-    expect(await storage.verifyPin("lock.front", "2222", 1)).toBe(false);
-    expect(storage.hasCredential("lock.front")).toBe(true);
   });
 
   it("runs exclusive calls one after the other, past a failure", async () => {

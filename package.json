@@ -5,7 +5,7 @@
   "type": "module",
   "packageManager": "pnpm@10.33.0",
   "engines": {
-    "node": "24"
+    "node": "^24.15.0"
   },
   "scripts": {
     "cleanup": "pnpm -r run cleanup && pnpm run cleanup:root",
@@ -45,22 +45,20 @@
       "yaml@>=2.0.0 <2.8.3": "^2.8.3",
       "yaml@<2.0.0": "^1.10.3",
       "@codemirror/state": "6.6.0",
-      "brace-expansion@>=4.0.0 <5.0.9": "^5.0.9",
       "fast-uri@<3.1.9": "^3.1.9",
       "qs@<6.16.1": "^6.16.1",
       "markdown-it@<14.3.3": "^14.3.3",
       "esbuild@<0.28.1": "^0.28.1",
       "js-yaml@<4.3.1": "^4.3.1",
       "@babel/core@<7.29.6": "^7.29.6",
-      "postcss@<8.5.23": "^8.5.23",
       "browserslist@<4.28.7": "^4.28.7",
-      "baseline-browser-mapping@<2.11.0": "^2.11.0",
       "fast-copy@>=3.0.0 <3.1.0": "^3.1.0",
       "source-map-js@<1.2.2": "^1.2.2",
       "proxy-addr@<2.0.8": "^2.0.8",
       "body-parser@>=2.0.0 <2.4.0": "^2.4.0",
       "semver@>=6.0.0 <6.3.2": "^6.3.2",
-      "semver@>=7.0.0 <7.8.6": "^7.8.6"
+      "semver@>=7.0.0 <7.8.6": "^7.8.6",
+      "parse5@>=7.0.0 <8.1.1": "^8.1.1"
     }
   },
   "devDependencies": {
@@ -74,7 +72,7 @@
     "conventional-changelog-conventionalcommits": "^9.3.1",
     "esbuild": "^0.28.1",
     "esbuild-plugin-noexternal": "^0.1.6",
-    "npm-check-updates": "^21.0.2",
+    "npm-check-updates": "^23.1.0",
     "rimraf": "^6.1.4",
     "semantic-release": "^25.0.3",
     "tsx": "^4.21.0",

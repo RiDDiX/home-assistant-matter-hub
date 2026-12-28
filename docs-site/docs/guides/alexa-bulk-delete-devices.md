@@ -91,5 +91,5 @@ The console will log each device name and the HTTP status code (`200` = success)
 
 ## Credits
 
-This method was originally shared by [rPraml](https://gist.github.com/rPraml/0b685bfaeb3a29a437c4a1f2cc3e23de) and
+This method was originally shared by rPraml and
 brought to our attention by [backcountrymountains](https://github.com/RiDDiX/home-assistant-matter-hub/discussions/267).

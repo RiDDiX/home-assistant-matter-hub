@@ -15,6 +15,7 @@ const appEnvironment = await AppEnvironment.create(rootEnv, options);
 - Manages bridge-specific services: BridgeDataProvider, BridgeEndpointManager, BridgeRegistry, etc.
 - Created via `BridgeEnvironment.create(parent, initialData)`.
 - Depends on AppEnvironment for shared/global services.
+- Server Mode bridges use `ServerModeEnvironment` instead, with a `ServerModeEndpointManager` in place of the BridgeEndpointManager.
 - Example:
 ```ts
 const bridgeEnv = await BridgeEnvironment.create(appEnvironment, bridgeData);
@@ -33,12 +34,14 @@ const bridgeEnv = await BridgeEnvironment.create(appEnvironment, bridgeData);
 
 - **LoggerService**: Used by all other services for logging.
 - **AppStorage** → **BridgeStorage**: AppStorage provides persistent storage, BridgeStorage manages bridge configs.
+- **EntityMappingStorage**, **EntityIdentityStorage**, **LockCredentialStorage**, **AppSettingsStorage**: Use AppStorage to persist entity mappings, device identities, lock PINs and app settings.
 - **HomeAssistantClient**: Handles connection to Home Assistant.
 - **HomeAssistantConfig**: Reads config from HomeAssistantClient.
 - **HomeAssistantActions**: Uses HomeAssistantClient to call actions/services on Home Assistant.
 - **HomeAssistantRegistry**: Uses HomeAssistantClient to track entity states.
 - **BridgeFactory**: Creates Bridge instances.
 - **BridgeService**: Manages all bridges, relies on BridgeStorage and BridgeFactory.
+- **BackupService**: Creates and lists stored backups, uses BridgeStorage, EntityMappingStorage and AppSettingsStorage.
 - **WebApi**: Exposes REST API, interacts with BridgeService.
 
 ### BridgeEnvironment

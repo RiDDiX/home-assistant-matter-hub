@@ -86,7 +86,7 @@ Now you can go ahead and follow the [bridge configuration guide](./bridge-config
 If you want to install this application by hand, you simply need to run
 
 ```bash
-npm install -g home-assistant-matter-hub
+npm install -g @riddix/hamh
 ```
 
 To start the application, run
@@ -120,8 +120,13 @@ Options:
   --help                         Show help                                                                                         [boolean]
   --config                       Provide the path to a configuration JSON file, which can include all the other command options. You can use
                                   kebabcase ("log-level") or camelcase ("logLevel").
-  --log-level                                                [string] [choices: "silly", "debug", "info", "warn", "error"] [default: "info"]
+  --log-level                             [string] [choices: "silly", "debug", "info", "notice", "warn", "error", "fatal"] [default: "info"]
+  --protocol-log-level           Log level for matter.js MessageChannel/MessageExchange facilities. These emit per-packet payloads at debug.
+                                 Only lower it if you're debugging matter.js.
+                                          [string] [choices: "silly", "debug", "info", "notice", "warn", "error", "fatal"] [default: "info"]
   --disable-log-colors                                                                                            [boolean] [default: false]
+  --json-logs                    Output logs in JSON format for structured logging (useful for log aggregation systems)
+                                                                                                                  [boolean] [default: false]
   --storage-location             Path to a directory where the application should store its data. Defaults to $HOME/.home-assistant-matter-h
                                  ub                                                                                                 [string]
   --http-port, --web-port        Port used by the web application. 'http-port' is recommended, 'web-port' is deprecated and will be removed
@@ -133,18 +138,29 @@ Options:
   --http-allowed-hosts           Extra host names the web UI may be reached by, '*.example.com' matches subdomains. IP addresses, localhost,
                                  single-label names and .local, .localhost, .home.arpa, .lan, .internal and .fritz.box names are always
                                  allowed. You can specify this option multiple times. An ENV variable takes a comma-separated list.  [array]
+  --http-base-path               Base path for the web interface and API when served behind a reverse proxy under a subfolder (e.g.
+                                 /matter). Defaults to /                                                                            [string]
+  --mdns-disable-ipv4            Disable IPv4 for mDNS, so only IPv6 will be used                                 [boolean] [default: false]
   --mdns-network-interface       Limit mDNS to this network interface                                                               [string]
+  --mdns-strip-global-ipv6       Drop global IPv6 (GUA) from mDNS so controllers use a locally reachable address (#361)
+                                                                                                                  [boolean] [default: false]
   --home-assistant-url           The HTTP-URL of your Home Assistant URL                                                 [string] [required]
   --home-assistant-access-token  A long-lived access token for your Home Assistant Instance                              [string] [required]
+  --home-assistant-refresh-interval
+                                 The refresh rate (in seconds, 10 to 86400) to detect new devices & entities or their configurations
+                                                                                                                      [number] [default: 60]
+  --ha-message-timeout           Timeout in milliseconds for individual Home Assistant WebSocket requests (registry fetches, action calls).
+                                 Raise this if you see 'HA message ... timed out' warnings on a large or slow HA instance.
+                                                                                                                   [number] [default: 60000]
 ```
 
 `--http-auth-username` and `--http-auth-password` go together. Since v2.1.0 the app stops at start with an error if only one of them is set. Older versions start without a login in that case.
 
-Since v2.1.0-alpha.1002, remote web access to standalone and Docker installs requires a login. Set `HAMH_HTTP_AUTH_USERNAME` and `HAMH_HTTP_AUTH_PASSWORD` before starting the app, or set a login in Settings by opening `http://localhost:8482` on the machine running HAMH. Usernames cannot contain a colon. Home Assistant ingress uses your Home Assistant login and skips the HAMH login, since v2.1.2 and v2.2.0-alpha.1037 also one set in Settings.
+Since v2.1.0-alpha.1002, remote web access to standalone and Docker installs requires a login. Set `HAMH_HTTP_AUTH_USERNAME` and `HAMH_HTTP_AUTH_PASSWORD` before starting the app, or set a login in Settings by opening `http://localhost:8482` on the machine running HAMH. Usernames cannot contain a colon. Home Assistant ingress uses your Home Assistant login and skips the HAMH login, since v2.1.2 and v2.2.0 also one set in Settings.
 
 Without a login, other devices get a `403` and the log shows a warning at start. Addresses listed in `--http-ip-whitelist` get in without a login, see [Login handled by the proxy](../guides/reverse-proxy.md#login-handled-by-the-proxy). A login can only be removed in Settings from a device that still gets in afterwards.
 
-If a login set in Settings locks you out: with the Home Assistant add-on, update to v2.1.2 (Stable) or v2.2.0-alpha.1037 (Alpha) or later, open HAMH from the Home Assistant sidebar and change or remove the login in Settings. With Docker or standalone, set `HAMH_HTTP_AUTH_USERNAME` and `HAMH_HTTP_AUTH_PASSWORD`, which replace the stored login, or stop HAMH, delete `app/settings.data` in the storage directory (`/data` in Docker) and start it again. That file also holds the backup, auto recovery and ignored controller settings, which go back to their defaults.
+If a login set in Settings locks you out: with the Home Assistant add-on, update to v2.1.2 or later, open HAMH from the Home Assistant sidebar and change or remove the login in Settings. With Docker or standalone, set `HAMH_HTTP_AUTH_USERNAME` and `HAMH_HTTP_AUTH_PASSWORD`, which replace the stored login, or stop HAMH, delete `app/settings.data` in the storage directory (`/data` in Docker) and start it again. That file also holds the backup, auto recovery and ignored controller settings, which go back to their defaults.
 
 Each of those configuration options can be configured via environment variables, too. Simply prefix them with `HAMH_`
 and write them in capslock with underscores (e.g. `HAMH_MDNS_NETWORK_INTERFACE`).

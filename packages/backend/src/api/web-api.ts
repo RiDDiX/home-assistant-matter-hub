@@ -6,6 +6,7 @@ import AccessControl from "express-ip-access-control";
 import nocache from "nocache";
 import type { BetterLogger, LoggerService } from "../core/app/logger.js";
 import { Service } from "../core/ioc/service.js";
+import { mappingsOnAllBridges } from "../matter/behaviors/lock-server.js";
 import type { BackupService } from "../services/backup/backup-service.js";
 import type { BridgeService } from "../services/bridges/bridge-service.js";
 import { DiagnosticService } from "../services/diagnostics/diagnostic-service.js";
@@ -147,8 +148,10 @@ export class WebApi extends Service {
           this.lockCredentialStorage,
           this.haActions,
           (entityId) =>
-            this.bridgeStorage.bridges.flatMap(
-              (b) => this.mappingStorage.getMapping(b.id, entityId) ?? [],
+            mappingsOnAllBridges(
+              this.bridgeStorage,
+              this.mappingStorage,
+              entityId,
             ),
           // a lock on several bridges: the first that names it
           (entityId) =>
@@ -235,7 +238,11 @@ export class WebApi extends Service {
           this.props.mdnsInterface,
           this.props.mdnsIpv4 ?? true,
         ),
-      );
+      )
+      // otherwise the web UI answers an unknown path with 200 and its page
+      .use((_req, res) => {
+        res.status(404).json({ error: "Not found" });
+      });
 
     const proxyPrefix = supportProxyPrefix(this.log);
     const middlewares: express.Handler[] = [

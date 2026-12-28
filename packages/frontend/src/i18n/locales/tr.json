@@ -267,7 +267,7 @@
     "addMapping": "Eşleme ekle",
     "editMapping": "Eşlemeyi düzenle",
     "deleteMapping": "Eşlemeyi sil",
-    "saved": "Mapping saved for {{entityId}}. Restart the bridge to apply changes.",
+    "saved": "Mapping saved for {{entityId}}.",
     "saveFailed": "Failed to save mapping: {{error}}",
     "deleted": "Mapping deleted for {{entityId}}.",
     "deleteFailed": "Silme başarısız",
@@ -287,7 +287,11 @@
     "customVendorName": "Custom Vendor Name",
     "customVendorNameHelp": "Override the vendor/manufacturer name reported to Matter controllers.",
     "customSerialNumber": "Custom Serial Number",
-    "customSerialNumberHelp": "Override the serial number reported to Matter controllers."
+    "customSerialNumberHelp": "Override the serial number reported to Matter controllers.",
+    "dialog": {
+      "doorPositionEntity": "Kapı kontak sensörü",
+      "doorPositionEntityHelp": "Fiziksel kapı konumunu bu sensörden alır (on = açık, off = kapalı). Kilit durumu yine kilitten gelir. Bir denetleyici otomatik kilitleme gecikmesi ayarlarsa, kapı kapandıktan sonra bu süre dolunca kilit kilitlenir. Sensör eklendikten veya kaldırıldıktan sonra kilidin denetleyicilerden kaldırılıp yeniden eklenmesi gerekebilir."
+    }
   },
   "notFound": {
     "title": "Sayfa bulunamadı",

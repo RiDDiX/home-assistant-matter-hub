@@ -15,7 +15,7 @@ HAMH loads Matter.js cluster definitions, the Home Assistant entity registry, an
 
 ### Dynamic Heap Sizing
 
-HAMH automatically sizes the Node.js heap to **50% of available system memory**, clamped between 256 MB and 2048 MB. The calculated value is logged at startup:
+The add-on and the Docker image size the Node.js heap to **50% of available system memory**, clamped between 256 MB and 2048 MB. An npm install uses the Node.js default. The calculated value is logged at startup:
 
 ```
 Memory: total=4096MB, available=3200MB, cgroup=noneMB -> heap: 1600MB
@@ -70,16 +70,16 @@ heap_size_mb: 1024
 
 A value above the free memory of the machine only works if there is swap to back it.
 
-**Standalone Docker:**
+**Standalone Docker:** add this option to your `docker run` command:
 
 ```bash
-docker run -e NODE_OPTIONS="--max-old-space-size=768" ghcr.io/riddix/home-assistant-matter-hub
+-e NODE_OPTIONS="--max-old-space-size=768"
 ```
 
-**npm (direct install):**
+**npm (direct install):** set the variable before you run your start command:
 
 ```bash
-NODE_OPTIONS="--max-old-space-size=768" home-assistant-matter-hub start
+export NODE_OPTIONS="--max-old-space-size=768"
 ```
 
 ## Swap Configuration
@@ -142,7 +142,7 @@ add-ons, or increasing available RAM.
 # Live container memory usage
 docker stats <container>
 
-# Peak memory since last restart
+# Configured memory limit in bytes (0 = no limit)
 docker inspect <container> --format='{{.HostConfig.Memory}}'
 ```
 

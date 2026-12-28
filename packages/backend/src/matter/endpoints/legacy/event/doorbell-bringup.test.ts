@@ -280,6 +280,39 @@ describe("doorbell override bring-up (#419)", () => {
     expect(firedEvents.filter((e) => e.type === "hamh_action")).toHaveLength(0);
   });
 
+  // A removed entity goes unavailable with its last event still in the
+  // attributes, that used to count as a new press, and so did its return.
+  it("neither the removal nor the return of the entity is a press", async () => {
+    const endpoint = await mount({ entityId: ENTITY });
+    const presses: number[] = [];
+    // biome-ignore lint/suspicious/noExplicitAny: runtime event access
+    (endpoint.events as any).switch.initialPress.on(
+      (e: { newPosition: number }) => presses.push(e.newPosition),
+    );
+    const send = async (states: HomeAssistantStates) => {
+      await endpoint.updateStates(states);
+      await delay(200);
+      return [
+        presses.length,
+        firedEvents.filter((e) => e.type === "hamh_action").length,
+      ];
+    };
+    const reachable = () =>
+      // biome-ignore lint/suspicious/noExplicitAny: read runtime state
+      (endpoint.state as any).bridgedDeviceBasicInformation.reachable;
+    const pressed = { [ENTITY]: state("2026-01-01T00:00:01", "pressed") };
+    expect(await send(pressed)).toEqual([1, 1]);
+
+    expect(await send({})).toEqual([1, 1]);
+    expect(reachable()).toBe(false);
+    expect(await send(pressed)).toEqual([1, 1]);
+    expect(reachable()).toBe(true);
+
+    expect(
+      await send({ [ENTITY]: state("2026-01-01T00:00:02", "pressed") }),
+    ).toEqual([2, 2]);
+  });
+
   it("keeps the generic switch default without an override", async () => {
     const type = createLegacyEndpointType({
       entity_id: ENTITY,
@@ -297,6 +330,7 @@ describe("generic switch long press", () => {
     "shortRelease",
     "longPress",
     "longRelease",
+    "multiPressOngoing",
     "multiPressComplete",
   ];
 
@@ -304,9 +338,13 @@ describe("generic switch long press", () => {
     eventTypes = types;
     const endpoint = await mount({ entityId: ENTITY });
     const log: string[] = [];
+    const payloads: object[] = [];
     for (const name of SWITCH_EVENTS) {
       // biome-ignore lint/suspicious/noExplicitAny: runtime event access
-      (endpoint.events as any).switch[name]?.on(() => log.push(name));
+      (endpoint.events as any).switch[name]?.on((payload: object) => {
+        log.push(name);
+        payloads.push(payload);
+      });
     }
     let second = 1;
     const send = async (eventType: string) => {
@@ -317,7 +355,7 @@ describe("generic switch long press", () => {
     };
     // biome-ignore lint/suspicious/noExplicitAny: read runtime state
     const position = () => (endpoint.state as any).switch.currentPosition;
-    return { log, send, position };
+    return { log, payloads, send, position };
   }
 
   // HA reports a long press after the fact and often never sends a release.
@@ -396,10 +434,48 @@ describe("generic switch long press", () => {
     const { log, send } = await mountRecording(["press", "double_press"]);
 
     await send("double_press");
-    expect(log).toEqual(["initialPress", "shortRelease", "multiPressComplete"]);
+    expect(log).toEqual([
+      "initialPress",
+      "shortRelease",
+      "initialPress",
+      "multiPressOngoing",
+      "shortRelease",
+      "multiPressComplete",
+    ]);
     expect(
       firedEvents.find((e) => e.type === "hamh_action")?.data,
     ).toMatchObject({ event_type: "double_press", press_count: 2 });
+  });
+
+  // HA reports the finished sequence, the controller still gets what a real
+  // switch sends press by press. previousPosition is the pressed one.
+  it("a triple press sends every press with its count", async () => {
+    const { log, payloads, send, position } = await mountRecording([
+      "press",
+      "triple_press",
+    ]);
+
+    await send("press");
+    expect(log).toEqual(["initialPress", "shortRelease", "multiPressComplete"]);
+    expect(payloads.at(-1)).toEqual({
+      previousPosition: 1,
+      totalNumberOfPressesCounted: 1,
+    });
+
+    log.length = payloads.length = 0;
+    await send("triple_press");
+    expect(payloads).toEqual([
+      { newPosition: 1 },
+      { previousPosition: 1 },
+      { newPosition: 1 },
+      { newPosition: 1, currentNumberOfPressesCounted: 2 },
+      { previousPosition: 1 },
+      { newPosition: 1 },
+      { newPosition: 1, currentNumberOfPressesCounted: 3 },
+      { previousPosition: 1 },
+      { previousPosition: 1, totalNumberOfPressesCounted: 3 },
+    ]);
+    expect(position()).toBe(0);
   });
 
   it("numbered multi_press types report their own count", async () => {

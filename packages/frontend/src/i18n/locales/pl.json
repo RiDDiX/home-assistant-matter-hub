@@ -267,7 +267,7 @@
     "addMapping": "Dodaj mapowanie",
     "editMapping": "Edytuj mapowanie",
     "deleteMapping": "Usuń mapowanie",
-    "saved": "Mapowanie zapisano dla {{entityId}}. Uruchom ponownie mostek, aby zastosować zmiany.",
+    "saved": "Mapowanie zapisano dla {{entityId}}.",
     "saveFailed": "Nie udało się zapisać mapowania: {{error}}",
     "deleted": "Mapowanie usunięto dla {{entityId}}.",
     "deleteFailed": "Nie udało się usunąć mapowania.",

@@ -244,24 +244,16 @@ export class LockCredentialStorage extends Service {
 
   /**
    * Verify a PIN against a stored credential
-   * @returns true if the PIN matches an enabled one, false otherwise
+   * @returns the slot of the enabled PIN it matches, undefined without one
    */
-  async verifyPin(
-    entityId: string,
-    pin: string,
-    capacity = Infinity,
-  ): Promise<boolean> {
-    const slots = await this.matchingSlots(entityId, pin, capacity);
-    return slots.some((slot) => this.getCredential(entityId, slot)?.enabled);
+  async verifyPin(entityId: string, pin: string): Promise<number | undefined> {
+    const slots = await this.matchingSlots(entityId, pin);
+    return slots.find((slot) => this.getCredential(entityId, slot)?.enabled);
   }
 
-  /** Slots within capacity whose PIN is this one, enabled or not. */
-  async matchingSlots(
-    entityId: string,
-    pin: string,
-    capacity = Infinity,
-  ): Promise<number[]> {
-    const slots = this.getSlots(entityId).filter((slot) => slot <= capacity);
+  /** Slots whose PIN is this one, enabled or not. */
+  async matchingSlots(entityId: string, pin: string): Promise<number[]> {
+    const slots = this.getSlots(entityId);
     const matches = await Promise.all(
       slots.map((slot) => this.verifySlotPin(entityId, slot, pin)),
     );
@@ -291,9 +283,8 @@ export class LockCredentialStorage extends Service {
   /**
    * Check if a credential exists and is enabled for an entity
    */
-  hasCredential(entityId: string, capacity = Infinity): boolean {
+  hasCredential(entityId: string): boolean {
     return this.getSlots(entityId).some((slot) => {
-      if (slot > capacity) return false;
       const credential = this.getCredential(entityId, slot);
       return !!credential?.enabled && !!credential.pinCodeHash;
     });

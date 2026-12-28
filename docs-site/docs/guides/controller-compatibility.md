@@ -39,16 +39,16 @@ Rows flagged with a footnote number link to the vendor source that establishes t
 | `binary_sensor` (override) | WaterLeakDetector | ✅ [⁵](#sources) | ❌ [¹](#sources) | ❌ [²](#sources) | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
 | `binary_sensor` (override) | WaterFreezeDetector | ❌ [⁵](#sources) | ❌ [¹](#sources) | ❌ [²](#sources) | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
 | `media_player` | Speaker | ❌ [⁵](#sources) | ✅ [¹](#sources) | ❌ [²](#sources) | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
-| `media_player` | BasicVideoPlayer | ❌ [⁵](#sources) | ❌ [¹](#sources) | ❓ | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
+| `media_player` | BasicVideoPlayer | ❌ [⁵](#sources) | ❌ [¹](#sources) | ❌ [²](#sources) | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
 | `valve` | WaterValve | ❌ [⁵](#sources) | ❌ [¹](#sources) | ❌ [²](#sources) | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
 | `vacuum` | RoboticVacuumCleaner | ✅ [³](#sources)[⁵](#sources) | ⚠️ [¹](#sources) | ✅* [²](#sources) | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
 | `water_heater` | Thermostat | ✅ | ✅ | ✅ | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
 | `water_heater` (override) | WaterHeater (Matter 1.4) | ❌ | ❌ [¹](#sources) | ❓ | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
-| `alarm_control_panel` | ModeSelect | ❌ [⁵](#sources) | ❓ | ❌** | ❌ [⁴](#sources) | ❓ |
+| `alarm_control_panel` | ModeSelect | ❌ [⁵](#sources) | ❌*** | ❌** | ❌ [⁴](#sources) | ❓ |
 | `select` | ModeSelect | ❌ [⁵](#sources) | ❌*** | ❌** | ❌ [⁴](#sources) | ❓ |
 | `event` | GenericSwitch | ✅ [⁵](#sources) | ❌ [¹](#sources) | ✅ [²](#sources) | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
 | `event` (override) | Doorbell | ❌ | ✅ [¹](#sources) | ❌ | ❌ [⁴](#sources) | ❓ |
-| `humidifier` | Fan | ✅ | ✅ [¹](#sources) | ✅ [²](#sources) | ✅ [⁴](#sources) | ⚠️ |
+| `humidifier` | Fan | ⚠️ | ⚠️ [¹](#sources) | ✅ [²](#sources) | ⚠️ [⁴](#sources) | ⚠️ |
 | `switch` (override) | Dishwasher | ❓ [⁵](#sources) | ✅ [¹](#sources) | ⚠️ [²](#sources) | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
 | `switch` (override) | LaundryWasher | ❓ [⁵](#sources) | ✅ [¹](#sources) | ❌ [²](#sources) | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
 | `switch` (override) | LaundryDryer | ❓ [⁵](#sources) | ❌ [¹](#sources) | ❌ [²](#sources) | ✅ [⁴](#sources) | ✅ [⁶](#sources) |
@@ -95,7 +95,7 @@ By default a `moisture` or `cold` binary sensor is exposed as a plain ContactSen
 - ❓ = Untested or unknown
 - ❌ = Not supported by the controller
 
-\* Alexa vacuum support requires the `vacuumOnOff` feature flag enabled.
+\* Some Alexa setups only show the vacuum with the `vacuumOnOff` feature flag enabled.
 
 \*\* Alexa does not support the standalone ModeSelect device type (0x0027). The ModeSelect cluster is only recognized on specific device types like Lamp or Fan. See [Alexa Supported Device Categories](https://developer.amazon.com/en-US/docs/alexa/smarthome/supported-matter-device-categories.html) and [#273](https://github.com/RiDDiX/home-assistant-matter-hub/issues/273).
 
@@ -128,7 +128,7 @@ A few Aqara quirks are handled for you:
 - The root `softwareVersionString` is aligned with the numeric version so bridge registration does not stall ([#316](https://github.com/RiDDiX/home-assistant-matter-hub/issues/316)).
 - `productName` is stripped of characters that crash Aqara when the `productNameFromNodeLabel` flag is on ([#330](https://github.com/RiDDiX/home-assistant-matter-hub/issues/330)).
 
-If Aqara does not show an air conditioner, set the entity's `disableClimateFanControl` flag to expose it as a plain Thermostat ([#318](https://github.com/RiDDiX/home-assistant-matter-hub/issues/318)). The flag needs a full HAMH restart to take effect, and Aqara caches the bridge's device list, so remove the bridge from Aqara Home and pair it again afterwards. Alternatively, Aqara Home app 5.1.9 with controller firmware 4.3.5 or newer knows the Room Air Conditioner type natively, so updating Aqara can make the default exposure work without the flag. For naming, the `productNameFromNodeLabel` bridge flag and the per-entity `customProductName` / `customVendorId` overrides help Aqara show the device name you expect.
+If Aqara does not show an air conditioner, set the entity's `disableClimateFanControl` flag to expose it as a plain Thermostat ([#318](https://github.com/RiDDiX/home-assistant-matter-hub/issues/318)). The flag takes effect when you save the mapping (since v2.1.1, older versions need a full HAMH restart). Aqara caches the bridge's device list, so remove the bridge from Aqara Home and pair it again afterwards. Alternatively, Aqara Home app 5.1.9 with controller firmware 4.3.5 or newer knows the Room Air Conditioner type natively, so updating Aqara can make the default exposure work without the flag. For naming, the `productNameFromNodeLabel` bridge flag and the per-entity `customProductName` / `customVendorId` overrides help Aqara show the device name you expect.
 
 ## SmartThings
 
@@ -145,7 +145,7 @@ HAMH includes built-in controller profiles that pre-configure feature flags for 
 | **Alexa** | `autoForceSync: true`, `autoBatteryMapping: true`, `autoHumidityMapping: true`, `autoPressureMapping: true`, `coverUseHomeAssistantPercentage: true` |
 | **Multi-Controller** | `autoForceSync: true`, `autoComposedDevices: true`, `autoBatteryMapping: true`, `autoHumidityMapping: true`, `autoPressureMapping: true` |
 
-See [Bridge Configuration](../getting-started/bridge-configuration.md) for details on how to select a profile.
+You pick a profile in the controller step of the [Bridge Wizard](../getting-started/bridge-configuration.md#quick-start-with-bridge-wizard).
 
 ## Controllers that cannot pair at all
 
