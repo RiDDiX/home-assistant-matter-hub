@@ -17,6 +17,7 @@ import {
 } from "codemirror-json-schema";
 import type { JSONSchema7 } from "json-schema";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { ValidationErrors } from "./ValidationErrors.tsx";
 import type { ValidationError } from "./validation-error.ts";
 
@@ -52,6 +53,7 @@ function useValidator({ schema, customValidate }: JsonEditorProps) {
 }
 
 export const JsonEditor = (props: JsonEditorProps) => {
+  const { t } = useTranslation();
   const codeMirrorTheme = useCodeTheme();
 
   const [stringValue, setStringValue] = useState(() =>
@@ -116,7 +118,7 @@ export const JsonEditor = (props: JsonEditorProps) => {
           }}
           onClick={() => prettify()}
         >
-          Prettify
+          {t("bridge.prettify")}
         </Button>
       </Box>
       {errors.length > 0 && (

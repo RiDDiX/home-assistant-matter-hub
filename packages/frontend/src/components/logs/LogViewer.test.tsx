@@ -51,7 +51,7 @@ describe("LogViewer", { timeout: 20_000 }, () => {
       await act(async () => pending[0](answer("slow entry")));
 
       expect(screen.getByText("slow entry")).toBeInTheDocument();
-      expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+      expect(screen.queryByText("Loading")).not.toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }

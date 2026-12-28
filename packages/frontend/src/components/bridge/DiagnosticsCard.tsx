@@ -56,7 +56,7 @@ interface EntityDiagnostic {
   batteryPercent: number | null;
   isCharging: boolean;
   clusters: string[];
-  autoMappings: { label: string; entity: string }[];
+  autoMappings: { field: string; entity: string }[];
 }
 
 const extractDiagnostics = (
@@ -90,18 +90,27 @@ const extractDiagnostics = (
       ].includes(k),
   );
 
-  const autoMappings: { label: string; entity: string }[] = [];
+  const autoMappings: { field: string; entity: string }[] = [];
   if (ha?.mapping?.batteryEntity) {
-    autoMappings.push({ label: "Battery", entity: ha.mapping.batteryEntity });
+    autoMappings.push({
+      field: "batteryEntity",
+      entity: ha.mapping.batteryEntity,
+    });
   }
   if (ha?.mapping?.humidityEntity) {
-    autoMappings.push({ label: "Humidity", entity: ha.mapping.humidityEntity });
+    autoMappings.push({
+      field: "humidityEntity",
+      entity: ha.mapping.humidityEntity,
+    });
   }
   if (ha?.mapping?.powerEntity) {
-    autoMappings.push({ label: "Power", entity: ha.mapping.powerEntity });
+    autoMappings.push({ field: "powerEntity", entity: ha.mapping.powerEntity });
   }
   if (ha?.mapping?.energyEntity) {
-    autoMappings.push({ label: "Energy", entity: ha.mapping.energyEntity });
+    autoMappings.push({
+      field: "energyEntity",
+      entity: ha.mapping.energyEntity,
+    });
   }
 
   return {
@@ -322,10 +331,10 @@ export const DiagnosticsCard = ({ devices }: DiagnosticsCardProps) => {
                 />
                 <Stack direction="row" spacing={0.5} sx={{ ml: "auto" }}>
                   {d.autoMappings.map((m) => (
-                    <Tooltip key={m.label} title={m.entity}>
+                    <Tooltip key={m.field} title={m.entity}>
                       <Chip
                         icon={<LinkIcon />}
-                        label={m.label}
+                        label={t(`endpoints.linked.${m.field}`)}
                         size="small"
                         variant="outlined"
                         sx={{ fontSize: "0.7rem", height: 20 }}

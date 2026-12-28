@@ -39,12 +39,12 @@ export function mapEvseStatus(
     };
   }
 
-  // Check "not connected" before the plain "connected" branch below.
+  // Check "not connected" before the plain "connected" branch below. OCPP,
+  // Lektrico and Blue Current call a charger without a car available.
   if (
-    raw.includes("not connected") ||
-    raw.includes("not_connected") ||
-    raw.includes("disconnected") ||
-    raw.includes("no vehicle")
+    /^available$|unplugged|disconnected|not[ _](connected|plugged)|no[ _](ev|vehicle)/.test(
+      raw,
+    )
   ) {
     return {
       state: EnergyEvse.State.NotPluggedIn,
@@ -68,11 +68,12 @@ export function mapEvseStatus(
     };
   }
 
-  // Plugged in but idle: ready, awaiting start, finished, paused, sleeping.
+  // Plugged in but idle: ready, awaiting start, finished, paused, sleeping,
+  // suspended.
   // These win over "charg", as in "ready_to_charge" or "charge complete".
   // "charged" must not match the V2X "discharged".
   const idle =
-    /ready|awaiting|complete|(?<!dis)charged|done|finish|sleep|paused/.test(
+    /ready|awaiting|complete|(?<!dis)charged|done|finish|sleep|paused|suspend/.test(
       raw,
     );
 
@@ -85,7 +86,7 @@ export function mapEvseStatus(
     };
   }
 
-  if (idle || raw.includes("connected")) {
+  if (idle || raw.includes("connected") || raw.includes("plugged")) {
     return {
       state: EnergyEvse.State.PluggedInNoDemand,
       supplyState: switchSupply,

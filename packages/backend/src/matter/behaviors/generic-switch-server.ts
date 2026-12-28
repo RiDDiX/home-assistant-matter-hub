@@ -115,8 +115,11 @@ function fireBridgeEvent(
 }
 
 // The class is typed as the simple variant, only the multi-press one built
-// from it with .with() carries this event.
+// from it with .with() carries these events.
 interface MultiPressEvents {
+  multiPressOngoing: {
+    emit(event: Switch.MultiPressOngoingEvent, context: ActionContext): void;
+  };
   multiPressComplete: {
     emit(event: Switch.MultiPressCompleteEvent, context: ActionContext): void;
   };
@@ -199,13 +202,22 @@ class HaGenericSwitchServerBase extends SimpleBase {
     // presses.
     const multi = this.features.momentarySwitchMultiPress;
     const pressCount = multi ? pressCountOf(eventType) : 1;
-    this.state.currentPosition = 1;
-    this.events.initialPress.emit({ newPosition: 1 }, this.context);
-    this.state.currentPosition = 0;
-    this.events.shortRelease.emit({ previousPosition: 1 }, this.context);
+    const multiEvents = this.events as unknown as MultiPressEvents;
+    for (let press = 1; press <= pressCount; press++) {
+      this.state.currentPosition = 1;
+      this.events.initialPress.emit({ newPosition: 1 }, this.context);
+      if (press > 1) {
+        multiEvents.multiPressOngoing.emit(
+          { newPosition: 1, currentNumberOfPressesCounted: press },
+          this.context,
+        );
+      }
+      this.state.currentPosition = 0;
+      this.events.shortRelease.emit({ previousPosition: 1 }, this.context);
+    }
     if (multi) {
-      (this.events as unknown as MultiPressEvents).multiPressComplete.emit(
-        { previousPosition: 0, totalNumberOfPressesCounted: pressCount },
+      multiEvents.multiPressComplete.emit(
+        { previousPosition: 1, totalNumberOfPressesCounted: pressCount },
         this.context,
       );
     }

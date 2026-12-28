@@ -116,7 +116,7 @@
     "successMessage": "Dina bryggor är anslutna till {{count}} kontroller-fabric(s). Enheter bör nu visas i din kontroller-app.",
     "noBridgesHint": "Inga bryggor konfigurerade. Använd Brygg-guiden eller skapa en manuellt.",
     "customizeDashboard": "Anpassa instrumentpanelen",
-    "bridgeStatusRunning": "{{running}} Körs",
+    "bridgeStatusRunning": "{{running}} körs",
     "bridgeStatusFailed": "{{failed}} misslyckades",
     "devicesFailed": "{{count}} misslyckades",
     "deviceCount": "{{count}} Enheter",

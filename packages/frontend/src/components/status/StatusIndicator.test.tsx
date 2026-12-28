@@ -1,5 +1,7 @@
 import { screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import i18n from "../../i18n/index.ts";
 import { renderWithProviders as renderInTheme } from "../../test/render.tsx";
 import { StatusIndicator } from "./StatusIndicator.tsx";
 
@@ -18,6 +20,10 @@ function healthResponse(status: number, body: object) {
 describe("StatusIndicator", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+  });
+
+  afterEach(async () => {
+    await i18n.changeLanguage("en");
   });
 
   it("shows 'Online' when health API returns healthy status", async () => {
@@ -130,6 +136,30 @@ describe("StatusIndicator", () => {
 
     const chip = await screen.findByText(/degraded/i);
     expect(chip.closest("a")).toHaveClass("MuiChip-colorWarning");
+  });
+
+  it.each([
+    ["en", "2/3 running (1 stopped)"],
+    ["de", "2/3 in Betrieb (1 gestoppt)"],
+  ])("counts the running bridges in the tooltip (%s)", async (lng, text) => {
+    await i18n.changeLanguage(lng);
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      healthResponse(200, {
+        status: "degraded",
+        version: "2.1.0",
+        uptime: 60,
+        services: {
+          bridges: { total: 3, running: 2, stopped: 1 },
+          homeAssistant: { connected: true },
+        },
+      }),
+    );
+
+    renderInTheme(<StatusIndicator />);
+    await screen.findByText(i18n.t("status.degraded"));
+    await userEvent.hover(screen.getByRole("link"));
+
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(text);
   });
 
   it("shows a neutral chip linking to health while loading", () => {

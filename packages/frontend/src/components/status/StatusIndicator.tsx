@@ -86,9 +86,9 @@ export function StatusIndicator() {
       {health.services?.bridges && (
         <div>
           <strong>{t("nav.bridges")}:</strong>{" "}
-          {health.services.bridges.running ?? 0}/
-          {health.services.bridges.total ?? 0}{" "}
-          {t("common.running").toLowerCase()}
+          {t("dashboard.bridgeStatusRunning", {
+            running: `${health.services.bridges.running ?? 0}/${health.services.bridges.total ?? 0}`,
+          })}
           {(health.services.bridges.stopped ?? 0) > 0 &&
             ` (${health.services.bridges.stopped} ${t("common.stopped").toLowerCase()})`}
         </div>

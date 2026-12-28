@@ -234,7 +234,7 @@ export const StartupPage = () => {
   );
 
   if (isLoading) {
-    return <Typography>{t("common.loading")}...</Typography>;
+    return <Typography>{t("common.loading")}</Typography>;
   }
 
   return (

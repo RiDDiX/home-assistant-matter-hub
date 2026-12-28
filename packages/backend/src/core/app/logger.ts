@@ -36,6 +36,8 @@ export const MATTER_TRAFFIC_FACILITIES = new Set([
   "FailsafeContext",
   // Our own warning, so the export shows why pairing stopped (#593).
   "AttestationWarning",
+  // Lock events and refused PINs, so the export shows what was reported (#586).
+  "LockServer",
   // Camera plugin, so the export shows WebRTC offers and stream setup (#539).
   "CameraPlugin",
   "CameraWebRtc",

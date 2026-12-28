@@ -139,7 +139,7 @@ export function NetworkDiagnosticCard() {
               variant="outlined"
             />
             <Chip
-              label={`IPv4: ${data.matterConfig.ipv4Enabled ? "on" : "off"}`}
+              label={`IPv4: ${t(data.matterConfig.ipv4Enabled ? "health.on" : "health.off")}`}
               size="small"
               variant="outlined"
             />

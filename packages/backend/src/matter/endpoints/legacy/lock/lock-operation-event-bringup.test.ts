@@ -6,11 +6,24 @@ import type {
   EntityMappingConfig,
   HomeAssistantEntityInformation,
 } from "@home-assistant-matter-hub/common";
-import { Environment, Observable, VariableService } from "@matter/general";
+import {
+  Environment,
+  Logger,
+  Observable,
+  VariableService,
+} from "@matter/general";
 import { Endpoint, VendorId } from "@matter/main";
 import { DoorLock } from "@matter/main/clusters";
 import { ServerNode } from "@matter/main/node";
+import { OccurrenceManager } from "@matter/main/protocol";
+import { Priority } from "@matter/main/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// endpoint.act() runs as a local actor, which never sees HA as unreachable.
+vi.mock("../../../../utils/transaction-is-offline.js", () => ({
+  transactionIsOffline: () => false,
+}));
+
 import { BridgeDataProvider } from "../../../../services/bridges/bridge-data-provider.js";
 import {
   type HomeAssistantAction,
@@ -30,12 +43,14 @@ let dir: string;
 let calls: string[];
 let servers: ServerNode[];
 let failed: Observable<[string, string, string | undefined]>;
+let blocked: boolean;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "hamh-lock-op-"));
   calls = [];
   servers = [];
   failed = Observable<[string, string, string | undefined]>();
+  blocked = false;
 });
 
 afterEach(async () => {
@@ -53,6 +68,7 @@ function makeEnv(): Environment {
     call(action: HomeAssistantAction) {
       calls.push(action.action);
     },
+    isTargetBlocked: () => blocked,
     failed,
     // biome-ignore lint/suspicious/noExplicitAny: test stub
   } as any);
@@ -125,12 +141,27 @@ async function mount(
     } as never),
     { id: "lock" },
   );
+  // What a controller can read. Touching endpoint.events before the add would
+  // keep matter.js from storing them at all.
+  const store = server.env.get(OccurrenceManager);
+  // The first event ever waits for its number, take that one here.
+  await store.add({
+    endpointId: 0,
+    clusterId: 0,
+    eventId: 0,
+    priority: Priority.Debug,
+    epochTimestamp: 0,
+    payload: {},
+  } as never);
   const events: DoorLock.LockOperationEvent[] = [];
-  // Subscribed before the endpoint starts, so a startup event would show up.
-  // biome-ignore lint/suspicious/noExplicitAny: door lock events
-  (endpoint.events as any).doorLock.lockOperation.on(
-    (event: DoorLock.LockOperationEvent) => events.push(event),
-  );
+  store.added.on(({ clusterId, eventId, payload }) => {
+    if (
+      clusterId === DoorLock.id &&
+      eventId === DoorLock.events.lockOperation.id
+    ) {
+      events.push(payload as DoorLock.LockOperationEvent);
+    }
+  });
   await aggregator.add(endpoint);
   const push = (state: string) =>
     endpoint.setStateOf(HomeAssistantEntityBehavior, {
@@ -145,8 +176,25 @@ async function mount(
     events.map((e) => [e.lockOperationType, e.operationSource, e.fabricIndex]);
   // biome-ignore lint/suspicious/noExplicitAny: inspect cluster state
   const lockState = () => (endpoint.state as any).doorLock.lockState;
-  return { events, push, command, summary, lockState };
+  // The event store a controller's read and subscription are served from.
+  const stored = async (name: keyof typeof DoorLock.events) => {
+    const payloads: unknown[] = [];
+    for await (const { clusterId, eventId, payload } of store.get()) {
+      if (clusterId === DoorLock.id && eventId === DoorLock.events[name].id) {
+        payloads.push(payload);
+      }
+    }
+    return payloads;
+  };
+  return { events, push, command, summary, lockState, stored };
 }
+
+const variants = [
+  ["PIN", undefined, 0],
+  ["PIN and unbolting", undefined, 1],
+  ["no PIN", noPin, 0],
+  ["no PIN and unbolting", noPin, 1],
+] as const;
 
 describe("LockOperation events (#586)", () => {
   it("emits nothing at startup", async () => {
@@ -198,15 +246,14 @@ describe("LockOperation events (#586)", () => {
       await push(state);
     }
     expect(summary()).toEqual([[Lock, Remote, null]]);
-    // HA may have missed what happened while it was unavailable
+    // back where it was before the jam
+    await push("jammed");
+    await push("locked");
+    expect(summary()).toHaveLength(1);
     for (const state of ["jammed", "unavailable", "unlocked"]) {
       await push(state);
     }
-    expect(summary()).toHaveLength(1);
-    // back where it was before the jam
-    await push("jammed");
-    await push("unlocked");
-    expect(summary()).toHaveLength(1);
+    expect(summary().slice(1)).toEqual([[Unlock, Unspecified, null]]);
   });
 
   it("keeps the controller as the source of a slow lock", async () => {
@@ -309,12 +356,9 @@ describe("LockOperation events (#586)", () => {
     expect(summary()).toEqual([[Lock, Unspecified, null]]);
   });
 
-  it.each([
-    ["PIN", undefined, 0],
-    ["PIN and unbolting", undefined, 1],
-    ["no PIN", noPin, 0],
-    ["no PIN and unbolting", noPin, 1],
-  ] as const)("does not report a jam while locking as locked (%s)", async (_, mapping, features) => {
+  it.each(
+    variants,
+  )("does not report a jam while locking as locked (%s)", async (_, mapping, features) => {
     const { push, command, summary, lockState } = await mount(
       "unlocked",
       mapping,
@@ -402,5 +446,191 @@ describe("LockOperation events (#586)", () => {
     expect(calls).toEqual(["lock.open"]);
     await push("unlocked");
     expect(summary()).toEqual([[Unlock, Remote, null]]);
+  });
+
+  describe.each(
+    variants,
+  )("stored for controllers (%s)", (_, mapping, features) => {
+    const types = async (stored: Awaited<ReturnType<typeof mount>>["stored"]) =>
+      ((await stored("lockOperation")) as DoorLock.LockOperationEvent[]).map(
+        (e) => e.lockOperationType,
+      );
+
+    it("keeps a plain change", async () => {
+      const { push, stored } = await mount("locked", mapping, features);
+      expect(await stored("lockOperation")).toEqual([]);
+      await push("unlocked");
+      await push("locked");
+      expect(await types(stored)).toEqual([Unlock, Lock]);
+    });
+
+    it.each([
+      "unavailable",
+      "unknown",
+    ])("keeps a change that happened while the lock was %s", async (gap) => {
+      const { push, stored } = await mount("locked", mapping, features);
+      for (const state of [gap, gap, "unlocked", "unlocked"]) {
+        await push(state);
+      }
+      expect(await types(stored)).toEqual([Unlock]);
+      for (const state of [gap, "locked", gap, "locked"]) {
+        await push(state);
+      }
+      expect(await types(stored)).toEqual([Unlock, Lock]);
+    });
+  });
+
+  it("stays silent when the lock starts unavailable or only its latch fell back", async () => {
+    const { push, summary } = await mount("unavailable", noPin, 1);
+    await push("unlocked");
+    await push("unavailable");
+    await push("unlocked");
+    expect(summary()).toEqual([]);
+    await push("open");
+    await push("unavailable");
+    await push("unlocked");
+    expect(summary()).toEqual([[Unlatch, Unspecified, null]]);
+  });
+
+  it("names the controller across a gap only within 30 s", async () => {
+    const { push, command, summary } = await mount("locked", noPin);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    for (const seconds of [5, 31]) {
+      await command("unlockDoor");
+      await push("unavailable");
+      vi.setSystemTime(Date.now() + seconds * 1000);
+      await push("unlocked");
+      await push("locked");
+    }
+    expect(summary()).toEqual([
+      [Unlock, Remote, null],
+      [Lock, Unspecified, null],
+      [Unlock, Unspecified, null],
+      [Lock, Unspecified, null],
+    ]);
+  });
+
+  it("keeps the source of two commands sent before HA answers", async () => {
+    const { push, command, summary } = await mount("locked", noPin);
+    await command("unlockDoor");
+    await command("lockDoor");
+    for (const state of ["unlocking", "unlocked", "locking", "locked"]) {
+      await push(state);
+    }
+    expect(summary()).toEqual([
+      [Unlock, Remote, null],
+      [Lock, Remote, null],
+    ]);
+    await push("unlocked");
+    expect(summary().slice(2)).toEqual([[Unlock, Unspecified, null]]);
+  });
+
+  it("names the controller for the latch after the unlock, and for the lock after that", async () => {
+    const { push, command, summary, stored } = await mount("locked", noPin, 1);
+    await command("unlockDoor");
+    await push("unlocking");
+    // too late to be an error, the unlock was reported
+    failed.emit("lock.front_door", "lock.open", "lock.front_door");
+    expect(await stored("lockOperationError")).toEqual([]);
+    await push("locked");
+
+    await command("unlockDoor");
+    await push("unlocking");
+    await command("lockDoor");
+    for (const state of ["open", "unlocked", "locking", "locked", "open"]) {
+      await push(state);
+    }
+    expect(summary().slice(2)).toEqual([
+      [Unlock, Remote, null],
+      [Unlatch, Remote, null],
+      [Lock, Remote, null],
+      [Unlatch, Unspecified, null],
+    ]);
+  });
+
+  it("does not credit a latch opened by hand to an unbolt command", async () => {
+    const { push, command, summary } = await mount("locked", noPin, 1);
+    await command("unboltDoor");
+    await push("unlocked");
+    await push("open");
+    expect(summary()).toEqual([
+      [Unlock, Remote, null],
+      [Unlatch, Unspecified, null],
+    ]);
+  });
+
+  it("raises one LockJammed alarm per jam", async () => {
+    const { push, stored } = await mount("unlocked", noPin);
+    const alarm = { alarmCode: DoorLock.AlarmCode.LockJammed };
+    for (const state of ["locking", "jammed", "jammed", "unavailable"]) {
+      await push(state);
+    }
+    await push("jammed");
+    expect(await stored("doorLockAlarm")).toEqual([alarm]);
+    await push("unlocked");
+    await push("jammed");
+    expect(await stored("doorLockAlarm")).toEqual([alarm, alarm]);
+  });
+
+  it.each([
+    [["jammed", "jammed"]],
+    [["unavailable", "jammed"]],
+  ])("raises no alarm for a lock that starts as %j", async ([first, then]) => {
+    const { push, stored } = await mount(first, noPin);
+    await push(then);
+    expect(await stored("doorLockAlarm")).toEqual([]);
+  });
+
+  it("reports a HA call that failed as LockOperationError", async () => {
+    const { command, stored } = await mount("locked");
+    const fail = (action: string) =>
+      failed.emit("lock.front_door", action, "lock.front_door");
+    await command("unlockDoor", { pinCode: null });
+    // the identify button of the same lock
+    fail("button.press");
+    // another bridge's call for this lock
+    fail("lock.lock");
+    expect(await stored("lockOperationError")).toEqual([]);
+    fail("lock.unlock");
+    fail("lock.unlock");
+    expect(await stored("lockOperationError")).toEqual([
+      {
+        lockOperationType: Unlock,
+        operationSource: Remote,
+        operationError: DoorLock.OperationError.Unspecified,
+        userIndex: null,
+        fabricIndex: null,
+        sourceNode: null,
+        credentials: null,
+      },
+    ]);
+  });
+
+  it("reports a command HA cannot take as LockOperationError", async () => {
+    const { push, command, stored, summary } = await mount("unlocked", noPin);
+    blocked = true;
+    await expect(command("lockDoor")).rejects.toThrow("not reachable");
+    expect(await stored("lockOperationError")).toEqual([
+      {
+        lockOperationType: Lock,
+        operationSource: Remote,
+        operationError: DoorLock.OperationError.Unspecified,
+        userIndex: null,
+        fabricIndex: null,
+        sourceNode: null,
+      },
+    ]);
+    await push("locked");
+    expect(summary()).toEqual([[Lock, Unspecified, null]]);
+  });
+
+  it("logs each event with its lock, type and source", async () => {
+    const info = vi.spyOn(Logger.prototype, "info");
+    const { push } = await mount("locked", noPin);
+    await push("unlocked");
+    expect(info.mock.calls.flat()).toContain(
+      "LockOperation event for lock.front_door: Unlock, source Unspecified",
+    );
+    info.mockRestore();
   });
 });

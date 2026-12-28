@@ -15,10 +15,10 @@ import {
   buildUsercodeClearAction,
   buildUsercodeSetAction,
   credentialResponseSchema,
+  keypadsOf,
   LockServerWithPin,
   LockServerWithPinAndUnbolt,
   normalizeSupportedIndex,
-  usercodePassthroughFrom,
 } from "./lock-server.js";
 
 type SetCredentialArgs = Parameters<LockCredentialStorage["setCredential"]>[0];
@@ -794,13 +794,15 @@ describe("physical programming failures", () => {
     storage = new FakeStorage();
   });
 
-  const failing = {
-    service: "zha.set_lock_user_code",
-    slot: 1,
-    program: async () => {
-      throw new Error("lock said no");
+  const failing = [
+    {
+      service: "zha.set_lock_user_code",
+      slot: 1,
+      program: async () => {
+        throw new Error("lock said no");
+      },
     },
-  };
+  ];
 
   it("does not store a PIN the lock refused", async () => {
     const response = await applySetCredential(
@@ -950,8 +952,8 @@ describe("multiple PIN users (#583)", () => {
     ]);
     expect([first.status, second.status]).toEqual([0, 0]);
     expect(first.userIndex).not.toBe(second.userIndex);
-    expect(await storage.verifyPin(entityId, "1111")).toBe(true);
-    expect(await storage.verifyPin(entityId, "2222")).toBe(true);
+    expect(await storage.verifyPin(entityId, "1111")).toBeDefined();
+    expect(await storage.verifyPin(entityId, "2222")).toBeDefined();
   });
 
   it("lets any fabric clear, but only the creator modify", async () => {
@@ -961,7 +963,7 @@ describe("multiple PIN users (#583)", () => {
     expect((await setCredential(env, 2, "2222", null)).userIndex).toBe(2);
     const modify = await setCredential(env, 2, "3333", 2, Modify, fabricB);
     expect(modify.status).toBe(Status.InvalidCommand);
-    expect(await storage.verifyPin(entityId, "2222")).toBe(true);
+    expect(await storage.verifyPin(entityId, "2222")).toBeDefined();
 
     await applyClearCredential(
       env,
@@ -970,7 +972,7 @@ describe("multiple PIN users (#583)", () => {
       undefined,
       CAPACITY,
     );
-    expect(await storage.verifyPin(entityId, "2222")).toBe(false);
+    expect(await storage.verifyPin(entityId, "2222")).toBeUndefined();
 
     await setCredential(env, 2, "2222", 2);
     await applyClearUser(env, entityId, { userIndex: 2 }, undefined, CAPACITY);
@@ -1019,7 +1021,7 @@ describe("multiple PIN users (#583)", () => {
     expect(
       buildGetUserResponse(env, entityId, 1, CAPACITY).credentials,
     ).toEqual([]);
-    expect(await storage.verifyPin(entityId, "4821")).toBe(true);
+    expect(await storage.verifyPin(entityId, "4821")).toBeDefined();
 
     await applyClearCredential(
       env,
@@ -1098,7 +1100,7 @@ describe("multiple PIN users (#583)", () => {
         CAPACITY,
       ),
     ).rejects.toMatchObject({ code: Status.InvalidCommand });
-    expect(await storage.verifyPin(entityId, "1111")).toBe(true);
+    expect(await storage.verifyPin(entityId, "1111")).toBeDefined();
 
     const picked = await setCredential(env, 0, "2222", null);
     expect(picked.status).toBe(0);
@@ -1173,7 +1175,7 @@ describe("multiple PIN users (#583)", () => {
     await storage.setCredential({ entityId, pinCode: "1111" });
     await storage.setCredential({ entityId, pinCode: "2222" }, 2);
     await setUser(env, 2, Modify, DoorLock.UserStatus.OccupiedDisabled);
-    expect(await storage.verifyPin(entityId, "2222")).toBe(false);
+    expect(await storage.verifyPin(entityId, "2222")).toBeUndefined();
     expect(buildGetUserResponse(env, entityId, 2, CAPACITY).userStatus).toBe(
       DoorLock.UserStatus.OccupiedDisabled,
     );
@@ -1185,10 +1187,10 @@ describe("multiple PIN users (#583)", () => {
         CAPACITY,
       ).credentialExists,
     ).toBe(true);
-    expect(storage.hasCredential(entityId, CAPACITY)).toBe(true);
+    expect(storage.hasCredential(entityId)).toBe(true);
 
     await setUser(env, 2, Modify, DoorLock.UserStatus.OccupiedEnabled);
-    expect(await storage.verifyPin(entityId, "2222")).toBe(true);
+    expect(await storage.verifyPin(entityId, "2222")).toBeDefined();
   });
 
   it("modifies the only PIN on index 0 without a user index", async () => {
@@ -1197,14 +1199,14 @@ describe("multiple PIN users (#583)", () => {
     const modified = await setCredential(env, 0, "2222", null, Modify);
     expect(modified.status).toBe(0);
     expect(modified.userIndex).toBe(2);
-    expect(await storage.verifyPin(entityId, "2222")).toBe(true);
-    expect(await storage.verifyPin(entityId, "1111")).toBe(false);
+    expect(await storage.verifyPin(entityId, "2222")).toBeDefined();
+    expect(await storage.verifyPin(entityId, "1111")).toBeUndefined();
 
     await setCredential(env, 4, "3333", 4);
     expect((await setCredential(env, 0, "4444", null, Modify)).status).toBe(
       Status.InvalidCommand,
     );
-    expect(await storage.verifyPin(entityId, "4444")).toBe(false);
+    expect(await storage.verifyPin(entityId, "4444")).toBeUndefined();
   });
 
   it("answers ResourceExhausted to an Add for a user that has a PIN", async () => {
@@ -1220,7 +1222,6 @@ describe("multiple PIN users (#583)", () => {
   it("clears every PIN of a lock that became a passthrough lock", async () => {
     const { storage, env } = await setup();
     await storage.setCredential({ entityId, pinCode: "2222" }, 2);
-    expect(storage.hasCredential(entityId, 1)).toBe(false);
     const passthrough = {
       service: "zwave_js.set_lock_usercode",
       slot: 1,
@@ -1230,7 +1231,7 @@ describe("multiple PIN users (#583)", () => {
       env,
       entityId,
       { credential: pin(0xfffe) },
-      passthrough,
+      [passthrough],
       1,
     );
     expect(storage.getSlots(entityId)).toEqual([]);
@@ -1259,7 +1260,7 @@ describe("multiple PIN users (#583)", () => {
       );
       expect(result.status).toBe(0);
       expect(result.userIndex).toBe(1);
-      expect(await storage.verifyPin(entityId, "1234", 1)).toBe(true);
+      expect(await storage.verifyPin(entityId, "1234")).toBeDefined();
     }
 
     const full = await setup(occupied(1, 2, 3, 4, 5, 6, 7, 8, 9, 10));
@@ -1298,17 +1299,17 @@ describe("multiple PIN users (#583)", () => {
       OccupiedDisabled,
     );
     expect((await setCredential(env, 1, "1234", 1)).status).toBe(0);
-    expect(await storage.verifyPin(entityId, "1234")).toBe(false);
+    expect(await storage.verifyPin(entityId, "1234")).toBeUndefined();
     expect((await setCredential(env, 1, "5678", 1, Modify)).status).toBe(0);
 
     ({ storage, env } = await load());
     expect(buildGetUserResponse(env, entityId, 1, CAPACITY).userStatus).toBe(
       OccupiedDisabled,
     );
-    expect(await storage.verifyPin(entityId, "5678")).toBe(false);
+    expect(await storage.verifyPin(entityId, "5678")).toBeUndefined();
 
     await setUser(env, 1, Modify, OccupiedEnabled);
-    expect(await storage.verifyPin(entityId, "5678")).toBe(true);
+    expect(await storage.verifyPin(entityId, "5678")).toBeDefined();
     expect(storage.getCredential(entityId)).not.toHaveProperty("disabled");
 
     // clearing the last PIN frees the user, a new person gets a working PIN
@@ -1325,7 +1326,7 @@ describe("multiple PIN users (#583)", () => {
     );
     await setUser(env, 1);
     expect((await setCredential(env, 1, "2468", 1)).status).toBe(0);
-    expect(await storage.verifyPin(entityId, "2468")).toBe(true);
+    expect(await storage.verifyPin(entityId, "2468")).toBeDefined();
   });
 
   it("honours the status of a SetCredential that creates the user", async () => {
@@ -1341,7 +1342,7 @@ describe("multiple PIN users (#583)", () => {
       },
     ]);
     expect((await setCredential(env, 1, "1111", 1)).status).toBe(0);
-    expect(await storage.verifyPin(entityId, "1111")).toBe(true);
+    expect(await storage.verifyPin(entityId, "1111")).toBeDefined();
 
     const created = await applySetCredential(
       env,
@@ -1361,7 +1362,7 @@ describe("multiple PIN users (#583)", () => {
       "fabric-a",
     );
     expect(created.status).toBe(0);
-    expect(await storage.verifyPin(entityId, "2222")).toBe(false);
+    expect(await storage.verifyPin(entityId, "2222")).toBeUndefined();
     expect(
       buildGetUserResponse(env, entityId, created.userIndex ?? 0, CAPACITY)
         .userStatus,
@@ -1371,7 +1372,9 @@ describe("multiple PIN users (#583)", () => {
   it("refuses to leave a keypad PIN disabled", async () => {
     const { storage, env } = await setup();
     const program = vi.fn(async () => {});
-    const keypad = { service: "zwave_js.set_lock_usercode", slot: 3, program };
+    const keypad = [
+      { service: "zwave_js.set_lock_usercode", slot: 3, program },
+    ];
     const { OccupiedDisabled, OccupiedEnabled } = DoorLock.UserStatus;
     const add = (userStatus: DoorLock.UserStatus | null) =>
       applySetCredential(
@@ -1426,7 +1429,7 @@ describe("multiple PIN users (#583)", () => {
     await expect(status(Modify, OccupiedDisabled)).rejects.toMatchObject({
       code: Status.InvalidCommand,
     });
-    expect(await storage.verifyPin(entityId, "1234", 1)).toBe(true);
+    expect(await storage.verifyPin(entityId, "1234")).toBeDefined();
     expect(program).toHaveBeenCalledTimes(1);
   });
 
@@ -1442,7 +1445,9 @@ describe("multiple PIN users (#583)", () => {
       },
     ]);
     const program = vi.fn(async () => {});
-    const keypad = { service: "zwave_js.set_lock_usercode", slot: 3, program };
+    const keypad = [
+      { service: "zwave_js.set_lock_usercode", slot: 3, program },
+    ];
     const user = (userStatus: DoorLock.UserStatus | null) =>
       applySetUser(
         env,
@@ -1472,8 +1477,8 @@ describe("multiple PIN users (#583)", () => {
   it("answers Failure without calling Home Assistant while it is unreachable", async () => {
     const { storage, env } = await setup();
     const callAction = vi.fn(async () => {});
-    const keypad = usercodePassthroughFrom(
-      { lockUsercodeService: "zwave_js.set_lock_usercode" },
+    const keypad = keypadsOf(
+      [{ lockUsercodeService: "zwave_js.set_lock_usercode" }],
       entityId,
       { available: false, callAction } as never,
     );
@@ -1501,14 +1506,16 @@ describe("multiple PIN users (#583)", () => {
     await expect(
       applyClearCredential(env, entityId, { credential: pin(1) }, keypad, 1),
     ).rejects.toMatchObject({ code: Status.Failure });
-    expect(await storage.verifyPin(entityId, "1234", 1)).toBe(true);
+    expect(await storage.verifyPin(entityId, "1234")).toBeDefined();
     expect(callAction).not.toHaveBeenCalled();
   });
 
   it("clears the keypad only for a stored PIN within the capacity", async () => {
     const { storage, env } = await setup();
     const program = vi.fn(async () => {});
-    const keypad = { service: "zwave_js.set_lock_usercode", slot: 3, program };
+    const keypad = [
+      { service: "zwave_js.set_lock_usercode", slot: 3, program },
+    ];
     await applyClearCredential(
       env,
       entityId,
