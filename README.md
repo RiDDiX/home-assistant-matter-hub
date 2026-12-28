@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.2.0 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.3.0-alpha.1058 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.3.0-alpha.1060 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -780,6 +780,12 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.3.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.3.0-alpha.1060:**
+- **German texts corrected** ([#602](https://github.com/RiDDiX/home-assistant-matter-hub/pull/602)): 24 texts that were wrong or hard to read are fixed, such as the help for energy sensors and for a locked out web login. Messages after starting or stopping all bridges and the bridge count on the health page now read correctly in German.
+
+**v2.3.0-alpha.1059:**
+- **German translation complete** ([#602](https://github.com/RiDDiX/home-assistant-matter-hub/pull/602), thanks [@chrisch4n](https://github.com/chrisch4n)): every text in the German language file is translated. Bridge settings, device type names and templates are still English.
 
 **v2.3.0-alpha.1058:**
 - **German web UI** ([#601](https://github.com/RiDDiX/home-assistant-matter-hub/pull/601), thanks [@NoRi2909](https://github.com/NoRi2909)): the texts now use the same terms as Home Assistant, such as Entität, Kopplung and Protokolle. Single counts read "1 Gerät" instead of "1 Geräte".
