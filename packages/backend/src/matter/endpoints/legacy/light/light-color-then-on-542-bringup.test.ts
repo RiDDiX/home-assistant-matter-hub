@@ -308,12 +308,31 @@ describe("color then level on a light that is off", () => {
     await levelWithOnOff(endpoint, 100);
     await settle();
 
+    // without the transition of the color, the level asked for none
     expect(turnOns()).toEqual([
       {
         service: "light.turn_on",
-        data: { hs_color: [0, 100], transition: 0.2, brightness: 100 },
+        data: { hs_color: [0, 100], brightness: 100 },
       },
     ]);
+  });
+
+  // Matter still shows the light off then, so blue is only staged
+  it.each([
+    ["a plain level", "h", (e: Endpoint) => level(e, 75)],
+    ["the lowest level", "i", (e: Endpoint) => levelWithOnOff(e, 1)],
+  ])("does not send the color with %s", async (_name, id, next) => {
+    const endpoint = await mount(rgbwLight(`light.lcl_${id}`, false));
+
+    await red(endpoint);
+    await next(endpoint);
+    await wait(150);
+    await blue(endpoint);
+    await on(endpoint);
+    await settle();
+
+    const colors = turnOns().flatMap((c) => c.data.hs_color ?? []);
+    expect(colors).toEqual([240, 100]);
   });
 
   it("stays one call when an On follows", async () => {

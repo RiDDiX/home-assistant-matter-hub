@@ -252,7 +252,7 @@ export class LevelControlServerBase extends FeaturedBase {
 
     const targetPercent = targetLevel / this.maxLevel;
     const action = config.moveToLevelPercent(targetPercent, this.agent);
-    this.applyStagedColor(action);
+    this.applyStagedColor(withOnOff, targetLevel, action);
     this.applyTransition(action, transitionTime);
 
     // Update currentLevel immediately so controllers get instant feedback
@@ -375,7 +375,7 @@ export class LevelControlServerBase extends FeaturedBase {
       return;
     }
     const action = config.moveToLevelPercent(levelPercent, this.agent);
-    this.applyStagedColor(action);
+    this.applyStagedColor(withOnOff, level, action);
     this.applyTransition(action, transitionTime);
     // Update currentLevel immediately so controllers get instant feedback
     // in the command response. Without this, Apple Home reads the stale
@@ -408,17 +408,28 @@ export class LevelControlServerBase extends FeaturedBase {
     }
   }
 
-  // A color set while the light was off waits for the turn-on, and a level
-  // turns the light on just as well as On does.
-  private applyStagedColor(action: { action: string; data?: object }) {
-    if (action.action !== "light.turn_on") {
+  // A color set while the light was off waits for the turn-on, and a level that
+  // sets OnOff turns the light on just as well as On does. Any other level
+  // leaves OnOff false, a newer color would be staged and lost behind this one.
+  private applyStagedColor(
+    withOnOff: boolean,
+    level: number,
+    action: { action: string; data?: object },
+  ) {
+    if (
+      !withOnOff ||
+      action.action !== "light.turn_on" ||
+      level <= this.minLevel
+    ) {
       return;
     }
     const staged = peekPendingColorStaging(
       this.agent.get(HomeAssistantEntityBehavior).entityId,
     );
     if (staged) {
-      action.data = { ...staged, ...action.data };
+      // The level brings its own transition, or none
+      const { transition: _, ...color } = staged as { transition?: number };
+      action.data = { ...color, ...action.data };
     }
   }
 
