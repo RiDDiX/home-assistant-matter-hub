@@ -90,7 +90,11 @@ function buildValetudoSegmentAction(
   };
 }
 
-type RoomModeSource = { name: string; mapName?: string };
+type RoomModeSource = {
+  name: string;
+  mapName?: string;
+  modePosition?: number;
+};
 
 // The named room behind a room mode, resolved like buildSupportedModes builds it
 function findRoomForMode(attributes: VacuumDeviceAttributes, mode: number) {
@@ -126,15 +130,18 @@ export function customAreaModeLabels(
 }
 
 // Areas or rooms as room modes, in label order. The mode list and cleanRoom
-// both index into this, and Apple Home picks modes by alphabetical position.
+// both number them by position, and Apple Home picks modes by alphabetical
+// position. A controller may store the number, so an area that is left out
+// must not move the others.
 export function customAreaModes<T extends RoomModeSource>(
   customAreas: T[],
-): { area: T; label: string }[] {
+): { area: T; label: string; position: number }[] {
   const byName = [...customAreas].sort((a, b) => a.name.localeCompare(b.name));
   const labels = customAreaModeLabels(byName);
   return byName
     .map((area, i) => ({ area, label: labels[i] }))
-    .sort((a, b) => a.label.localeCompare(b.label));
+    .sort((a, b) => a.label.localeCompare(b.label))
+    .map((mode, i) => ({ ...mode, position: mode.area.modePosition ?? i + 1 }));
 }
 
 function baseModes(): RvcRunMode.ModeOption[] {
@@ -157,8 +164,8 @@ function areaModes(
   areas: RoomModeSource[],
   kind: string,
 ): RvcRunMode.ModeOption[] {
-  return customAreaModes(areas).flatMap(({ label }, i) => {
-    const mode = ROOM_MODE_BASE + i + 1;
+  return customAreaModes(areas).flatMap(({ label, position }) => {
+    const mode = ROOM_MODE_BASE + position;
     if (mode > 255) {
       logger.warn(`${kind} "${label}" gets no run mode`);
       return [];
@@ -703,7 +710,9 @@ const vacuumRvcRunModeConfig = {
     const mapping = agent.get(HomeAssistantEntityBehavior).state.mapping;
     const index = mode - ROOM_MODE_BASE - 1;
     if (mapping?.cleanAreaRooms?.length) {
-      return customAreaModes(mapping.cleanAreaRooms)[index]?.area.areaId;
+      return customAreaModes(mapping.cleanAreaRooms).find(
+        ({ position }) => position === mode - ROOM_MODE_BASE,
+      )?.area.areaId;
     }
     const customAreas = mapping?.customServiceAreas;
     if (customAreas?.length) {
@@ -786,10 +795,10 @@ const vacuumRvcRunModeConfig = {
     // HA 2026.3 CLEAN_AREA: resolve room mode to HA area ID
     const cleanAreaRooms = homeAssistant.state.mapping?.cleanAreaRooms;
     if (cleanAreaRooms && cleanAreaRooms.length > 0) {
-      const sorted = customAreaModes(cleanAreaRooms);
-      const areaIndex = roomMode - ROOM_MODE_BASE - 1;
-      if (areaIndex >= 0 && areaIndex < sorted.length) {
-        const area = sorted[areaIndex].area;
+      const area = customAreaModes(cleanAreaRooms).find(
+        ({ position }) => position === roomMode - ROOM_MODE_BASE,
+      )?.area;
+      if (area) {
         logger.info(
           `cleanRoom: CLEAN_AREA "${area.name}" → vacuum.clean_area(${area.haAreaId})`,
         );

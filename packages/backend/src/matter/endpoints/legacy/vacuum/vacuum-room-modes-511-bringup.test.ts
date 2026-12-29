@@ -239,6 +239,33 @@ describe("CLEAN_AREA room modes (#511)", () => {
     ]);
   });
 
+  it("keeps the mode number of a room when an area before it is left out", async () => {
+    // "Bad" was deleted on the robot (#262)
+    const left = sorted
+      .map((name, i) => ({
+        ...cleanAreaRooms.find((room) => room.name === name)!,
+        modePosition: i + 1,
+      }))
+      .filter(({ name }) => name !== "Bad");
+    const endpoint = await mountServerMode({
+      entityId: VACUUM,
+      cleanAreaRooms: left,
+    });
+    expect(modeLabels(endpoint)).not.toContain("Bad");
+    calls = [];
+    await changeToMode(endpoint, 103);
+    expect(calls).toEqual([
+      { action: "vacuum.clean_area", data: { cleaning_area_id: ["diele_og"] } },
+    ]);
+    expect(
+      // biome-ignore lint/suspicious/noExplicitAny: behavior state
+      (endpoint.state as any).serviceArea.currentArea,
+    ).toBe(DIELE);
+    calls = [];
+    expect(await changeToMode(endpoint, 101)).not.toBe(0);
+    expect(calls).toEqual([]);
+  });
+
   for (const [name, mount] of [
     ["server mode", mountServerMode],
     ["bridge mode", mountBridged],

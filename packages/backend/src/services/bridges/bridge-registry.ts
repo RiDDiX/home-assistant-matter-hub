@@ -19,9 +19,14 @@ import {
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import { keys, pickBy, values } from "lodash-es";
+import {
+  removedSegments,
+  tellsRemovedSegments,
+  type VacuumSegment,
+} from "../../matter/endpoints/legacy/vacuum/utils/removed-segments.js";
 import { convertPressureToHpa } from "../../utils/converters/pressure.js";
 import { resolveDisplayName } from "../../utils/node-label.js";
-import { sendHaMessage } from "../../utils/send-ha-message.js";
+import { haErrorText, sendHaMessage } from "../../utils/send-ha-message.js";
 import { pairingIndex } from "../../utils/trailing-index.js";
 import { diagnosticEventBus } from "../diagnostics/diagnostic-event-bus.js";
 import type { HomeAssistantClient } from "../home-assistant/home-assistant-client.js";
@@ -854,6 +859,7 @@ export class BridgeRegistry {
 
     try {
       const entry = await sendHaMessage<{
+        platform?: string;
         options?: Record<string, Record<string, unknown>>;
       }>(this.client.connection, {
         type: "config/entity_registry/get",
@@ -862,7 +868,10 @@ export class BridgeRegistry {
       this.failedLookups.delete(`${entityId}: CLEAN_AREA lookup`);
 
       const vacuumOptions = entry?.options?.vacuum as
-        | { area_mapping?: Record<string, string[]> }
+        | {
+            area_mapping?: Record<string, string[]>;
+            last_seen_segments?: VacuumSegment[] | null;
+          }
         | undefined;
       const areaMapping = vacuumOptions?.area_mapping;
       if (!areaMapping || Object.keys(areaMapping).length === 0) {
@@ -873,49 +882,41 @@ export class BridgeRegistry {
         return [];
       }
 
-      // Fetch the vacuum's current segments to detect stale area_mapping
-      // entries whose segment IDs no longer exist on the device.
-      let validSegmentIds: Set<string> | undefined;
+      // HA keeps areas in area_mapping whose rooms were deleted on the robot.
+      let removed = new Set<string>();
       // admin only in HA, a refusal would log an error there per call (#548)
-      if (this.client.isAdmin !== false) {
+      if (
+        this.client.isAdmin !== false &&
+        tellsRemovedSegments(entry.platform)
+      ) {
         try {
-          const segmentsResponse = await sendHaMessage<
-            { id: string; name: string; group?: string | null }[]
-          >(this.client.connection, {
-            type: "vacuum/get_segments",
-            entity_id: entityId,
-          });
-          if (Array.isArray(segmentsResponse)) {
-            validSegmentIds = new Set(segmentsResponse.map((s) => s.id));
-            BridgeRegistry.cleanAreaLogger.debug(
-              `${entityId}: Current vacuum segments: ${[...validSegmentIds].join(", ")}`,
-            );
-          }
-        } catch {
-          // Older HA versions may not have the vacuum/get_segments endpoint.
+          const answer = await sendHaMessage<{ segments: VacuumSegment[] }>(
+            this.client.connection,
+            { type: "vacuum/get_segments", entity_id: entityId },
+          );
           BridgeRegistry.cleanAreaLogger.debug(
-            `${entityId}: vacuum/get_segments not available, skipping stale entry detection`,
+            `${entityId}: Current vacuum segments: ${answer.segments.map((s) => s.id).join(", ")}`,
+          );
+          removed = removedSegments(
+            entry.platform,
+            Object.values(areaMapping).flat(),
+            vacuumOptions?.last_seen_segments ?? [],
+            answer.segments,
+          );
+        } catch (error) {
+          BridgeRegistry.cleanAreaLogger.debug(
+            `${entityId}: vacuum/get_segments failed, removed rooms stay: ${haErrorText(error)}`,
           );
         }
       }
 
-      const rooms: CleanAreaRoom[] = [];
+      const segmentsOf = (haAreaId: string) =>
+        [areaMapping[haAreaId] ?? []].flat();
+      let rooms: CleanAreaRoom[] = [];
       for (const haAreaId of Object.keys(areaMapping)) {
-        const segments = areaMapping[haAreaId];
-        if (!segments || segments.length === 0) {
+        if (segmentsOf(haAreaId).length === 0) {
           BridgeRegistry.cleanAreaLogger.debug(
             `${entityId}: Skipping HA area ${haAreaId}, no segments mapped`,
-          );
-          continue;
-        }
-        // Skip entries where none of the segment IDs exist on the vacuum.
-        if (
-          validSegmentIds &&
-          !segments.some((sid) => validSegmentIds!.has(sid))
-        ) {
-          const areaName = this.registry.areas.get(haAreaId) ?? haAreaId;
-          BridgeRegistry.cleanAreaLogger.info(
-            `${entityId}: Skipping stale HA area "${areaName}" (${haAreaId}), segments [${segments.join(", ")}] no longer exist on vacuum`,
           );
           continue;
         }
@@ -928,6 +929,21 @@ export class BridgeRegistry {
       }
 
       rooms.sort((a, b) => a.name.localeCompare(b.name));
+
+      const gone = rooms.filter(({ haAreaId }) =>
+        segmentsOf(haAreaId).every((id) => removed.has(id)),
+      );
+      // without any area the vacuum would show the rooms of the robot instead
+      if (gone.length > 0 && gone.length < rooms.length) {
+        rooms = rooms
+          .map((room, i) => ({ ...room, modePosition: i + 1 }))
+          .filter((_, i) => !gone.includes(rooms[i]));
+        for (const { haAreaId, name } of gone) {
+          BridgeRegistry.cleanAreaLogger.info(
+            `${entityId}: Skipping HA area "${name}" (${haAreaId}), segments [${segmentsOf(haAreaId).join(", ")}] no longer exist on vacuum`,
+          );
+        }
+      }
 
       if (rooms.length > 0) {
         BridgeRegistry.cleanAreaLogger.info(

@@ -118,6 +118,8 @@ export interface CleanAreaRoom {
   haAreaId: string;
   /** Human-readable area name from HA area registry */
   name: string;
+  /** Position for the run mode number, set when areas before it were left out */
+  modePosition?: number;
 }
 
 export interface VacuumDeviceAttributes {
