@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.2.0 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.3.0-alpha.1062 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.3.0-alpha.1063 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -780,6 +780,9 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.3.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.3.0-alpha.1063:**
+- **Deleted vacuum rooms** ([#262](https://github.com/RiDDiX/home-assistant-matter-hub/issues/262)): a Home Assistant area is no longer shown when its rooms were deleted in the app of the robot. Works for Roborock, Ecovacs, Electrolux and Dreame (`dreame_vacuum`), and for `roomba_rest980` versions that report rooms. In any doubt the area stays. The room modes of the other areas keep their numbers. See [Robot Vacuum](https://riddix.github.io/home-assistant-matter-hub/devices/robot-vacuum#deleted-rooms).
 
 **v2.3.0-alpha.1062:**
 - **Vacuum rooms after a restart** ([#604](https://github.com/RiDDiX/home-assistant-matter-hub/issues/604)): Valetudo and Roborock vacuums get their rooms as soon as Home Assistant reports them. Before, a vacuum that was still offline when Matter Hub started showed a single Home area until the bridge restarted. Rooms you rename or add later are taken over once the vacuum is docked or idle. See [Robot Vacuum](https://riddix.github.io/home-assistant-matter-hub/devices/robot-vacuum#valetudo-support).
