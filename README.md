@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.2.0 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.3.0-alpha.1060 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.3.0-alpha.1061 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -753,7 +753,7 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 | **🌐 Network Diagnostic API** | mDNS/network diagnostic endpoint with dashboard card |
 | **🔌 Energy on Composed Devices** | Energy/power measurement clusters on composed endpoints |
 | **🩺 Multi-Admin Fabric Diagnostics** | Per-fabric session info in health API |
-| **🩺 Docker HEALTHCHECK** | Native healthcheck in standalone and addon images |
+| **🩺 Docker HEALTHCHECK** | Native healthcheck in the standalone image |
 | **🔒 Admin Password Hashing** | Admin password stored hashed, `timingSafeEqual` for lock PIN verification |
 | **🧵 Matter.js 0.16.11** | Updated Matter stack |
 | **🌍 Polish + Traditional Chinese** | New `pl` and `zh-tw` locales |
@@ -780,6 +780,12 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.3.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.3.0-alpha.1061:**
+- **Integrations that load late** ([#604](https://github.com/RiDDiX/home-assistant-matter-hub/issues/604)): when Matter Hub starts before an integration such as Zigbee2MQTT is ready, humidity and battery of a device are added as soon as Home Assistant reports them. Before, they stayed missing until the bridge restarted. Fans that come online unchanged are no longer removed and added again.
+- **Connection to Home Assistant** ([#604](https://github.com/RiDDiX/home-assistant-matter-hub/issues/604)): the first start waits for a slow Home Assistant without the limit of 10 minutes, and logs a warning every 10 minutes. State updates requested while the connection was down now start after the reconnect. Connection errors in the log are readable instead of a bare number.
+- **Disable battery mapping**: the switch now also works for a climate entity that exposes its fan as a separate tile (`climateExposeFan`).
+- **Docs**: the [FAQ](https://riddix.github.io/home-assistant-matter-hub/faq#what-happens-to-my-devices-when-home-assistant-restarts) explains what happens to your devices when Home Assistant restarts.
 
 **v2.3.0-alpha.1060:**
 - **German texts corrected** ([#602](https://github.com/RiDDiX/home-assistant-matter-hub/pull/602)): 24 texts that were wrong or hard to read are fixed, such as the help for energy sensors and for a locked out web login. Messages after starting or stopping all bridges and the bridge count on the health page now read correctly in German.
