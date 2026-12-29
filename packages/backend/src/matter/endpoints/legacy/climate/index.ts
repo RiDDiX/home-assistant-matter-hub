@@ -135,6 +135,19 @@ const ventilationOnlyModes: ClimateHvacMode[] = [
   ClimateHvacMode.dry,
 ];
 
+// Many devices report humidity without supporting target humidity control.
+export function climateHasHumidity(
+  attributes: ClimateDeviceAttributes,
+): boolean {
+  return (
+    attributes.current_humidity != null ||
+    testBit(
+      attributes.supported_features ?? 0,
+      ClimateDeviceFeature.TARGET_HUMIDITY,
+    )
+  );
+}
+
 export function ClimateDevice(
   homeAssistantEntity: HomeAssistantEntityBehavior.State,
   includeBasicInformation = true,
@@ -149,7 +162,11 @@ export function ClimateDevice(
   const hasBatteryAttr =
     attributes.battery_level != null || attributes.battery != null;
   const hasBatteryEntity = !!homeAssistantEntity.mapping?.batteryEntity;
-  const hasBattery = hasBatteryAttr || hasBatteryEntity;
+  // The climate and fan composite calls this directly, past the strip in
+  // createLegacyEndpointType (#427).
+  const hasBattery =
+    homeAssistantEntity.mapping?.disableBatteryMapping !== true &&
+    (hasBatteryAttr || hasBatteryEntity);
   const hvacModes = attributes.hvac_modes ?? [];
 
   // heat_cool-only zones (e.g. HVAC zones that follow the main system) get
@@ -184,11 +201,7 @@ export function ClimateDevice(
     );
   }
 
-  // Check if current_humidity attribute exists (not just TARGET_HUMIDITY feature)
-  // Many devices report humidity without supporting target humidity control
-  const supportsHumidity =
-    attributes.current_humidity != null ||
-    testBit(supportedFeatures, ClimateDeviceFeature.TARGET_HUMIDITY);
+  const supportsHumidity = climateHasHumidity(attributes);
   // Per-entity opt-out or implied by Apple Adaptive Temperature: skip OnOff so
   // room-level "off" voice commands don't turn the thermostat off alongside
   // lights. climateBlockOff skips it too, Apple's power button would otherwise

@@ -10,7 +10,7 @@ import {
 } from "home-assistant-js-websocket";
 import type { BetterLogger, LoggerService } from "../../core/app/logger.js";
 import { Service } from "../../core/ioc/service.js";
-import { sendHaMessage } from "../../utils/send-ha-message.js";
+import { haErrorText, sendHaMessage } from "../../utils/send-ha-message.js";
 
 // Treat DNS / routing / TLS hiccups the same as ERR_CANNOT_CONNECT: log and
 // retry instead of crashing startup. The HA WS library only emits
@@ -40,6 +40,8 @@ export function isTransientConnectError(reason: unknown): boolean {
 // powered off, NAT drop) would leave the socket open and silent.
 const PING_INTERVAL_MS = 30_000;
 const PONG_TIMEOUT_MS = 10_000;
+
+const NOT_RUNNING_WARN_MS = 10 * 60_000;
 
 // Fired on the connection when HA runs again after a reconnect, listeners must
 // not trust an entity to be gone before that (#438). The library types only
@@ -126,15 +128,15 @@ export class HomeAssistantClient extends Service {
 
   private startHeartbeat(connection: Connection) {
     this.heartbeat = setInterval(() => {
-      if (!connection.connected) {
-        this.missedPongs = 0;
-        return;
-      }
+      if (!connection.connected) return;
+      const socket = connection.socket;
       sendHaMessage(connection, { type: "ping" }, PONG_TIMEOUT_MS).then(
         () => {
           this.missedPongs = 0;
         },
         () => {
+          // the ping went down with an earlier socket
+          if (connection.socket !== socket) return;
           // one slow answer from a busy HA is no reason to drop the socket
           if (++this.missedPongs < 2) return;
           this.missedPongs = 0;
@@ -171,6 +173,7 @@ export class HomeAssistantClient extends Service {
       this.setRunning(false);
     });
     connection.addEventListener("ready", () => {
+      this.missedPongs = 0;
       // the token may belong to another user after a reconnect
       void this.lookupUser(connection);
       const generation = ++this.runningPollGeneration;
@@ -214,11 +217,7 @@ export class HomeAssistantClient extends Service {
         if (!isTransientConnectError(reason)) {
           this.log.errorCtx(
             "Reconnect to Home Assistant failed, restart after checking the access token",
-            new Error(
-              reason === ERR_INVALID_AUTH
-                ? "Invalid authentication credentials"
-                : String(reason),
-            ),
+            new Error(haErrorText(reason)),
             { url: this.options.url },
           );
           return;
@@ -227,7 +226,7 @@ export class HomeAssistantClient extends Service {
           url: this.options.url,
           attempt,
           retryDelayMs: 5000,
-          reason: reason instanceof Error ? reason.message : String(reason),
+          reason: haErrorText(reason),
         });
       }
     }
@@ -257,7 +256,7 @@ export class HomeAssistantClient extends Service {
       this._isAdmin = user.is_admin;
     } catch (e) {
       this.log.debugCtx("Home Assistant user lookup failed", {
-        reason: e instanceof Error ? e.message : String(e),
+        reason: haErrorText(e),
       });
     } finally {
       clearTimeout(timer);
@@ -317,12 +316,14 @@ export class HomeAssistantClient extends Service {
             attempt,
             maxAttempts: maxConnectAttempts,
             retryDelayMs: 5000,
-            reason: reason instanceof Error ? reason.message : String(reason),
+            reason: haErrorText(reason),
           });
           await new Promise((resolve) => setTimeout(resolve, 5000));
           continue;
         }
-        throw new Error(`Unable to connect to home assistant: ${reason}`);
+        throw new Error(
+          `Unable to connect to home assistant: ${haErrorText(reason)}`,
+        );
       }
     }
     throw new Error(
@@ -337,35 +338,45 @@ export class HomeAssistantClient extends Service {
       message: "Application will be available once connection is established",
     });
 
-    const deadline = Date.now() + 10 * 60_000;
     let state: string | undefined;
-    while (Date.now() < deadline) {
-      await new Promise((resolve) =>
-        setTimeout(resolve, Math.min(5000, deadline - Date.now())),
-      );
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      try {
-        const config = await sendHaMessage<HassConfig>(
-          connection,
-          { type: "get_config" },
-          Math.min(this.options.messageTimeoutMs, remaining),
-        );
-        state = config.state;
-        this.log.debugCtx("Home Assistant state update", { state });
-        if (state === "RUNNING") {
-          this._initialConfig = config;
-          this.log.infoCtx("Home Assistant is up and running", { state });
-          return;
+    const warning = setInterval(() => {
+      this.log.warnCtx("Still waiting for Home Assistant to be running", {
+        state: state ?? "unknown",
+      });
+    }, NOT_RUNNING_WARN_MS);
+    // The library stops retrying after an auth_invalid on reconnect, the poll
+    // would go on against a dead connection.
+    let refused = false;
+    const onRefused = () => {
+      refused = true;
+    };
+    connection.addEventListener("reconnect-error", onRefused);
+    try {
+      while (!refused) {
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+        try {
+          const config = await sendHaMessage<HassConfig>(
+            connection,
+            { type: "get_config" },
+            this.options.messageTimeoutMs,
+          );
+          state = config.state;
+          this.log.debugCtx("Home Assistant state update", { state });
+          if (state === "RUNNING") {
+            this._initialConfig = config;
+            this.log.infoCtx("Home Assistant is up and running", { state });
+            return;
+          }
+        } catch (error) {
+          this.log.debugCtx("Retrying Home Assistant state check", {
+            error: error instanceof Error ? error.message : String(error),
+          });
         }
-      } catch (error) {
-        this.log.debugCtx("Retrying Home Assistant state check", {
-          error: error instanceof Error ? error.message : String(error),
-        });
       }
+      throw ERR_INVALID_AUTH;
+    } finally {
+      clearInterval(warning);
+      connection.removeEventListener("reconnect-error", onRefused);
     }
-    throw new Error(
-      `Home Assistant did not reach RUNNING state within 10 minutes (last state: ${state ?? "unknown"})`,
-    );
   }
 }

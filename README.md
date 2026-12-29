@@ -753,7 +753,7 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 | **🌐 Network Diagnostic API** | mDNS/network diagnostic endpoint with dashboard card |
 | **🔌 Energy on Composed Devices** | Energy/power measurement clusters on composed endpoints |
 | **🩺 Multi-Admin Fabric Diagnostics** | Per-fabric session info in health API |
-| **🩺 Docker HEALTHCHECK** | Native healthcheck in standalone and addon images |
+| **🩺 Docker HEALTHCHECK** | Native healthcheck in the standalone image |
 | **🔒 Admin Password Hashing** | Admin password stored hashed, `timingSafeEqual` for lock PIN verification |
 | **🧵 Matter.js 0.16.11** | Updated Matter stack |
 | **🌍 Polish + Traditional Chinese** | New `pl` and `zh-tw` locales |

@@ -146,11 +146,7 @@ export function createLegacyEndpointType(
       type = overrideFactory(ha, options);
       // A wired default (smoke_co_alarm, solar_power) only stands in for no
       // battery at all, so a battery entity or attribute drops it.
-      const attrs = entity.state.attributes as {
-        battery?: number;
-        battery_level?: number;
-      };
-      const batteryAttr = attrs.battery != null || attrs.battery_level != null;
+      const batteryAttr = hasBatteryAttribute(entity.state.attributes);
       if (type && (mapping.batteryEntity || batteryAttr)) {
         type = withoutWiredPowerSource(type);
       }
@@ -270,6 +266,50 @@ export function resolveCleaningModeOptions(
     options = ["vacuum", "mop", "vacuum_and_mop", "vacuum_then_mop"];
   }
   return options;
+}
+
+function hasBatteryAttribute(attributes: object | undefined): boolean {
+  const attrs = attributes as
+    | { battery?: number; battery_level?: number }
+    | undefined;
+  return attrs?.battery != null || attrs?.battery_level != null;
+}
+
+// Domains and device type overrides whose factory adds a PowerSource for the
+// battery attribute of the entity itself.
+const batteryAttributeTypes = new Set<string>([
+  "binary_sensor",
+  "climate",
+  "cover",
+  "fan",
+  "input_boolean",
+  "lawn_mower",
+  "light",
+  "lock",
+  "switch",
+  "valve",
+  "door_lock",
+  "on_off_plugin_unit",
+  "pump",
+  "robotic_lawn_mower",
+  "thermostat",
+  "water_valve",
+  "window_covering",
+] satisfies (`${HomeAssistantDomain}` | MatterDeviceType)[]);
+
+export function batteryFromAttribute(
+  entityId: string,
+  mapping: EntityMappingConfig | undefined,
+  attributes: object | undefined,
+): boolean {
+  if (mapping?.batteryEntity || mapping?.disableBatteryMapping) return false;
+  const domain = entityId.split(".")[0];
+  // its on_off_plugin_unit is AlarmOnOffDevice, which has no battery variant
+  if (domain === "alarm_control_panel") return false;
+  return (
+    batteryAttributeTypes.has(mapping?.matterDeviceType || domain) &&
+    hasBatteryAttribute(attributes)
+  );
 }
 
 function hasPowerSource(type: EndpointType): boolean {

@@ -27,6 +27,7 @@ function makeSync() {
     entity: () => undefined,
     fullEntities: {},
     isAutoBatteryMappingEnabled: () => false,
+    grantRefreshRetries: () => {},
   } as unknown as BridgeRegistry;
   const log = { info: vi.fn(), warn: vi.fn() } as unknown as Logger;
   const sync = new EntityMappingSync(registry, () => undefined, log);
@@ -82,13 +83,18 @@ describe("vacuum room fingerprint", () => {
     const refresh = vi.fn().mockResolvedValue(undefined);
     const changed = new Set([VACUUM]);
 
-    sync.maybeRetry({ [VACUUM]: vacuum("docked") }, changed, true, refresh);
+    sync.maybeRetry(
+      { [VACUUM]: vacuum("docked") },
+      changed,
+      () => true,
+      refresh,
+    );
     expect(sync.retryPending).toBe(false);
 
     sync.maybeRetry(
       { [VACUUM]: vacuum("docked", ROOMS) },
       changed,
-      true,
+      () => true,
       refresh,
     );
     expect(sync.retryPending).toBe(true);
@@ -99,9 +105,52 @@ describe("vacuum room fingerprint", () => {
     sync.maybeRetry(
       { [VACUUM]: vacuum("cleaning", ROOMS) },
       changed,
-      true,
+      () => true,
       refresh,
     );
     expect(sync.retryPending).toBe(false);
+  });
+
+  // #604: a state that comes in while the refresh runs may be too late for it
+  describe("a call held back by a running refresh", () => {
+    async function heldBack(during?: "cancel" | "fail") {
+      const { sync, set } = makeSync();
+      set(vacuum("unavailable"));
+      // the refresh mounts nothing new, its snapshot is older than the rooms
+      const arm = () =>
+        sync.rebuildCandidates([
+          [VACUUM, sync.computeFingerprint(undefined, VACUUM)],
+        ]);
+      const push = (state: string) =>
+        sync.maybeRetry(
+          { [VACUUM]: vacuum(state, ROOMS) },
+          new Set([VACUUM]),
+          () => true,
+          refresh,
+        );
+      const refresh = vi.fn(async () => {
+        arm();
+        if (refresh.mock.calls.length > 1) return;
+        push("cleaning");
+        if (during === "cancel") sync.cancelRetry();
+        if (during === "fail") throw new Error("refresh failed");
+      });
+      arm();
+      push("docked");
+      await new Promise((r) => setTimeout(r, 50));
+      return refresh.mock.calls.length;
+    }
+
+    it("runs once the refresh is done", async () => {
+      expect(await heldBack()).toBe(2);
+    });
+
+    it("is dropped by cancelRetry", async () => {
+      expect(await heldBack("cancel")).toBe(1);
+    });
+
+    it("is dropped when the refresh failed", async () => {
+      expect(await heldBack("fail")).toBe(1);
+    });
   });
 });

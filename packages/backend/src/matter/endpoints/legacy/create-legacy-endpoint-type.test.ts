@@ -6,6 +6,7 @@ import {
   ClimateHvacMode,
   ClusterId,
   type CoverDeviceAttributes,
+  type EntityMappingConfig,
   type FanDeviceAttributes,
   HomeAssistantDomain,
   type HomeAssistantEntityInformation,
@@ -15,7 +16,9 @@ import {
   type LawnMowerDeviceAttributes,
   type LightDeviceAttributes,
   LightDeviceColorMode,
+  type MatterDeviceType,
   MediaPlayerDeviceFeature,
+  matterDeviceTypeLabels,
   type SensorDeviceAttributes,
   SensorDeviceClass,
   type VacuumDeviceAttributes,
@@ -26,7 +29,10 @@ import { Endpoint, type EndpointType } from "@matter/main";
 import { uniq } from "lodash-es";
 import { describe, expect, it } from "vitest";
 import { DefaultPowerSourceServer } from "../../behaviors/power-source-server.js";
-import { createLegacyEndpointType } from "./create-legacy-endpoint-type.js";
+import {
+  batteryFromAttribute,
+  createLegacyEndpointType,
+} from "./create-legacy-endpoint-type.js";
 
 const testEntities: Record<
   HomeAssistantDomain,
@@ -342,6 +348,63 @@ describe("explicit matterDeviceType battery (#408)", () => {
     );
     expect(type).toBeDefined();
     expect(type!.behaviors).not.toHaveProperty("powerSource");
+  });
+});
+
+// The bridge rebuilds an endpoint once the attribute appears (#604), so the
+// predicate has to name exactly the factories that turn it into a cluster.
+describe("batteryFromAttribute", () => {
+  // A smoke alarm goes from its wired default to a battery, the others from
+  // none.
+  const gainsBattery = (
+    entity: HomeAssistantEntityInformation,
+    mapping?: EntityMappingConfig,
+  ) => {
+    const [without, battery] = [undefined, 50].map((level) => {
+      const attributes = {
+        ...entity.state.attributes,
+        battery: level,
+        battery_level: undefined,
+      };
+      const state = { ...entity.state, attributes };
+      const type = createLegacyEndpointType({ ...entity, state }, mapping);
+      return (type?.behaviors as Record<string, unknown>)?.powerSource;
+    });
+    return battery !== undefined && battery !== without;
+  };
+
+  it.each(
+    Object.entries(testEntities).filter(([, entities]) => entities.length > 0),
+  )("matches the %s factory", (_, entities) => {
+    for (const entity of entities) {
+      expect(
+        batteryFromAttribute(entity.entity_id, undefined, { battery: 50 }),
+      ).toBe(gainsBattery(entity));
+    }
+  });
+
+  it.each(
+    Object.keys(matterDeviceTypeLabels) as MatterDeviceType[],
+  )("matches the %s override", (matterDeviceType) => {
+    const entity = createEntity("switch.x", "on", {
+      hvac_modes: [ClimateHvacMode.heat],
+      options: ["a", "b"],
+    });
+    const mapping = { entityId: "switch.x", matterDeviceType };
+    expect(batteryFromAttribute("switch.x", mapping, { battery: 50 })).toBe(
+      gainsBattery(entity, mapping),
+    );
+  });
+
+  it("leaves out an alarm panel mapped to a plug", () => {
+    const entityId = "alarm_control_panel.a1";
+    const mapping = {
+      entityId,
+      matterDeviceType: "on_off_plugin_unit",
+    } as const;
+    expect(batteryFromAttribute(entityId, mapping, { battery: 50 })).toBe(
+      false,
+    );
   });
 });
 

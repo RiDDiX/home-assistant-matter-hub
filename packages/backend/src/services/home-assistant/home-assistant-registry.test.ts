@@ -4,7 +4,7 @@ import {
   HomeAssistantMatcherType,
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
-import type { Connection } from "home-assistant-js-websocket";
+import { Connection, ERR_CONNECTION_LOST } from "home-assistant-js-websocket";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeDataProvider } from "../bridges/bridge-data-provider.js";
 import { BridgeRegistry } from "../bridges/bridge-registry.js";
@@ -274,6 +274,55 @@ describe("HomeAssistantRegistry", () => {
     fake.fireReady();
     await vi.runAllTimersAsync();
     await expect(initPromise).resolves.toBeUndefined();
+  });
+
+  it("waits for the reconnect when it had to send while offline", async () => {
+    const fake = makeConnection({ initiallyConnected: false });
+    fake.connection.sendMessagePromise = vi.fn(() =>
+      fake.connection.connected
+        ? Promise.resolve([])
+        : Promise.reject(ERR_CONNECTION_LOST),
+    ) as unknown as Connection["sendMessagePromise"];
+    const client = { connection: fake.connection } as HomeAssistantClient;
+    const registry = new HomeAssistantRegistry(client, defaultOptions);
+
+    // the first wait runs out, the queries go out offline
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(fake.connection.sendMessagePromise).toHaveBeenCalled();
+    vi.mocked(fake.connection.sendMessagePromise).mockClear();
+
+    fake.fireReady();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.connection.sendMessagePromise).toHaveBeenCalled();
+    await vi.runAllTimersAsync();
+    await registry.construction;
+  });
+
+  it("does not make the library skip the next ready listener", async () => {
+    const socket = Object.assign(new EventTarget(), {
+      OPEN: 1,
+      readyState: 3,
+      haVersion: "2026.12.0",
+    });
+    const connection = new Connection(socket as never, {
+      setupRetry: 0,
+      createSocket: async () => socket as never,
+    });
+    connection.sendMessagePromise = async () => [] as never;
+    const registry = new HomeAssistantRegistry(
+      { connection } as HomeAssistantClient,
+      defaultOptions,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    const onReady = vi.fn();
+    connection.addEventListener("ready", onReady);
+
+    socket.readyState = 1;
+    connection.fireEvent("ready");
+    expect(onReady).toHaveBeenCalledTimes(1);
+    await vi.runAllTimersAsync();
+    await registry.construction;
+    expect(connection.eventListeners.get("ready")).toEqual([onReady]);
   });
 
   it("propagates non-connection errors to withRetry", async () => {

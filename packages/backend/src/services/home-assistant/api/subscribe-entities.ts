@@ -9,6 +9,7 @@ import {
 } from "home-assistant-js-websocket";
 import type { Store } from "home-assistant-js-websocket/dist/store.js";
 import { atLeastHaVersion } from "home-assistant-js-websocket/dist/util.js";
+import { haErrorText } from "../../../utils/send-ha-message.js";
 import { HA_RUNNING_EVENT } from "../home-assistant-client.js";
 
 const logger = Logger.get("SubscribeEntities");
@@ -175,39 +176,52 @@ const subscribeUpdates = async (
     resubscribed = true;
     running = false;
     missing.clear();
+    subscribe();
   };
   const onRunning = () => {
     running = true;
     dropMissing();
   };
 
-  const unsubscribe = await conn.subscribeMessage<StatesUpdates>(
-    (ev) => {
-      if (resubscribed) {
-        resubscribed = false;
-        for (const id in store.state ?? {}) missing.add(id);
-      }
-      for (const id in ev.a ?? {}) {
-        missing.delete(id);
-        cancelRemoval(id);
-      }
-      if (ev.a || ev.c) processEvent(store, { a: ev.a, c: ev.c });
-      ev.r?.forEach(removeLater);
-      if (running) dropMissing();
-    },
-    {
-      type: "subscribe_entities",
-      entity_ids: entityIds,
-    },
-  );
+  // Sent from here on every ready event: the library's own resubscribe loses a
+  // subscription made while the socket is down and revives one dropped there.
+  let unsubscribe: Promise<() => Promise<void>> | undefined;
+  const subscribe = () => {
+    unsubscribe = conn.subscribeMessage<StatesUpdates>(
+      (ev) => {
+        if (resubscribed) {
+          resubscribed = false;
+          for (const id in store.state ?? {}) missing.add(id);
+        }
+        for (const id in ev.a ?? {}) {
+          missing.delete(id);
+          cancelRemoval(id);
+        }
+        if (ev.a || ev.c) processEvent(store, { a: ev.a, c: ev.c });
+        ev.r?.forEach(removeLater);
+        if (running) dropMissing();
+      },
+      {
+        type: "subscribe_entities",
+        entity_ids: entityIds,
+      },
+      { resubscribe: false },
+    );
+    unsubscribe = unsubscribe.catch((e) => {
+      logger.warn(`Subscribing to entity states failed: ${haErrorText(e)}`);
+      return async () => {};
+    });
+  };
+  if (conn.connected) subscribe();
   conn.addEventListener("ready", onReady);
   conn.addEventListener(HA_RUNNING_EVENT, onRunning);
   return async () => {
     conn.removeEventListener("ready", onReady);
     conn.removeEventListener(HA_RUNNING_EVENT, onRunning);
     cancelRemovals();
-    // a last event can still come in meanwhile
-    await unsubscribe().finally(cancelRemovals);
+    // A last event can still come in meanwhile. A drop cuts this off, but the
+    // subscription is gone with the socket.
+    await (await unsubscribe)?.().then(cancelRemovals, cancelRemovals);
   };
 };
 

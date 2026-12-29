@@ -1,9 +1,19 @@
-import type {
+import { Logger } from "@matter/general";
+import {
   Connection,
-  HassEntities,
-  HassEntity,
+  ERR_CANNOT_CONNECT,
+  type HassEntities,
+  type HassEntity,
 } from "home-assistant-js-websocket";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { HA_RUNNING_EVENT } from "../home-assistant-client.js";
 import { diffEntityRefs, subscribeEntities } from "./subscribe-entities.js";
 
@@ -214,5 +224,190 @@ describe("subscribeEntities across a reconnect", () => {
     expect(unsubscribeMessage).toHaveBeenCalledTimes(1);
     expect(listeners.get("ready")?.size).toBe(0);
     expect(listeners.get(HA_RUNNING_EVENT)?.size).toBe(0);
+  });
+});
+
+// Against the real library, its handling of an offline subscription is the point.
+describe("subscribeEntities while the socket is down", () => {
+  class FakeSocket extends EventTarget {
+    readonly OPEN = 1;
+    readonly haVersion = "2026.12.0";
+    readyState = 1;
+    sent: { id: number; type: string; entity_ids?: string[] }[] = [];
+    send(data: string) {
+      this.sent.push(JSON.parse(data));
+    }
+    close() {
+      this.readyState = 3;
+      this.dispatchEvent(new Event("close"));
+    }
+    subscriptions() {
+      return this.sent.filter((m) => m.type === "subscribe_entities");
+    }
+    answer(entityId: string) {
+      const { id } = this.subscriptions()[0];
+      const a = { [entityId]: { s: "on", a: {}, c: "ctx", lc: 1 } };
+      const data = JSON.stringify([
+        { id, type: "result", success: true, result: null },
+        { id, type: "event", event: { a } },
+      ]);
+      this.dispatchEvent(new MessageEvent("message", { data }));
+    }
+    remove(entityId: string) {
+      const { id } = this.subscriptions()[0];
+      const data = JSON.stringify({
+        id,
+        type: "event",
+        event: { r: [entityId] },
+      });
+      this.dispatchEvent(new MessageEvent("message", { data }));
+    }
+    refuse(message: string) {
+      const { id } = this.subscriptions()[0];
+      const error = { code: "unauthorized", message };
+      const data = JSON.stringify({
+        id,
+        type: "result",
+        success: false,
+        error,
+      });
+      this.dispatchEvent(new MessageEvent("message", { data }));
+    }
+  }
+
+  let sockets: FakeSocket[];
+  let haUp: boolean;
+  let conn: Connection;
+  let onChange: ReturnType<typeof vi.fn<(state: HassEntities) => void>>;
+
+  const socket = () => sockets[sockets.length - 1];
+  const drop = () => {
+    haUp = false;
+    socket().close();
+  };
+  const reconnect = async () => {
+    haUp = true;
+    await vi.advanceTimersByTimeAsync(5_000);
+  };
+  const readyListeners = () => conn.eventListeners.get("ready") ?? [];
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    sockets = [new FakeSocket()];
+    haUp = true;
+    conn = new Connection(socket() as never, {
+      setupRetry: 0,
+      createSocket: async () => {
+        if (!haUp) throw ERR_CANNOT_CONNECT;
+        sockets.push(new FakeSocket());
+        return socket() as never;
+      },
+    });
+    onChange = vi.fn();
+  });
+
+  afterEach(() => {
+    conn.close();
+    vi.useRealTimers();
+  });
+
+  it("subscribes once per socket when HA is back", async () => {
+    drop();
+    subscribeEntities(conn, onChange, ["light.a"]);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await reconnect();
+    expect(socket().subscriptions()).toHaveLength(1);
+
+    // dropped before HA answered
+    drop();
+    await reconnect();
+    expect(sockets).toHaveLength(3);
+    expect(socket().subscriptions()).toHaveLength(1);
+    socket().answer("light.a");
+    expect(onChange.mock.lastCall![0]["light.a"].state).toBe("on");
+  });
+
+  const watchRejections = () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    onTestFinished(() => {
+      process.off("unhandledRejection", unhandled);
+    });
+    return unhandled;
+  };
+
+  it("logs a refused subscription once and tears it down quietly", async () => {
+    const unhandled = watchRejections();
+    const warn = vi
+      .spyOn(Logger.prototype, "warn")
+      .mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+
+    const unsubscribe = subscribeEntities(conn, onChange, ["light.a"]);
+    await vi.advanceTimersByTimeAsync(0);
+    socket().refuse("Unauthorized");
+    await vi.advanceTimersByTimeAsync(0);
+    unsubscribe();
+    // the library keeps the collection for another 5 s
+    await vi.advanceTimersByTimeAsync(5_000);
+    vi.useRealTimers();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(unhandled).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([
+      ["Subscribing to entity states failed: Unauthorized"],
+    ]);
+  });
+
+  it("tears down quietly when a drop cuts off the unsubscribe", async () => {
+    const unhandled = watchRejections();
+    const unsubscribe = subscribeEntities(conn, onChange, ["light.a"]);
+    socket().answer("light.a");
+    await vi.advanceTimersByTimeAsync(0);
+    unsubscribe();
+    // the library keeps the collection for another 5 s
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(socket().sent.at(-1)!.type).toBe("unsubscribe_events");
+
+    // a last event arms a removal, then the socket goes away for good
+    socket().remove("light.a");
+    expect(vi.getTimerCount()).toBe(1);
+    conn.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing when it is torn down while waiting", async () => {
+    drop();
+    const unsubscribe = subscribeEntities(conn, onChange, ["light.a"]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(readyListeners()).toHaveLength(1);
+
+    unsubscribe();
+    // the library keeps the collection for another 5 s
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(readyListeners()).toHaveLength(0);
+    await reconnect();
+    expect(socket().sent).toEqual([]);
+  });
+
+  it("leaves only the new subscription of a bridge restarted while offline", async () => {
+    const unsubscribe = subscribeEntities(conn, onChange, ["light.a"]);
+    socket().answer("light.a");
+    await vi.advanceTimersByTimeAsync(0);
+    drop();
+    unsubscribe();
+    await vi.advanceTimersByTimeAsync(5_000);
+    subscribeEntities(conn, onChange, ["light.b"]);
+
+    await reconnect();
+    expect(
+      socket()
+        .subscriptions()
+        .map((m) => m.entity_ids),
+    ).toEqual([["light.b"]]);
   });
 });

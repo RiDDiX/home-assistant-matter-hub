@@ -1912,8 +1912,13 @@ export class BridgeEndpointManager extends Service {
     // reads fresh values for mapped entities (battery, humidity, etc.)
     this.registry.mergeExternalStates(states, changed);
 
-    this.mappingSync.maybeRetry(states, changed, this.observingRequested, () =>
-      this.refreshDevices().then(() => undefined),
+    // While HA is not running a refresh only defers. The registry tick after it
+    // is back refreshes and compares every entity.
+    this.mappingSync.maybeRetry(
+      states,
+      changed,
+      () => this.observingRequested && this.client.haRunning,
+      () => this.refreshDevices().then(() => undefined),
     );
 
     const allEndpoints = [...this.root.parts].filter(isEntityPart);

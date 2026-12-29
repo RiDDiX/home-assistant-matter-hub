@@ -1,17 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("home-assistant-js-websocket", () => ({
+vi.mock("home-assistant-js-websocket", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("home-assistant-js-websocket")>()),
   createConnection: vi.fn(),
   createLongLivedTokenAuth: vi.fn(() => ({})),
   getUser: vi.fn(() => Promise.resolve({ name: "admin", is_admin: true })),
-  ERR_INVALID_AUTH: 2,
-  ERR_CANNOT_CONNECT: 1,
 }));
 
 import {
   createConnection,
   createLongLivedTokenAuth,
   ERR_CANNOT_CONNECT,
+  ERR_HASS_HOST_REQUIRED,
   ERR_INVALID_AUTH,
   getUser,
 } from "home-assistant-js-websocket";
@@ -118,6 +118,7 @@ describe("HomeAssistantClient connect/retry", () => {
     const connection = {
       close: vi.fn(),
       addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
       sendMessagePromise: runningConfig,
     };
     vi.mocked(createConnection)
@@ -153,21 +154,105 @@ describe("HomeAssistantClient connect/retry", () => {
     expect(createConnection).toHaveBeenCalledTimes(60);
   });
 
-  it("closes a silent startup connection at the running-state deadline", async () => {
-    const close = vi.fn();
-    const sendMessagePromise = vi.fn(() => new Promise(() => {}));
-    vi.mocked(createConnection).mockResolvedValue({
-      close,
-      sendMessagePromise,
-    } as never);
-    const client = new HomeAssistantClient(fakeLogger(), options);
-    const rejected = expect(client.construction).rejects.toThrow(
-      "within 10 minutes",
+  it("names the library's error numbers in the retry log and the fatal error", async () => {
+    const warnCtx = vi.fn();
+    vi.mocked(createConnection)
+      .mockRejectedValueOnce(ERR_CANNOT_CONNECT)
+      .mockRejectedValueOnce(ERR_HASS_HOST_REQUIRED);
+    const client = new HomeAssistantClient(
+      { get: () => ({ warnCtx }) } as unknown as LoggerService,
+      options,
     );
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    const rejected = expect(client.construction).rejects.toThrow(
+      "Unable to connect to home assistant: Home Assistant URL required",
+    );
+    await vi.runAllTimersAsync();
     await rejected;
-    expect(sendMessagePromise.mock.calls.length).toBeGreaterThan(1);
-    expect(close).toHaveBeenCalledOnce();
+    expect(warnCtx).toHaveBeenCalledExactlyOnceWith(
+      "Unable to connect to Home Assistant, retrying...",
+      expect.objectContaining({ reason: "Cannot connect" }),
+    );
+  });
+
+  describe("while HA is not running yet", () => {
+    let listeners: Map<string, () => void>;
+    let warnCtx: ReturnType<typeof vi.fn>;
+    let close: ReturnType<typeof vi.fn>;
+    let sendMessagePromise: ReturnType<typeof vi.fn>;
+    let client: HomeAssistantClient;
+
+    beforeEach(() => {
+      listeners = new Map();
+      warnCtx = vi.fn();
+      close = vi.fn();
+      sendMessagePromise = vi.fn(async () => ({ state: "STARTING" }));
+      vi.mocked(createConnection).mockResolvedValue({
+        close,
+        sendMessagePromise,
+        addEventListener: (event: string, cb: () => void) => {
+          listeners.set(event, cb);
+        },
+        removeEventListener: (event: string, cb: () => void) => {
+          if (listeners.get(event) === cb) listeners.delete(event);
+        },
+      } as never);
+      client = new HomeAssistantClient(
+        {
+          get: () => ({
+            infoCtx: vi.fn(),
+            warnCtx,
+            errorCtx: vi.fn(),
+            debugCtx: vi.fn(),
+          }),
+        } as unknown as LoggerService,
+        options,
+      );
+    });
+
+    it("keeps waiting, warns every 10 minutes and starts once HA runs", async () => {
+      let done = false;
+      const init = client.construction.then(() => {
+        done = true;
+      });
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(warnCtx).toHaveBeenCalledExactlyOnceWith(
+        "Still waiting for Home Assistant to be running",
+        { state: "STARTING" },
+      );
+
+      // an HA that never answers blocks neither the poll nor the warning
+      sendMessagePromise.mockImplementation(() => new Promise(() => {}));
+      sendMessagePromise.mockClear();
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(warnCtx).toHaveBeenCalledTimes(2);
+      expect(sendMessagePromise.mock.calls.length).toBeGreaterThan(1);
+      expect(done).toBe(false);
+
+      sendMessagePromise.mockImplementation(runningConfig);
+      await vi.advanceTimersByTimeAsync(options.messageTimeoutMs + 5_000);
+      await init;
+      expect(createConnection).toHaveBeenCalledTimes(1);
+      expect(close).not.toHaveBeenCalled();
+      // only the heartbeat is left
+      expect(vi.getTimerCount()).toBe(1);
+      await client.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("gives up when HA refuses the token on a reconnect", async () => {
+      const rejected = expect(client.construction).rejects.toThrow(
+        "Authentication failed",
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+      listeners.get("reconnect-error")?.();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await rejected;
+
+      expect(createConnection).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledOnce();
+      expect(listeners.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 });
 
@@ -195,6 +280,7 @@ describe("HomeAssistantClient haRunning", () => {
       addEventListener: vi.fn((event: string, cb: () => void) => {
         listeners[event] = cb;
       }),
+      removeEventListener: vi.fn(),
     };
     vi.mocked(createConnection).mockResolvedValue(connection as never);
   });
@@ -227,6 +313,7 @@ describe("HomeAssistantClient haRunning", () => {
       addEventListener: vi.fn((event: string, cb: () => void) => {
         listeners[event] = cb;
       }),
+      removeEventListener: vi.fn(),
     };
     vi.mocked(createConnection).mockResolvedValue(connection as never);
     const client = new HomeAssistantClient(fakeLogger(), options);
@@ -339,6 +426,7 @@ describe("HomeAssistantClient connection recovery", () => {
       addEventListener: vi.fn((event: string, cb: () => void) => {
         listeners[event] = cb;
       }),
+      removeEventListener: vi.fn(),
       ...connection,
     } as never);
     const client = new HomeAssistantClient(
@@ -382,6 +470,57 @@ describe("HomeAssistantClient connection recovery", () => {
     await client.dispose();
   });
 
+  it("does not count a ping that went down with an earlier socket", async () => {
+    const reconnect = vi.fn();
+    const connection = { connected: true, socket: {}, reconnect };
+    let pong: () => Promise<unknown> = () => new Promise(() => {});
+    const sendMessagePromise = vi.fn(({ type }) =>
+      type === "get_config" ? runningConfig() : pong(),
+    );
+    const client = await connect({ ...connection, sendMessagePromise });
+    const live = client.connection as unknown as { socket: object };
+
+    // one miss on the first socket, then a ping that drops with it
+    await vi.advanceTimersByTimeAsync(40_000);
+    let drop!: (e: unknown) => void;
+    pong = () =>
+      new Promise((_, reject) => {
+        drop = reject;
+      });
+    await vi.advanceTimersByTimeAsync(20_000);
+    live.socket = {};
+    drop({ error: { code: 3, message: "Connection lost" } });
+    listeners.ready();
+
+    pong = () => new Promise(() => {});
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(reconnect).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reconnect).toHaveBeenCalledTimes(1);
+    await client.dispose();
+  });
+
+  it("starts a new socket without the misses of the last one", async () => {
+    const reconnect = vi.fn();
+    const sendMessagePromise = vi.fn(({ type }) =>
+      type === "get_config" ? runningConfig() : new Promise(() => {}),
+    );
+    const client = await connect({
+      connected: true,
+      socket: {},
+      reconnect,
+      sendMessagePromise,
+    });
+
+    await vi.advanceTimersByTimeAsync(40_000);
+    (client.connection as unknown as { socket: object }).socket = {};
+    listeners.ready();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reconnect).not.toHaveBeenCalled();
+    await client.dispose();
+  });
+
   it("dials again on the same connection after a reconnect-error", async () => {
     const socket = { haVersion: "2026.11" };
     const createSocket = vi.fn(async () => socket);
@@ -421,9 +560,12 @@ describe("HomeAssistantClient connection recovery", () => {
     expect(setSocket).not.toHaveBeenCalled();
     expect(log.warnCtx).toHaveBeenCalledWith(
       "Unable to reconnect to Home Assistant, retrying...",
-      expect.anything(),
+      expect.objectContaining({ reason: "Cannot connect" }),
     );
     expect(log.errorCtx).toHaveBeenCalledTimes(2);
+    expect(log.errorCtx.mock.lastCall![1]).toEqual(
+      new Error("Invalid authentication credentials"),
+    );
   });
 });
 
@@ -452,6 +594,7 @@ describe("HomeAssistantClient user lookup", () => {
       addEventListener: vi.fn((event: string, cb: () => void) => {
         listeners[event] = cb;
       }),
+      removeEventListener: vi.fn(),
     } as never);
   });
 

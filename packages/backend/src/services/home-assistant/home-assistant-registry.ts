@@ -259,8 +259,9 @@ export class HomeAssistantRegistry extends Service {
     this.refreshPending = true;
   }
 
-  // A start, update or API refresh that ended incomplete gets a fresh retry
-  // budget. Ticks and internal rechecks never call this, so the cap holds.
+  // A start, update or API refresh that ended incomplete and a mapping retry
+  // that failed get a fresh retry budget. Ticks and internal rechecks never
+  // call this, so the cap holds.
   grantRefreshRetries() {
     this.refreshPending = true;
     this.refreshRetries = 0;
@@ -320,23 +321,17 @@ export class HomeAssistantRegistry extends Service {
     const connection = this.client.connection;
     if (connection.connected) return;
     logger.debug("Connection not ready, waiting for reconnect...");
+    let onReady!: () => void;
+    let timeout: NodeJS.Timeout | undefined;
     await new Promise<void>((resolve) => {
-      const timeout = setTimeout(() => {
-        connection.removeEventListener("ready", onReady);
-        resolve();
-      }, timeoutMs);
-      const onReady = () => {
-        clearTimeout(timeout);
-        connection.removeEventListener("ready", onReady);
-        resolve();
-      };
+      onReady = () => resolve();
+      timeout = setTimeout(resolve, timeoutMs);
       connection.addEventListener("ready", onReady);
-      if (connection.connected) {
-        clearTimeout(timeout);
-        connection.removeEventListener("ready", onReady);
-        resolve();
-      }
     });
+    clearTimeout(timeout);
+    // Not inside onReady: the library fires over the live list, removing an
+    // entry there skips the listener after it.
+    connection.removeEventListener("ready", onReady);
   }
 
   private async runRegistryQueries(

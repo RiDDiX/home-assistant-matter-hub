@@ -331,6 +331,36 @@ describe("user composed device with out-of-filter sub-entities (#408)", () => {
 });
 
 describe("composed climate and fan", () => {
+  it("carries no battery when the battery mapping is disabled (#427)", async () => {
+    const CLIMATE = "climate.ac";
+    const climate = state(CLIMATE, "cool", "");
+    Object.assign(climate.attributes, {
+      hvac_modes: ["off", "cool", "fan_only"],
+      battery_level: 70,
+    });
+    const registry = new BridgeRegistry(
+      {
+        ...haRegistry(),
+        entities: { [CLIMATE]: { entity_id: CLIMATE, device_id: "dev1" } },
+        states: { [CLIMATE]: climate },
+        // biome-ignore lint/suspicious/noExplicitAny: minimal registry stub
+      } as any,
+      dataProvider(false),
+    );
+    const hasBattery = async (disableBatteryMapping: boolean) => {
+      const endpoint = await ComposedClimateFanEndpoint.create({
+        registry,
+        primaryEntityId: CLIMATE,
+        mapping: { entityId: CLIMATE, disableBatteryMapping },
+      });
+      return [endpoint!, ...endpoint!.parts].some(
+        (e) => "powerSource" in e.type.behaviors,
+      );
+    };
+    expect(await hasBattery(false)).toBe(true);
+    expect(await hasBattery(true)).toBe(false);
+  });
+
   it("goes unreachable when HA removes the climate entity and recovers", async () => {
     const CLIMATE = "climate.ac";
     const climate = state(CLIMATE, "cool", "");

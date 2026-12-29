@@ -427,6 +427,38 @@ describe("empty registry removal guard (#438)", () => {
     expect(gone).toBe(true);
   });
 
+  // #604: an integration that starts late, or never, leaves its entities
+  // unavailable. Only an entity that is gone from HA may be removed.
+  it("keeps an entity that stays unavailable long past the grace", async () => {
+    const ha = makeHa();
+    addOtherEntity(ha);
+    const { manager } = await buildManager(ha);
+    await manager.refreshDevices();
+    const before = vacuumEndpoint(manager);
+    const close = vi.spyOn(before, "close");
+    const remove = vi.spyOn(before, "delete");
+
+    ha.states[VACUUM] = { ...ha.states[VACUUM], state: "unavailable" };
+    delete ha.entities["light.x"];
+    delete ha.states["light.x"];
+    const base = Date.now();
+    let clock = base;
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    for (const minutes of [0, 6, 60, 600]) {
+      clock = base + minutes * 60_000;
+      ha.snapshotGeneration++;
+      await manager.refreshDevices();
+    }
+
+    expect(vacuumEndpoint(manager)).toBe(before);
+    expect(close).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    // the grace did run out, for the entity HA no longer has
+    expect(
+      [...manager.root.parts].map((p) => (p as EntityEndpoint).entityId),
+    ).toEqual([VACUUM]);
+  });
+
   it("restarts the grace after HA comes back instead of deleting at once", async () => {
     const ha = makeHa();
     const { manager } = await buildManager(ha);
@@ -830,7 +862,7 @@ describe("battery sensor appearing after endpoint creation (#450)", () => {
     m.mappingSync.maybeRetry(
       ha.states,
       new Set([BATTERY]),
-      m.observingRequested,
+      () => m.observingRequested,
       () => manager.refreshDevices(),
     );
     await new Promise((r) => setTimeout(r, 50));

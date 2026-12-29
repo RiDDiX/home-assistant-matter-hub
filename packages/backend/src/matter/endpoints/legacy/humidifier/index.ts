@@ -47,6 +47,12 @@ const HumidifierWithAutoAndSensor = Device.with(
   HumidifierHumidityMeasurementServer,
 );
 
+export function humidifierHasHumidity(
+  attributes: HumidiferDeviceAttributes,
+): boolean {
+  return attributes.current_humidity != null;
+}
+
 export function HumidifierDevice(
   homeAssistantEntity: HomeAssistantEntityBehavior.State,
 ): EndpointType {
@@ -58,7 +64,7 @@ export function HumidifierDevice(
     autoPresetName(attributes.available_modes ?? undefined) !== undefined;
 
   // Check if device has current humidity sensor
-  const hasHumiditySensor = attributes.current_humidity != null;
+  const hasHumiditySensor = humidifierHasHumidity(attributes);
 
   // Select appropriate device type based on features
   if (supportsAuto && hasHumiditySensor) {

@@ -1,28 +1,32 @@
 import type {
+  ClimateDeviceAttributes,
   EntityMappingConfig,
   HomeAssistantEntityState,
+  HumidiferDeviceAttributes,
   VacuumDeviceAttributes,
 } from "@home-assistant-matter-hub/common";
 import type { Logger } from "@matter/general";
+import { climateHasHumidity } from "../../matter/endpoints/legacy/climate/index.js";
+import { batteryFromAttribute } from "../../matter/endpoints/legacy/create-legacy-endpoint-type.js";
+import { humidifierHasHumidity } from "../../matter/endpoints/legacy/humidifier/index.js";
 import { lightShape } from "../../matter/endpoints/legacy/light/index.js";
 import {
   parseVacuumRooms,
   toAreaId,
 } from "../../matter/endpoints/legacy/vacuum/utils/parse-vacuum-rooms.js";
+import { isSentinelState } from "../../utils/sentinel-state.js";
 import type { HomeAssistantStates } from "../home-assistant/home-assistant-registry.js";
 import { type BridgeRegistry, fingerprintBattery } from "./bridge-registry.js";
 
 // #515: a fan's device type and FanControl features are frozen at endpoint
 // creation. Speed or direction gained later (LocalTuya configured after the
 // bridge started) must change the fingerprint so the endpoint rebuilds.
-// null = capabilities unknown right now, the caller keeps the stored value.
+// An unavailable fan still carries them and is built from them (#604).
+// null = no capabilities in the attributes, the caller keeps the stored value.
 function fanCapabilities(
   state: HomeAssistantEntityState | undefined,
 ): string | null {
-  if (!state || state.state === "unavailable" || state.state === "unknown") {
-    return null;
-  }
-  const attributes = (state.attributes ?? {}) as Record<string, unknown>;
+  const attributes = (state?.attributes ?? {}) as Record<string, unknown>;
   if (attributes.supported_features == null) return null;
   const presets = Array.isArray(attributes.preset_modes)
     ? [...attributes.preset_modes].sort()
@@ -30,12 +34,31 @@ function fanCapabilities(
   return JSON.stringify([attributes.supported_features, presets]);
 }
 
-// A light picks OnOff/Dimmable/ExtendedColor once from supported_color_modes,
-// whatever its state. One mounted while unavailable has none and stays
-// on/off. null = no modes to rank.
-function lightRank(state: HomeAssistantEntityState | undefined): number | null {
-  const modes = (state?.attributes as Record<string, unknown> | undefined)
-    ?.supported_color_modes;
+// Picked once from the attributes, whatever the state, and only rebuilt to a
+// higher rank. A light ranks its supported_color_modes, a climate or humidifier
+// its humidity cluster: current_humidity is missing while unavailable (#604).
+const RANKED = /^(light|climate|humidifier)\./;
+
+// null = nothing to rank.
+function shapeRank(
+  entityId: string,
+  mapping: EntityMappingConfig | undefined,
+  state: HomeAssistantEntityState | undefined,
+): number | null {
+  const attributes = state?.attributes;
+  if (!attributes) return null;
+  const type = mapping?.matterDeviceType;
+  if (entityId.startsWith("climate.")) {
+    if (type && type !== "thermostat") return null;
+    return climateHasHumidity(attributes as ClimateDeviceAttributes) ? 1 : 0;
+  }
+  if (entityId.startsWith("humidifier.")) {
+    if (type && type !== "humidifier_dehumidifier") return null;
+    return humidifierHasHumidity(attributes as HumidiferDeviceAttributes)
+      ? 1
+      : 0;
+  }
+  const modes = (attributes as Record<string, unknown>).supported_color_modes;
   return Array.isArray(modes) ? lightShape(modes).rank : null;
 }
 
@@ -84,15 +107,22 @@ export function fingerprintChange(
 export class EntityMappingSync {
   private retryScheduled = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  // the check a scheduled refresh held back, runs once that refresh is done
+  private again: (() => void) | undefined;
+  // States that already led to a refresh. A full check never repeats one, or an
+  // endpoint the refresh leaves as it is would refresh forever.
+  private readonly tried = new WeakSet<HomeAssistantEntityState>();
   // deviceId -> primary entityId of endpoints that auto-map but carry no
   // battery, bounds the per-state-batch check to a map hit
   private readonly candidates = new Map<string, string>();
   // fan entityId -> as-built capability element of its fingerprint (#515)
   private readonly fanCaps = new Map<string, string | null>();
-  // light entityId -> as-built shape rank, null = built without color modes
-  private readonly lightRanks = new Map<string, number | null>();
+  // entityId -> as-built shape rank, null = built with nothing to rank
+  private readonly shapeRanks = new Map<string, number | null>();
   // vacuum entityId -> as-built area id element, null = built without rooms
   private readonly vacuumAreas = new Map<string, string | null>();
+  // endpoints whose fingerprint has no battery, they may gain the attribute
+  private readonly withoutBattery = new Set<string>();
 
   constructor(
     private readonly registry: BridgeRegistry,
@@ -125,25 +155,44 @@ export class EntityMappingSync {
     );
   }
 
+  // The endpoint takes its battery from the entity's own attribute. An
+  // auto-mapped sensor wins, a binary sensor's is not in the fingerprint.
+  private ownBattery(
+    mapping: EntityMappingConfig | undefined,
+    entityId: string,
+    state: HomeAssistantEntityState | undefined,
+  ): boolean {
+    if (!batteryFromAttribute(entityId, mapping, state?.attributes)) {
+      return false;
+    }
+    const deviceId = this.registry.entity(entityId)?.device_id;
+    if (!deviceId || !this.registry.isAutoBatteryMappingEnabled?.())
+      return true;
+    const sensor = this.registry.findBatteryEntityForDevice(deviceId);
+    return !sensor || sensor === entityId;
+  }
+
   // the auto-resolved battery is part of the endpoint shape, so a sensor
-  // that appears later must change the fingerprint and rebuild. JSON tuple
-  // so mapping text can never collide with a battery marker.
+  // that appears later must change the fingerprint and rebuild. true stands for
+  // the entity's own battery attribute (#604). JSON tuple so mapping text can
+  // never collide with a battery marker.
   computeFingerprint(
     mapping: EntityMappingConfig | undefined,
     entityId?: string,
   ): string {
+    const state = entityId ? this.registry.initialState(entityId) : undefined;
     const battery = entityId
-      ? this.registry.batteryFingerprintFor(entityId, mapping)
+      ? this.registry.batteryFingerprintFor(entityId, mapping) ||
+        this.ownBattery(mapping, entityId, state)
       : "";
     const tuple: unknown[] = [mapping ?? null, battery || null];
-    // fans, lights and vacuums carry a third capability element (#515); other
-    // domains keep the two-element tuple so their stored fingerprints stay valid
+    // fans, vacuums and ranked shapes carry a third capability element (#515)
     if (entityId?.startsWith("fan.")) {
-      tuple.push(fanCapabilities(this.registry.initialState(entityId)));
-    } else if (entityId?.startsWith("light.")) {
-      tuple.push(lightRank(this.registry.initialState(entityId)));
+      tuple.push(fanCapabilities(state));
+    } else if (entityId && RANKED.test(entityId)) {
+      tuple.push(shapeRank(entityId, mapping, state));
     } else if (entityId?.startsWith("vacuum.")) {
-      tuple.push(vacuumAreaIds(this.registry.initialState(entityId)));
+      tuple.push(vacuumAreaIds(state));
     }
     const companions = entityId ? this.companions(mapping, entityId) : null;
     if (companions?.some((id) => id != null)) tuple.push(companions);
@@ -200,6 +249,12 @@ export class EntityMappingSync {
     storedFingerprint: string | undefined,
   ): string {
     let fingerprint = this.computeFingerprint(mapping, entityId);
+    // a battery attribute that is gone for now keeps the cluster it built
+    if (storedFingerprint && parseTuple(storedFingerprint)[1] === true) {
+      const live = parseTuple(fingerprint);
+      live[1] ??= true;
+      fingerprint = JSON.stringify(live);
+    }
     // #515: unknown live capabilities (unavailable snapshot, integrations
     // stripping attributes) must not rebuild the fan, keep the stored element.
     // Same for a vacuum whose rooms are gone for now.
@@ -209,15 +264,16 @@ export class EntityMappingSync {
     ) {
       const live = parseTuple(fingerprint);
       const stored = parseTuple(storedFingerprint);
-      if (live[2] == null && stored.length > 2 && stored[2] != null) {
+      const state = this.registry.initialState(entityId)?.state;
+      if ((live[2] == null || isSentinelState(state)) && stored.length > 2) {
         live[2] = stored[2];
         fingerprint = JSON.stringify(live);
       }
     }
     // a light only rebuilds to a richer shape, a group whose members dropped
     // out or an unavailable flap keeps the endpoint it has. A null stored
-    // rank was built from no color modes, an on/off light.
-    if (entityId.startsWith("light.") && storedFingerprint) {
+    // rank was built from no color modes, an on/off light. Humidity the same.
+    if (RANKED.test(entityId) && storedFingerprint) {
       const live = parseTuple(fingerprint);
       const stored = parseTuple(storedFingerprint);
       const built = typeof stored[2] === "number" ? stored[2] : 0;
@@ -288,8 +344,9 @@ export class EntityMappingSync {
   rebuildCandidates(entries: Iterable<[string, string]>): void {
     this.candidates.clear();
     this.fanCaps.clear();
-    this.lightRanks.clear();
+    this.shapeRanks.clear();
     this.vacuumAreas.clear();
+    this.withoutBattery.clear();
     for (const [entityId, fingerprint] of entries) {
       // track the as-built capability element of every fan endpoint (#515)
       if (entityId.startsWith("fan.")) {
@@ -299,9 +356,9 @@ export class EntityMappingSync {
           tuple.length > 2 && typeof tuple[2] === "string" ? tuple[2] : null,
         );
       }
-      if (entityId.startsWith("light.")) {
+      if (RANKED.test(entityId)) {
         const tuple = parseTuple(fingerprint);
-        this.lightRanks.set(
+        this.shapeRanks.set(
           entityId,
           typeof tuple[2] === "number" ? tuple[2] : null,
         );
@@ -313,6 +370,7 @@ export class EntityMappingSync {
           typeof tuple[2] === "string" ? tuple[2] : null,
         );
       }
+      if (parseTuple(fingerprint)[1] == null) this.withoutBattery.add(entityId);
       if (fingerprintBattery(fingerprint) != null) continue;
       if (!this.eligible(entityId)) continue;
       const deviceId = this.registry.entity(entityId)?.device_id;
@@ -354,22 +412,40 @@ export class EntityMappingSync {
   maybeRetry(
     states: HomeAssistantStates,
     changed: ReadonlySet<string> | null,
-    observing: boolean,
+    observing: () => boolean,
     refresh: () => Promise<void>,
   ): void {
     // a stop mid-flight leaves queued batches behind, never schedule on a
     // stopped manager
+    if (!observing()) return;
+    // the running refresh may have read its snapshot before this state (#604)
+    if (this.retryScheduled) {
+      this.again = () => this.maybeRetry(states, null, observing, refresh);
+      return;
+    }
     if (
-      !observing ||
-      this.retryScheduled ||
-      (this.candidates.size === 0 &&
-        this.fanCaps.size === 0 &&
-        this.lightRanks.size === 0 &&
-        this.vacuumAreas.size === 0)
+      this.candidates.size === 0 &&
+      this.fanCaps.size === 0 &&
+      this.shapeRanks.size === 0 &&
+      this.vacuumAreas.size === 0 &&
+      this.withoutBattery.size === 0
     ) {
       return;
     }
     for (const id of changed ?? Object.keys(states)) {
+      if (changed === null && this.tried.has(states[id])) continue;
+      if (
+        this.withoutBattery.has(id) &&
+        this.ownBattery(this.getMapping(id), id, states[id])
+      ) {
+        this.withoutBattery.delete(id);
+        this.scheduleRefresh(
+          `Battery attribute appeared for ${id}, rebuilding`,
+          states[id],
+          refresh,
+        );
+        return;
+      }
       // #515: a fan that gained or changed speed/direction capabilities after
       // the endpoint was built keeps its stale plug shape until a refresh.
       if (id.startsWith("fan.")) {
@@ -377,21 +453,25 @@ export class EntityMappingSync {
         if (stored === undefined) continue;
         const live = fanCapabilities(states[id]);
         if (live == null || live === stored) continue;
+        // no compare against a placeholder
+        if (isSentinelState(states[id]?.state)) continue;
         this.fanCaps.set(id, live);
         this.scheduleRefresh(
           `Fan capabilities changed for ${id}, rebuilding`,
+          states[id],
           refresh,
         );
         return;
       }
-      if (id.startsWith("light.")) {
-        const stored = this.lightRanks.get(id);
+      if (RANKED.test(id)) {
+        const stored = this.shapeRanks.get(id);
         if (stored === undefined) continue;
-        const live = lightRank(states[id]);
+        const live = shapeRank(id, this.getMapping(id), states[id]);
         if (live == null || live <= (stored ?? 0)) continue;
-        this.lightRanks.set(id, live);
+        this.shapeRanks.set(id, live);
         this.scheduleRefresh(
-          `Light color modes grew for ${id}, rebuilding`,
+          `${id.startsWith("light.") ? "Light color modes grew" : "Humidity appeared"} for ${id}, rebuilding`,
+          states[id],
           refresh,
         );
         return;
@@ -404,6 +484,7 @@ export class EntityMappingSync {
         this.vacuumAreas.set(id, live);
         this.scheduleRefresh(
           `Vacuum rooms changed for ${id}, rebuilding`,
+          states[id],
           refresh,
         );
         return;
@@ -422,22 +503,37 @@ export class EntityMappingSync {
       if (!resolved) continue;
       this.scheduleRefresh(
         `Battery sensor ${resolved} appeared for ${entityId}, rebuilding`,
+        states[id],
         refresh,
       );
       return;
     }
   }
 
-  private scheduleRefresh(reason: string, refresh: () => Promise<void>): void {
+  private scheduleRefresh(
+    reason: string,
+    state: HomeAssistantEntityState | undefined,
+    refresh: () => Promise<void>,
+  ): void {
     this.retryScheduled = true;
+    if (state) this.tried.add(state);
     this.log.info(reason);
     // flag stays set until the refresh completes, no concurrent reconcile
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       refresh()
-        .catch((e) => this.log.warn("Mapping retry refresh failed:", e))
+        .catch((e) => {
+          // The registry tick repeats a failed refresh and compares everything,
+          // the grant is for a tick that already used up its retries.
+          this.again = undefined;
+          this.registry.grantRefreshRetries();
+          this.log.warn("Mapping retry refresh failed:", e);
+        })
         .finally(() => {
           this.retryScheduled = false;
+          const again = this.again;
+          this.again = undefined;
+          again?.();
         });
     }, 0);
   }
@@ -448,6 +544,7 @@ export class EntityMappingSync {
       this.retryTimer = null;
     }
     this.retryScheduled = false;
+    this.again = undefined;
   }
 
   get retryPending(): boolean {

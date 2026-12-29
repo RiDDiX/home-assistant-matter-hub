@@ -297,4 +297,88 @@ describe("fan capability rebuild (#515)", () => {
     expect(refresh).not.toHaveBeenCalled();
     expect(fanEndpoint(manager)).toBe(first);
   });
+
+  // #604: HA serves the capabilities of a fan whose integration is not up yet,
+  // the endpoint is already right and must not leave the bridge.
+  it("keeps a fan mounted unavailable when it comes online unchanged", async () => {
+    const ha = makeHa(57);
+    ha.states[FAN].state = "unavailable";
+    ha.states[FAN].attributes.preset_modes = ["auto", "sleep"];
+    const { manager, registry } = await buildManager(ha);
+    await manager.refreshDevices();
+    const first = fanEndpoint(manager);
+    const close = vi.spyOn(first, "close");
+    const remove = vi.spyOn(first, "delete");
+    // biome-ignore lint/suspicious/noExplicitAny: drive the private hook
+    (manager as any).observingRequested = true;
+    const refresh = vi.spyOn(manager, "refreshDevices");
+
+    ha.states[FAN] = {
+      ...ha.states[FAN],
+      state: "on",
+      attributes: {
+        ...ha.states[FAN].attributes,
+        percentage: 50,
+        percentage_step: 10,
+      },
+    };
+    await manager.updateStates(ha.states, new Set([FAN]));
+    // the real percentage_step lands on the endpoint that stayed
+    await vi.waitFor(() =>
+      // biome-ignore lint/suspicious/noExplicitAny: read cluster state
+      expect((first.state as any).fanControl.speedMax).toBe(10),
+    );
+    expect(refresh).not.toHaveBeenCalled();
+
+    registry.refresh();
+    await manager.refreshDevices();
+    expect(fanEndpoint(manager)).toBe(first);
+    expect(close).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("rebuilds a fan mounted unavailable once when its features differ", async () => {
+    const ha = makeHa(48);
+    ha.states[FAN].state = "unavailable";
+    const { manager, registry } = await buildManager(ha);
+    await manager.refreshDevices();
+    const first = fanEndpoint(manager);
+    // biome-ignore lint/suspicious/noExplicitAny: drive the private hook
+    (manager as any).observingRequested = true;
+    vi.spyOn(manager, "startObserving").mockResolvedValue(undefined);
+    const refresh = vi.spyOn(manager, "refreshDevices");
+    // biome-ignore lint/suspicious/noExplicitAny: reach the retry flag
+    const pending = () => (manager as any).mappingSync.retryPending;
+
+    // still unavailable, whatever the placeholder says now
+    ha.states[FAN].attributes = {
+      ...ha.states[FAN].attributes,
+      supported_features: 49,
+    };
+    await manager.updateStates(ha.states, new Set([FAN]));
+    expect(pending()).toBe(false);
+    registry.refresh();
+    await manager.refreshDevices();
+    expect(fanEndpoint(manager)).toBe(first);
+    refresh.mockClear();
+
+    ha.states[FAN].state = "on";
+    ha.states[FAN].attributes = {
+      ...ha.states[FAN].attributes,
+      supported_features: 53,
+      percentage: 50,
+    };
+    await manager.updateStates(ha.states, new Set([FAN]));
+    await until(() => !pending());
+    const rebuilt = fanEndpoint(manager);
+    expect(rebuilt).not.toBe(first);
+    expect(rebuilt.number).toBe(first.number);
+    // biome-ignore lint/suspicious/noExplicitAny: read cluster state
+    expect((rebuilt.state as any).fanControl).toBeDefined();
+
+    ha.states[FAN].attributes.percentage = 60;
+    await manager.updateStates(ha.states, new Set([FAN]));
+    expect(pending()).toBe(false);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
 });

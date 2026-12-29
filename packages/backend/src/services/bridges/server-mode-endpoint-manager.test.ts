@@ -1,5 +1,13 @@
 import type { Logger } from "@matter/general";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 vi.mock("../../matter/endpoints/legacy/legacy-endpoint.js", () => ({
   LegacyEndpoint: { create: vi.fn() },
@@ -1266,6 +1274,59 @@ describe("ServerModeEndpointManager (#301)", () => {
     await h.manager.refreshDevices();
     expect(legacyCreate).toHaveBeenCalledTimes(2);
     expect(rebuilt.close).not.toHaveBeenCalled();
+  });
+
+  // #604: every refresh subscribes again and gets the full map, so a refresh
+  // that leaves the endpoint as it is led straight to the next one.
+  describe("battery attribute that appears after the mount", () => {
+    const COVER = "cover.hall";
+    const LIVE = { state: "open", attributes: { battery_level: 70 } };
+
+    async function mountUnavailable() {
+      let state: object = { state: "unavailable", attributes: {} };
+      const h = makeHarness([COVER]);
+      h.registry.initialState.mockImplementation(() => state);
+      const subscribe = vi.mocked(subscribeEntities);
+      subscribe.mockImplementation((_connection, onChange) => {
+        const replay = setTimeout(() => onChange(states(), null), 0);
+        return () => clearTimeout(replay);
+      });
+      onTestFinished(() => {
+        subscribe.mockReset();
+      });
+      const states = () => ({ [COVER]: state }) as never;
+      await h.manager.refreshDevices();
+      await h.manager.startObserving();
+      const refresh = vi.spyOn(h.manager, "refreshDevices");
+      const goLive = async () => {
+        state = LIVE;
+        await h.manager.updateStates(states(), new Set([COVER]));
+        await new Promise((r) => setTimeout(r, 100));
+      };
+      return { h, refresh, goLive };
+    }
+
+    it("waits for HA to run, then rebuilds once", async () => {
+      const { h, refresh, goLive } = await mountUnavailable();
+      h.client.haRunning = false;
+      await goLive();
+      expect(refresh).not.toHaveBeenCalled();
+
+      // the registry tick refreshes every bridge once HA is back
+      h.client.haRunning = true;
+      await h.manager.refreshDevices();
+      await new Promise((r) => setTimeout(r, 100));
+      expect(legacyCreate).toHaveBeenCalledTimes(2);
+      expect(refresh).toHaveBeenCalledTimes(1);
+    });
+
+    it("tries an endpoint that does not close only once", async () => {
+      const { h, refresh, goLive } = await mountUnavailable();
+      vi.mocked(h.manager.devices[0].close).mockRejectedValue(new Error("no"));
+      await goLive();
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(legacyCreate).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("renames via close() to keep the device number, root identity untouched (#404)", async () => {
