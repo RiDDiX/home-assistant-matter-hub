@@ -783,6 +783,12 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.3.0-alpha.x)</strong></summary>
 
+**v2.3.0-alpha.1061:**
+- **Integrations that load late** ([#604](https://github.com/RiDDiX/home-assistant-matter-hub/issues/604)): when Matter Hub starts before an integration such as Zigbee2MQTT is ready, humidity and battery of a device are added as soon as Home Assistant reports them. Before, they stayed missing until the bridge restarted. Fans that come online unchanged are no longer removed and added again.
+- **Connection to Home Assistant** ([#604](https://github.com/RiDDiX/home-assistant-matter-hub/issues/604)): the first start waits for a slow Home Assistant without the limit of 10 minutes, and logs a warning every 10 minutes. State updates requested while the connection was down now start after the reconnect. Connection errors in the log are readable instead of a bare number.
+- **Disable battery mapping**: the switch now also works for a climate entity that exposes its fan as a separate tile (`climateExposeFan`).
+- **Docs**: the [FAQ](./faq.md#what-happens-to-my-devices-when-home-assistant-restarts) explains what happens to your devices when Home Assistant restarts.
+
 **v2.3.0-alpha.1060:**
 - **German texts corrected** ([#602](https://github.com/RiDDiX/home-assistant-matter-hub/pull/602)): 24 texts that were wrong or hard to read are fixed, such as the help for energy sensors and for a locked out web login. Messages after starting or stopping all bridges and the bridge count on the health page now read correctly in German.
 
