@@ -680,6 +680,18 @@ operational errors. Controllers decide notification text and delivery.
 2. Check that HAMH has a way to clean rooms on your vacuum: HA area mapping, custom service areas, room buttons, or a Dreame, Roborock, Xiaomi Miot, Ecovacs or Valetudo vacuum that reports its rooms
 3. For Roborock: rooms are triggered via the Roborock cloud, ensure cloud connectivity
 
+### Siri cleans the whole home instead of one room
+
+Reported in [#595](https://github.com/RiDDiX/home-assistant-matter-hub/issues/595) with iOS 27.3: "Vacuum the kitchen" on an iPhone or Apple Watch starts a clean of the whole home, and Siri may say that the request timed out. The log then shows an empty room list:
+
+```
+ServiceArea selectAreas called with: []
+```
+
+In Matter an empty list means all rooms. Siri did not send the room, so HAMH cannot know which one you asked for. Picking the room in the Home app still works, and for one reporter so does the same command on a HomePod.
+
+As a workaround, create a scene for each room in the Home app that starts the vacuum with only that room. Name it like the command, for example "Vacuum the Kitchen".
+
 ### Mop intensity not showing in Apple Home
 
 1. **Configure a cleaning mode entity**, Mop intensity requires one. See [Creating a Cleaning Mode Helper](#creating-a-cleaning-mode-helper-roborock--others)
