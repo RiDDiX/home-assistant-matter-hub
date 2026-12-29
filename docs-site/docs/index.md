@@ -783,6 +783,15 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.3.0-alpha.x)</strong></summary>
 
+**v2.3.0-alpha.1062:**
+- **Vacuum rooms after a restart** ([#604](https://github.com/RiDDiX/home-assistant-matter-hub/issues/604)): Valetudo and Roborock vacuums get their rooms as soon as Home Assistant reports them. Before, a vacuum that was still offline when Matter Hub started showed a single Home area until the bridge restarted. Rooms you rename or add later are taken over once the vacuum is docked or idle. See [Robot Vacuum](./devices/robot-vacuum.md#valetudo-support).
+- **Composed devices**: a grouped entity that comes up late joins the device, and its battery, humidity and light modes are added when they appear. A grouped vacuum gets its Valetudo rooms, its Roborock error and job sensors, and room switches. Power, energy and cleaning mode sensors mapped to a composed device now update it.
+- **Smoke and CO alarms, solar and electrical sensors** set as the device type now show the battery an entity reports as an attribute.
+- **Vacuum HA areas**: when Home Assistant does not answer the lookup of the areas, the vacuum keeps the ones it had, or asks again later.
+- **Keep last mode while off + idle** (climate option): an update of a battery or sensor mapped to the thermostat no longer ends it too early.
+- **Late integrations** ([#604](https://github.com/RiDDiX/home-assistant-matter-hub/issues/604)): when many devices come online one after another, Matter Hub checks them together every 5 seconds instead of one by one.
+- **Unit system**: a change in Home Assistant is noticed again when the connection was down while Matter Hub started.
+
 **v2.3.0-alpha.1061:**
 - **Integrations that load late** ([#604](https://github.com/RiDDiX/home-assistant-matter-hub/issues/604)): when Matter Hub starts before an integration such as Zigbee2MQTT is ready, humidity and battery of a device are added as soon as Home Assistant reports them. Before, they stayed missing until the bridge restarted. Fans that come online unchanged are no longer removed and added again.
 - **Connection to Home Assistant** ([#604](https://github.com/RiDDiX/home-assistant-matter-hub/issues/604)): the first start waits for a slow Home Assistant without the limit of 10 minutes, and logs a warning every 10 minutes. State updates requested while the connection was down now start after the reconnect. Connection errors in the log are readable instead of a bare number.

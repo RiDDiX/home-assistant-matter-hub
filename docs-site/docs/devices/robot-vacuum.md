@@ -437,6 +437,8 @@ Since v2.0.25, HAMH **automatically detects Roborock rooms** via the `roborock.g
 
 The startup log will show: `Auto-detected X Roborock rooms`
 
+Since v2.3.0-alpha.1062, HAMH asks again each time the vacuum comes back from unavailable. Rooms that were missing after a Home Assistant restart are added then, and renamed rooms are taken over once the vacuum is docked or idle.
+
 **Cleaning mode:** Since Home Assistant 2026.8 the Roborock integration exposes a `Cleaning mode` select (options like `vacuum`, `mop`, `vac_and_mop`). HAMH detects it when its entity ID contains `cleaning_mode`, otherwise set it as the Cleaning Mode Entity. On older Home Assistant versions, create a helper entity as described in [Creating a Cleaning Mode Helper](#creating-a-cleaning-mode-helper-roborock--others).
 
 :::note
@@ -491,6 +493,8 @@ Since v2.0.27, HAMH has **native Valetudo support**. Valetudo-based vacuums (Dre
 2. Room segments are read from the vacuum entity's `segments` attribute, or from the `sensor.*_map_segments` entity on the same device
 3. Room cleaning commands are sent via `mqtt.publish` to avoid HA entity targeting issues
 4. No manual configuration needed, just add your Valetudo vacuum to a Server Mode bridge
+
+Since v2.3.0-alpha.1062, HAMH keeps watching the `sensor.*_map_segments` entity. Segments that arrive after the start are added at once, renamed or new ones once the vacuum is docked or idle. No bridge restart is needed.
 
 A renamed robot whose entity id no longer starts with `vacuum.valetudo_` needs its Valetudo identifier in the entity mapping. The field shows for every vacuum. Changed in v2.1.1.
 
