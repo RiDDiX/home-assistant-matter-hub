@@ -39,6 +39,14 @@ export abstract class ComposedEndpoint extends Endpoint {
 
   abstract updateStates(states: HomeAssistantStates): Promise<void>;
 
+  /** What an endpoint gets for the state Home Assistant reports. */
+  protected effectiveState(
+    _entityId: string,
+    state: HomeAssistantEntityState,
+  ): HomeAssistantEntityState {
+    return state;
+  }
+
   protected mappedStateChanged(states: HomeAssistantStates): boolean {
     return mappedNonSubStateChanged(
       this.mappedEntityIds,
@@ -54,12 +62,13 @@ export abstract class ComposedEndpoint extends Endpoint {
     states: HomeAssistantStates,
     force = false,
   ) {
-    const state = stateOrRemoved(
+    const reported = stateOrRemoved(
       states,
       entityId,
       this.lastStates.has(endpoint),
     );
-    if (!state) return;
+    if (!reported) return;
+    const state = this.effectiveState(entityId, reported);
 
     const stateJson = JSON.stringify({
       s: state.state,

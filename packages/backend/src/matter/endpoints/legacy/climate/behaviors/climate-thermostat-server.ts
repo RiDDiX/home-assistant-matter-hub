@@ -184,7 +184,8 @@ const lastHvacDirection = new Map<string, "heating" | "cooling">();
 // climateKeepModeOnIdle (#340): arm on non-Off, clear only after two consecutive
 // hvac_action=off events so the brief off+off HA emits before off+idle (internal
 // cleaning) doesn't drop the freeze on the cool->off+idle path. update() runs
-// several times per event, so only a new last_updated counts as an event.
+// several times per event and a mapped entity (battery) bumps last_updated, so
+// only new attributes count as an event.
 interface ClimateFreezeState {
   lastNonOffMode: Thermostat.SystemMode;
   pending: boolean;
@@ -326,6 +327,7 @@ export function applyClimateFreezeForKeepModeOnIdle(
       existing.lastNonOffMode = computed;
       existing.pending = true;
       existing.confirmedOff = false;
+      existing.lastOffEvent = undefined;
     } else {
       climateFreezeState.set(entityId, {
         lastNonOffMode: computed,
@@ -339,8 +341,9 @@ export function applyClimateFreezeForKeepModeOnIdle(
   const action = attributes(entity).hvac_action;
   const existing = climateFreezeState.get(entityId);
   if (action === ClimateHvacAction.off) {
-    if (existing && existing.lastOffEvent !== entity.last_updated) {
-      existing.lastOffEvent = entity.last_updated;
+    const event = JSON.stringify(entity.attributes);
+    if (existing && existing.lastOffEvent !== event) {
+      existing.lastOffEvent = event;
       if (existing.confirmedOff) {
         existing.pending = false;
         existing.confirmedOff = false;
@@ -350,6 +353,7 @@ export function applyClimateFreezeForKeepModeOnIdle(
     }
   } else if (existing) {
     existing.confirmedOff = false;
+    existing.lastOffEvent = undefined;
   }
 
   if (keepModeOnIdle && existing?.pending) {

@@ -5,6 +5,7 @@ import type {
 } from "@home-assistant-matter-hub/common";
 import type { Logger } from "@matter/general";
 import type { BridgeRegistry } from "../../../../../services/bridges/bridge-registry.js";
+import { hasRoomAttributes, toRoomsAttribute } from "./parse-vacuum-rooms.js";
 
 /** Select entities, CLEAN_AREA rooms, then Valetudo or Roborock rooms into state. */
 export async function resolveVacuumCompanionMapping(
@@ -107,49 +108,28 @@ export async function resolveVacuumCompanionMapping(
   }
 
   // Auto-detect rooms when no rooms in attributes and no CLEAN_AREA mapping
-  const vacAttrs = state.attributes as VacuumDeviceAttributes;
   if (
     cleanAreaRooms.length === 0 &&
-    !vacAttrs.rooms &&
-    !vacAttrs.segments &&
-    !vacAttrs.room_mapping
+    !hasRoomAttributes(state.attributes as VacuumDeviceAttributes)
   ) {
-    // Try Valetudo map segments sensor (sensor.*_map_segments on same device)
-    const valetudoRooms = registry.findValetudoMapSegments(deviceId);
-    if (valetudoRooms.length > 0) {
-      const roomsObj: Record<string, string> = {};
-      for (const r of valetudoRooms) {
-        roomsObj[String(r.id)] = r.name;
-      }
+    // Valetudo map segments sensor (sensor.*_map_segments on same device),
+    // then the Roborock integration service call
+    let source = "Valetudo segments";
+    let rooms = registry.findValetudoMapSegments(deviceId);
+    if (rooms.length === 0) {
+      source = "Roborock rooms";
+      rooms = await registry.resolveRoborockRooms(entityId);
+      if (rooms.length === 0) rooms = registry.knownRoborockRooms(entityId);
+    }
+    if (rooms.length > 0) {
       state = {
         ...state,
         attributes: {
           ...state.attributes,
-          rooms: roomsObj,
+          rooms: toRoomsAttribute(rooms),
         } as typeof state.attributes,
       };
-      logRooms(
-        `Auto-detected ${valetudoRooms.length} Valetudo segments for ${entityId}`,
-      );
-    } else {
-      // Try Roborock integration service call
-      const roborockRooms = await registry.resolveRoborockRooms(entityId);
-      if (roborockRooms.length > 0) {
-        const roomsObj: Record<string, string> = {};
-        for (const r of roborockRooms) {
-          roomsObj[String(r.id)] = r.name;
-        }
-        state = {
-          ...state,
-          attributes: {
-            ...state.attributes,
-            rooms: roomsObj,
-          } as typeof state.attributes,
-        };
-        logRooms(
-          `Auto-detected ${roborockRooms.length} Roborock rooms for ${entityId}`,
-        );
-      }
+      logRooms(`Auto-detected ${rooms.length} ${source} for ${entityId}`);
     }
   }
 

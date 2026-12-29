@@ -16,7 +16,11 @@ import {
   ServiceAreaServer,
   ServiceAreaServerWithMaps,
 } from "../../../../behaviors/service-area-server.js";
-import { parseVacuumRooms, toAreaId } from "../utils/parse-vacuum-rooms.js";
+import {
+  hasRoomAttributes,
+  parseVacuumRooms,
+  toAreaId,
+} from "../utils/parse-vacuum-rooms.js";
 
 const logger = Logger.get("VacuumServiceAreaServer");
 
@@ -384,7 +388,7 @@ export function withResolvedRooms(
 ): HomeAssistantEntityState {
   const rooms = (effective?.state.attributes as VacuumDeviceAttributes)?.rooms;
   const live = state.attributes as VacuumDeviceAttributes | undefined;
-  if (!rooms || !live || live.rooms || live.segments || live.room_mapping) {
+  if (!rooms || !live || hasRoomAttributes(live)) {
     return state;
   }
   return {

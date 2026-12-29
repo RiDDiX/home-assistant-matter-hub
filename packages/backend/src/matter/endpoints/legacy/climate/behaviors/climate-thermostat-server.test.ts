@@ -14,19 +14,20 @@ import {
 const entityId = "climate.test";
 let event = 0;
 
-// Every state() is a new HA event unless the caller pins last_updated.
+// Every state() is a new HA event, those always differ in the attributes.
 function state(
   hvacState: ClimateHvacMode,
   action: ClimateHvacAction,
-  lastUpdated = `t${event++}`,
 ): HomeAssistantEntityState {
+  event++;
   return {
     entity_id: entityId,
     state: hvacState,
     context: { id: "ctx" },
     last_changed: "x",
-    last_updated: lastUpdated,
+    last_updated: `t${event}`,
     attributes: {
+      current_temperature: event,
       hvac_action: action,
       hvac_modes: [ClimateHvacMode.cool, ClimateHvacMode.off],
     } as ClimateDeviceAttributes,
@@ -173,7 +174,8 @@ describe("applyClimateFreezeForKeepModeOnIdle (#340)", () => {
       expect(
         applyClimateFreezeForKeepModeOnIdle(
           Thermostat.SystemMode.Off,
-          off,
+          // a mapped battery that changes bumps last_updated
+          { ...off, last_updated: `bump${i}` },
           entityId,
           true,
         ),
@@ -190,5 +192,36 @@ describe("applyClimateFreezeForKeepModeOnIdle (#340)", () => {
         ),
       ).toBe(Thermostat.SystemMode.Off);
     }
+  });
+
+  // The same attributes as before, but something else came in between.
+  it.each([
+    [Thermostat.SystemMode.Off, ClimateHvacMode.off, ClimateHvacAction.idle],
+    [
+      Thermostat.SystemMode.Cool,
+      ClimateHvacMode.cool,
+      ClimateHvacAction.cooling,
+    ],
+  ])("counts an off that repeats an older one (mode %s between)", (mode, hvac, action) => {
+    const freeze = (
+      computed: Thermostat.SystemMode,
+      entity: HomeAssistantEntityState,
+    ) => applyClimateFreezeForKeepModeOnIdle(computed, entity, entityId, true);
+    const off = state(ClimateHvacMode.off, ClimateHvacAction.off);
+    freeze(
+      Thermostat.SystemMode.Cool,
+      state(ClimateHvacMode.cool, ClimateHvacAction.cooling),
+    );
+    freeze(Thermostat.SystemMode.Off, off);
+    freeze(mode, state(hvac, action));
+    expect(freeze(Thermostat.SystemMode.Off, off)).toBe(
+      Thermostat.SystemMode.Cool,
+    );
+    expect(
+      freeze(
+        Thermostat.SystemMode.Off,
+        state(ClimateHvacMode.off, ClimateHvacAction.off),
+      ),
+    ).toBe(Thermostat.SystemMode.Off);
   });
 });

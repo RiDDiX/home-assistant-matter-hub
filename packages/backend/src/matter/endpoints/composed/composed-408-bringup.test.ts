@@ -509,6 +509,50 @@ describe("user composed device battery and room label (#408)", () => {
     expect(primary!.behaviors.has("powerSource")).toBe(false);
   });
 
+  // Only the battery and the door contact were followed, a power sensor never
+  // reached the primary.
+  it("updates the primary when an entity mapped to it changes", async () => {
+    const POWER = "sensor.power";
+    const CAMERA = "camera.hall";
+    const ha = haRegistryWithBattery();
+    // biome-ignore lint/suspicious/noExplicitAny: minimal registry stub
+    (ha.entities as any)[POWER] = { entity_id: POWER, device_id: "dev1" };
+    ha.states[POWER] = state(POWER, "5", "power", "W");
+    ha.states[CAMERA] = state(CAMERA, "idle", "camera");
+    const grouped = [...composedEntities, { entityId: CAMERA }];
+    const endpoint = await UserComposedEndpoint.create({
+      registry: new BridgeRegistry(ha, dataProvider(true)),
+      primaryEntityId: PRIMARY,
+      mapping: {
+        entityId: PRIMARY,
+        powerEntity: POWER,
+        composedEntities: grouped,
+      },
+      composedEntities: grouped,
+    });
+    expect(endpoint!.mappedEntityIds).toContain(CAMERA);
+    expect(endpoint!.mappedEntityIds).toContain(POWER);
+    await mount(endpoint!);
+    await endpoint!.updateStates(ha.states);
+    await delay(200);
+    const primary = [...endpoint!.parts][0];
+    const changed = vi.fn();
+    primary
+      .eventsOf(HomeAssistantEntityBehavior)
+      .entity$Changed.on(() => changed());
+    await endpoint!.updateStates(ha.states);
+    await delay(200);
+    // a grouped entity is no source of the primary, with or without a type
+    ha.states[ILLUMINANCE] = state(ILLUMINANCE, "50", "illuminance", "lx");
+    ha.states[CAMERA] = state(CAMERA, "streaming", "camera");
+    await endpoint!.updateStates(ha.states);
+    await delay(200);
+    expect(changed).not.toHaveBeenCalled();
+    ha.states[POWER] = state(POWER, "9", "power", "W");
+    await endpoint!.updateStates(ha.states);
+    await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+  });
+
   // A smoke alarm without its own battery mounts a wired PowerSource. The
   // device battery on the parent replaces it and no sub keeps it, the
   // composed smoke_co_alarm sub included.

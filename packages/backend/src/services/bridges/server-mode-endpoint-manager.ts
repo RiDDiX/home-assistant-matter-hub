@@ -731,7 +731,7 @@ export class ServerModeEndpointManager extends Service {
             fingerprint: this.mappingSync.fingerprintAsBuilt(
               mapping,
               entityId,
-              endpoint.mappedEntityIds,
+              endpoint,
             ),
             doorPositionEntity: mapping?.doorPositionEntity,
           });
@@ -790,7 +790,7 @@ export class ServerModeEndpointManager extends Service {
             fingerprint: this.mappingSync.fingerprintAsBuilt(
               mapping,
               entityId,
-              endpoint.mappedEntityIds,
+              endpoint,
             ),
             doorPositionEntity: mapping?.doorPositionEntity,
           });

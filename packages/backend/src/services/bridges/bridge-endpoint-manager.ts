@@ -1585,11 +1585,7 @@ export class BridgeEndpointManager extends Service {
             EntityIsolationService.clearIsolatedEntity(this.bridgeId, entityId);
             this.mappingFingerprints.set(
               entityId,
-              this.mappingSync.fingerprintAsBuilt(
-                mapping,
-                entityId,
-                endpoint.mappedEntityIds,
-              ),
+              this.mappingSync.fingerprintAsBuilt(mapping, entityId, endpoint),
             );
           } catch (e) {
             const errorMessage = e instanceof Error ? e.message : String(e);
@@ -1723,7 +1719,7 @@ export class BridgeEndpointManager extends Service {
         ? this.getEntityMapping(parent.entityId)
         : undefined;
       const effective =
-        parent instanceof LegacyEndpoint ? parent.vacuumEffective : undefined;
+        parent && (parent as Partial<LegacyEndpoint>).vacuumEffective;
       let keep = false;
       let rebuild = false;
       if (
@@ -1805,8 +1801,7 @@ export class BridgeEndpointManager extends Service {
       if (parentIsolated(part)) continue;
       const mapping = this.getEntityMapping(entityId);
       if (!mapping?.vacuumRoomSwitches) continue;
-      const effective =
-        part instanceof LegacyEndpoint ? part.vacuumEffective : undefined;
+      const effective = (part as Partial<LegacyEndpoint>).vacuumEffective;
       if (!effective) continue;
       // gone from HA, in its removal grace: keeps its switches, gets no new ones
       const registry = this.registry.entity(entityId);

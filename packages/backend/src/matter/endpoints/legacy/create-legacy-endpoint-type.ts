@@ -145,10 +145,11 @@ export function createLegacyEndpointType(
     if (overrideFactory) {
       type = overrideFactory(ha, options);
       // A wired default (smoke_co_alarm, solar_power) only stands in for no
-      // battery at all, so a battery entity or attribute drops it.
+      // battery at all, so a battery entity or attribute replaces it.
       const batteryAttr = hasBatteryAttribute(entity.state.attributes);
       if (type && (mapping.batteryEntity || batteryAttr)) {
-        type = withoutWiredPowerSource(type);
+        const bare = withoutWiredPowerSource(type);
+        if (bare !== type) type = addPowerSource(bare);
       }
     }
   }
@@ -289,9 +290,12 @@ const batteryAttributeTypes = new Set<string>([
   "switch",
   "valve",
   "door_lock",
+  "electrical_sensor",
   "on_off_plugin_unit",
   "pump",
   "robotic_lawn_mower",
+  "smoke_co_alarm",
+  "solar_power",
   "thermostat",
   "water_valve",
   "window_covering",

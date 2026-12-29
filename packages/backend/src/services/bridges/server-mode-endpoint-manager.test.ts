@@ -1,3 +1,4 @@
+import type { VacuumRoom } from "@home-assistant-matter-hub/common";
 import type { Logger } from "@matter/general";
 import {
   afterEach,
@@ -24,6 +25,7 @@ vi.mock("../home-assistant/api/subscribe-entities.js", () => ({
 
 import type { EntityEndpoint } from "../../matter/endpoints/entity-endpoint.js";
 import { LegacyEndpoint } from "../../matter/endpoints/legacy/legacy-endpoint.js";
+import { toRoomsAttribute } from "../../matter/endpoints/legacy/vacuum/utils/parse-vacuum-rooms.js";
 import type { ServerModeServerNode } from "../../matter/endpoints/server-mode-server-node.js";
 import { ServerModeVacuumEndpoint } from "../../matter/endpoints/server-mode-vacuum-endpoint.js";
 import { subscribeEntities } from "../home-assistant/api/subscribe-entities.js";
@@ -81,6 +83,7 @@ interface Harness {
     mergeExternalStates: ReturnType<typeof vi.fn>;
     batteryFingerprintFor: ReturnType<typeof vi.fn>;
     forgetBatteryCacheForDevice: ReturnType<typeof vi.fn>;
+    valetudoSegments: ReturnType<typeof vi.fn>;
     // biome-ignore lint/suspicious/noExplicitAny: registry stub
     fullEntities: Record<string, any>;
     snapshotGeneration: number;
@@ -146,6 +149,11 @@ function makeHarness(
     batteryFingerprintFor: vi.fn(() => ""),
     isTemperatureCompanionSharingBattery: vi.fn(() => false),
     forgetBatteryCacheForDevice: vi.fn(),
+    valetudoSegments: vi.fn((): object => ({ rooms: [] })),
+    knownRoborockRooms: () => [],
+    knownCleanAreaRooms: () => undefined,
+    initialStateIncludingUnfiltered: (): object | undefined =>
+      registry.initialState(),
     fullEntities,
     snapshotGeneration: 1,
     markRefreshIncomplete: vi.fn(),
@@ -1321,12 +1329,61 @@ describe("ServerModeEndpointManager (#301)", () => {
     });
 
     it("tries an endpoint that does not close only once", async () => {
+      // skips the pause between two refreshes
+      const { setTimeout: real } = globalThis;
+      vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+        run: () => void,
+        ms = 0,
+      ) => real(run, ms > 4_000 ? 0 : ms)) as typeof setTimeout);
       const { h, refresh, goLive } = await mountUnavailable();
       vi.mocked(h.manager.devices[0].close).mockRejectedValue(new Error("no"));
       await goLive();
       expect(refresh).toHaveBeenCalledTimes(1);
       expect(legacyCreate).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("takes the rooms of the Valetudo sensor and keeps watching it (#604)", async () => {
+    const VACUUM = "vacuum.valetudo_robo";
+    const SENSOR = "sensor.valetudo_robo_map_segments";
+    const DOCKED = { state: "docked", attributes: {} };
+    const BATH = [{ id: 1, name: "Bath" }];
+    let rooms: VacuumRoom[] = [];
+    vacuumCreate.mockImplementation(async (_registry, entityId) => {
+      const attributes =
+        rooms.length > 0 ? { rooms: toRoomsAttribute(rooms) } : {};
+      // too late for the first build
+      if (rooms.length === 0) rooms = BATH;
+      return Object.assign(fakeEndpoint(entityId as string), {
+        vacuumEffective: { state: { attributes } },
+      } as unknown as ServerModeVacuumEndpoint);
+    });
+    const h = makeHarness([VACUUM], VACUUM, {
+      entities: { [VACUUM]: { device_id: "robo" } },
+    });
+    h.registry.initialState.mockReturnValue(DOCKED);
+    h.registry.valetudoSegments.mockImplementation(() => ({
+      sensorId: SENSOR,
+      rooms,
+    }));
+    const watched = () => vi.mocked(subscribeEntities).mock.lastCall?.[2];
+    await h.manager.refreshDevices();
+    await h.manager.startObserving();
+    expect(watched()).toContain(SENSOR);
+
+    await h.manager.updateStates(
+      { [VACUUM]: DOCKED, [SENSOR]: {} } as never,
+      new Set([SENSOR]),
+    );
+    await vi.waitFor(() => expect(vacuumCreate).toHaveBeenCalledTimes(2));
+    await h.manager.refreshDevices();
+    expect(vacuumCreate).toHaveBeenCalledTimes(2);
+    expect(watched()).toContain(SENSOR);
+
+    rooms = [{ id: 1, name: "Bathroom" }];
+    await h.manager.refreshDevices();
+    await h.manager.refreshDevices();
+    expect(vacuumCreate).toHaveBeenCalledTimes(3);
   });
 
   it("renames via close() to keep the device number, root identity untouched (#404)", async () => {

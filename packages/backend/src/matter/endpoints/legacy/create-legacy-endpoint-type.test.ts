@@ -340,14 +340,16 @@ describe("explicit matterDeviceType battery (#408)", () => {
     expect(type!.behaviors).not.toHaveProperty("descriptor");
   });
 
-  // This path never read a battery attribute. It must not claim mains either.
-  it("drops the wired smoke_co_alarm source for a battery attribute", () => {
+  it.each([
+    "smoke_co_alarm",
+    "solar_power",
+    "electrical_sensor",
+  ] as const)("lets a battery attribute replace the wired %s source", (matterDeviceType) => {
     const type = createLegacyEndpointType(
       createEntity("binary_sensor.smoke", "off", { battery_level: 50 }),
-      { entityId: "binary_sensor.smoke", matterDeviceType: "smoke_co_alarm" },
+      { entityId: "binary_sensor.smoke", matterDeviceType },
     );
-    expect(type).toBeDefined();
-    expect(type!.behaviors).not.toHaveProperty("powerSource");
+    expect(type!.behaviors.powerSource).toBe(DefaultPowerSourceServer);
   });
 });
 

@@ -693,18 +693,29 @@ export class BridgeRegistry {
    * - Named segments:   { "1": "Kitchen", "2": "Living Room" }
    */
   findValetudoMapSegments(deviceId: string): VacuumRoom[] {
+    const { sensorId, rooms } = this.valetudoSegments(deviceId);
+    if (rooms.length > 0) {
+      BridgeRegistry.valetudoLogger.info(
+        `Found ${rooms.length} Valetudo segments via ${sensorId}`,
+      );
+    }
+    return rooms;
+  }
+
+  // The sensor is there before its segments, it has none while unavailable.
+  valetudoSegments(deviceId: string): {
+    sensorId?: string;
+    rooms: VacuumRoom[];
+  } {
     const mapSensor = this.entitiesOfDevice(deviceId).find(
       (e) =>
         e.entity_id.startsWith("sensor.") &&
         e.entity_id.endsWith("_map_segments"),
     );
 
-    if (!mapSensor) return [];
+    if (!mapSensor) return { rooms: [] };
 
-    const state = this.registry.states[mapSensor.entity_id];
-    if (!state) return [];
-
-    const attrs = state.attributes as Record<string, unknown>;
+    const attrs = this.registry.states[mapSensor.entity_id]?.attributes ?? {};
     const rooms: VacuumRoom[] = [];
 
     for (const [key, value] of Object.entries(attrs)) {
@@ -717,15 +728,29 @@ export class BridgeRegistry {
       rooms.push({ id: segmentId, name });
     }
 
-    if (rooms.length > 0) {
-      BridgeRegistry.valetudoLogger.info(
-        `Found ${rooms.length} Valetudo segments via ${mapSensor.entity_id}`,
-      );
-    }
-    return rooms;
+    return { sensorId: mapSensor.entity_id, rooms };
+  }
+
+  // Lookups that failed last time, with the text. A vacuum is asked again and
+  // again and some robots never answer, one warning is enough.
+  private readonly failedLookups = new Map<string, string>();
+
+  private lookupFailed(logger: Logger, lookup: string, reason: string): void {
+    const text = `${lookup} failed: ${reason}`;
+    if (this.failedLookups.get(lookup) === text) logger.debug(text);
+    else logger.warn(text);
+    this.failedLookups.set(lookup, text);
   }
 
   private static readonly roborockLogger = Logger.get("RoborockRooms");
+
+  // Last answer of roborock.get_maps. A call that fails later must not cost the
+  // vacuum the rooms it has.
+  private readonly roborockRooms = new Map<string, VacuumRoom[]>();
+
+  knownRoborockRooms(entityId: string): VacuumRoom[] {
+    return this.roborockRooms.get(entityId) ?? [];
+  }
 
   /**
    * Resolve rooms for a Roborock vacuum by calling roborock.get_maps.
@@ -748,6 +773,7 @@ export class BridgeRegistry {
         },
         this.client.messageTimeoutMs,
       );
+      this.failedLookups.delete(`${entityId}: roborock.get_maps`);
 
       // call_service with return_response returns { context, response: { ... } }
       const wrapper = raw as Record<string, unknown> | undefined;
@@ -780,6 +806,7 @@ export class BridgeRegistry {
         BridgeRegistry.roborockLogger.info(
           `${entityId}: Resolved ${rooms.length} rooms via roborock.get_maps`,
         );
+        this.roborockRooms.set(entityId, rooms);
       }
       return rooms;
     } catch (error) {
@@ -789,14 +816,23 @@ export class BridgeRegistry {
           : typeof error === "object" && error !== null
             ? JSON.stringify(error)
             : String(error);
-      BridgeRegistry.roborockLogger.warn(
-        `${entityId}: roborock.get_maps failed: ${msg}`,
+      this.lookupFailed(
+        BridgeRegistry.roborockLogger,
+        `${entityId}: roborock.get_maps`,
+        msg,
       );
       return [];
     }
   }
 
   private static readonly cleanAreaLogger = Logger.get("CleanAreaRooms");
+
+  private readonly cleanAreaRooms = new Map<string, CleanAreaRoom[] | null>();
+
+  /** Last answer for a vacuum, null when the lookup failed and none is known. */
+  knownCleanAreaRooms(entityId: string): CleanAreaRoom[] | null | undefined {
+    return this.cleanAreaRooms.get(entityId);
+  }
 
   /**
    * Resolve HA areas mapped to vacuum segments via HA 2026.3 CLEAN_AREA.
@@ -810,7 +846,11 @@ export class BridgeRegistry {
     supportedFeatures: number,
   ): Promise<CleanAreaRoom[]> {
     if (!this.client) return [];
-    if (!(supportedFeatures & VacuumDeviceFeature.CLEAN_AREA)) return [];
+    if (!(supportedFeatures & VacuumDeviceFeature.CLEAN_AREA)) {
+      // the endpoint gets none, so none are known
+      this.cleanAreaRooms.delete(entityId);
+      return [];
+    }
 
     try {
       const entry = await sendHaMessage<{
@@ -819,6 +859,7 @@ export class BridgeRegistry {
         type: "config/entity_registry/get",
         entity_id: entityId,
       });
+      this.failedLookups.delete(`${entityId}: CLEAN_AREA lookup`);
 
       const vacuumOptions = entry?.options?.vacuum as
         | { area_mapping?: Record<string, string[]> }
@@ -828,6 +869,7 @@ export class BridgeRegistry {
         BridgeRegistry.cleanAreaLogger.debug(
           `${entityId}: CLEAN_AREA supported but no area_mapping configured`,
         );
+        this.cleanAreaRooms.set(entityId, []);
         return [];
       }
 
@@ -892,6 +934,7 @@ export class BridgeRegistry {
           `${entityId}: Resolved ${rooms.length} HA areas via CLEAN_AREA mapping`,
         );
       }
+      this.cleanAreaRooms.set(entityId, rooms);
       return rooms;
     } catch (error) {
       const msg =
@@ -900,10 +943,15 @@ export class BridgeRegistry {
           : typeof error === "object" && error !== null
             ? JSON.stringify(error)
             : String(error);
-      BridgeRegistry.cleanAreaLogger.warn(
-        `${entityId}: Failed to resolve CLEAN_AREA mapping: ${msg}`,
+      this.lookupFailed(
+        BridgeRegistry.cleanAreaLogger,
+        `${entityId}: CLEAN_AREA lookup`,
+        msg,
       );
-      return [];
+      // the areas it had are better than none
+      const known = this.cleanAreaRooms.get(entityId) ?? null;
+      this.cleanAreaRooms.set(entityId, known);
+      return known ?? [];
     }
   }
 

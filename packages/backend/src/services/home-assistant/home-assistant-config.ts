@@ -1,7 +1,7 @@
 import { Logger } from "@matter/general";
 import type { HassConfig } from "home-assistant-js-websocket";
 import { Service } from "../../core/ioc/service.js";
-import { sendHaMessage } from "../../utils/send-ha-message.js";
+import { haErrorText, sendHaMessage } from "../../utils/send-ha-message.js";
 import type { HomeAssistantClient } from "./home-assistant-client.js";
 
 const logger = Logger.get("HomeAssistantConfig");
@@ -33,12 +33,24 @@ export class HomeAssistantConfig extends Service {
         })
         .catch((e) => logger.warn("Failed to reload HA config:", e));
     };
-    connection.addEventListener("ready", reload);
-    // A missing subscription acknowledgement must not prevent startup.
-    void connection
-      .subscribeEvents(reload, "core_config_updated")
-      .catch((e) =>
-        logger.warn("Cannot watch HA config, unit changes need a restart:", e),
-      );
+    // Sent again on every ready, the library loses a subscription made while
+    // the socket is down. A missing acknowledgement must not prevent startup.
+    const watch = () =>
+      void connection
+        .subscribeMessage(
+          reload,
+          { type: "subscribe_events", event_type: "core_config_updated" },
+          { resubscribe: false },
+        )
+        .catch((e) =>
+          logger.warn(
+            `Cannot watch HA config, unit changes need a reconnect: ${haErrorText(e)}`,
+          ),
+        );
+    connection.addEventListener("ready", () => {
+      reload();
+      watch();
+    });
+    if (connection.connected) watch();
   }
 }

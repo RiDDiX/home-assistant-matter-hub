@@ -212,9 +212,9 @@ describe("#461 air purifier rebuild loop", () => {
       Logger.get("test"),
     );
     // battery-less fingerprint here means the retry rebuilds forever
-    expect(
-      sync.fingerprintAsBuilt(mapping, FAN, endpoint!.mappedEntityIds),
-    ).toBe(sync.computeFingerprint(mapping, FAN));
+    expect(sync.fingerprintAsBuilt(mapping, FAN, endpoint!)).toBe(
+      sync.computeFingerprint(mapping, FAN),
+    );
   });
 
   // a rebuild goes through close(), the queued flush used to land on the closed endpoint

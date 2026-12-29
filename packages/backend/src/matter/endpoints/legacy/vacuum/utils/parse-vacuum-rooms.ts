@@ -236,6 +236,16 @@ export function parseVacuumRooms(
   return [];
 }
 
+/** Resolved rooms in the shape of a rooms attribute. */
+export function toRoomsAttribute(rooms: VacuumRoom[]): Record<string, string> {
+  return Object.fromEntries(rooms.map(({ id, name }) => [String(id), name]));
+}
+
+/** The vacuum reports room data itself, so HAMH resolves none for it. */
+export function hasRoomAttributes(attributes: VacuumDeviceAttributes): boolean {
+  return !!(attributes.rooms || attributes.segments || attributes.room_mapping);
+}
+
 /**
  * Convert vacuum room ID to a Matter-compatible area ID.
  * Room IDs from HA can be strings or numbers, but Matter requires uint32.

@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  type ComposedSubEntity,
   type EntityMappingConfig,
   HomeAssistantMatcherType,
 } from "@home-assistant-matter-hub/common";
@@ -74,8 +75,8 @@ class FakeIdentityStorage {
 
 class FakeMappingStorage {
   constructor(private readonly mapping?: EntityMappingConfig) {}
-  getMapping() {
-    return this.mapping;
+  getMapping(_bridgeId: string, entityId: string) {
+    return entityId === this.mapping?.entityId ? this.mapping : undefined;
   }
   getMappingsForBridge() {
     return [];
@@ -521,11 +522,147 @@ describe("clusters built from state attributes", () => {
     expect(endpoint()).toBe(first);
   });
 
+  describe("of a grouped entity", () => {
+    const PRIMARY = "switch.hall";
+    const COVER = { supported_features: 15 };
+
+    // null = Home Assistant has the entity but no state for it yet
+    async function mountGroup(
+      subs: Record<string, object | null>,
+      more: ComposedSubEntity[] = [],
+    ) {
+      const ha = makeHa("on", {}, PRIMARY);
+      for (const [id, attributes] of Object.entries(subs)) {
+        const other = makeHa("unavailable", { ...attributes }, id);
+        Object.assign(ha.entities, other.entities);
+        if (attributes) Object.assign(ha.states, other.states);
+      }
+      const { manager, registry } = await buildManager(
+        ha,
+        {
+          entityId: PRIMARY,
+          composedEntities: [
+            ...Object.keys(subs).map((entityId) => ({ entityId })),
+            ...more,
+          ],
+        },
+        { autoComposedDevices: true },
+      );
+      await manager.refreshDevices();
+      await observe(manager);
+      const refresh = vi.spyOn(manager, "refreshDevices");
+      const refreshes = () => refresh.mock.calls.length;
+      const endpoint = () => endpointOf(manager, PRIMARY);
+      const push = async (id: string, state: string, attributes = {}) => {
+        const before = endpoint();
+        ha.states[id] = makeHa(state, attributes, id).states[id];
+        await manager.updateStates(ha.states, new Set([id]));
+        await settled(manager);
+        registry.refresh();
+        await manager.refreshDevices();
+        return endpoint() !== before;
+      };
+      const part = (index: number) =>
+        [...endpoint().parts].find((p) => p.id.endsWith(`_sub_${index}`));
+      return { push, endpoint, part, refreshes };
+    }
+
+    it.each([
+      ["cover.sub", COVER, "open", { battery_level: 70 }, BATTERY],
+      ["climate.sub", HEAT, "heat", { current_humidity: 44 }, HUMIDITY],
+    ])("%s gains its cluster in one rebuild and keeps it", async (id, attributes, state, live, cluster) => {
+      const { push, endpoint, part } = await mountGroup({ [id]: attributes });
+      const { number } = endpoint();
+      expect(part(0)!.type.behaviors).not.toHaveProperty(cluster);
+
+      expect(await push(id, state, { ...attributes, ...live })).toBe(true);
+      expect(part(0)!.type.behaviors).toHaveProperty(cluster);
+      expect(endpoint().number).toBe(number);
+
+      expect(await push(id, "unavailable", attributes)).toBe(false);
+      expect(await push(id, state, attributes)).toBe(false);
+      expect(await push(id, state, { ...attributes, ...live })).toBe(false);
+      expect(await push(PRIMARY, "off")).toBe(false);
+    });
+
+    it("joins the device once Home Assistant has a state for it", async () => {
+      const { push, endpoint, part } = await mountGroup({
+        "cover.a": COVER,
+        "cover.b": null,
+      });
+      const { number } = endpoint();
+      const first = part(0)!.number;
+      expect(part(1)).toBeUndefined();
+      expect(await push("cover.b", "open", COVER)).toBe(true);
+      expect(part(1)).toBeDefined();
+      expect(endpoint().number).toBe(number);
+      expect(part(0)!.number).toBe(first);
+      expect(await push("cover.b", "closed", COVER)).toBe(false);
+    });
+
+    it("turns the flat stand-in into the grouped device", async () => {
+      const { push, endpoint, part } = await mountGroup({ "cover.a": null });
+      const { number } = endpoint();
+      expect(part(0)).toBeUndefined();
+      expect(await push("cover.a", "open", COVER)).toBe(true);
+      expect(part(0)).toBeDefined();
+      expect(endpoint().number).toBe(number);
+      expect(await push("cover.a", "closed", COVER)).toBe(false);
+    });
+
+    it("joins the device once Home Assistant tells its device class", async () => {
+      const { push, part } = await mountGroup({
+        "cover.a": COVER,
+        "sensor.a": {},
+      });
+      expect(part(1)).toBeUndefined();
+      const attributes = {
+        device_class: "temperature",
+        unit_of_measurement: "°C",
+      };
+      expect(await push("sensor.a", "20", attributes)).toBe(true);
+      expect(part(1)!.type.behaviors).toHaveProperty("temperatureMeasurement");
+      expect(await push("sensor.a", "unavailable")).toBe(false);
+      expect(await push("sensor.a", "21", attributes)).toBe(false);
+    });
+
+    it("counts an entity listed twice once", async () => {
+      const attributes = { ...COVER, battery_level: 70 };
+      // the second type has no battery
+      const { push, refreshes } = await mountGroup({ "cover.a": attributes }, [
+        { entityId: "cover.a", matterDeviceType: "on_off_light" },
+      ]);
+      for (const state of ["open", "closed", "open"]) {
+        expect(await push("cover.a", state, attributes)).toBe(false);
+      }
+      expect(refreshes()).toBe(3);
+    });
+
+    it("stays flat without a rebuild when Matter has no type for it", async () => {
+      const { push, part } = await mountGroup({ "calendar.a": {} });
+      expect(await push("calendar.a", "on", { battery: 70 })).toBe(false);
+      expect(await push("calendar.a", "off")).toBe(false);
+      expect(part(0)).toBeUndefined();
+    });
+  });
+
   // Zigbee2MQTT brings its devices up one after another while the refresh for
   // the first one already read its snapshot.
   async function burst(
     during: (manager: BridgeEndpointManager, client: HaClient) => void,
   ) {
+    // skips the pause between two refreshes
+    const { setTimeout: real } = globalThis;
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      run: () => void,
+      ms = 0,
+      ...args: []
+    ) =>
+      real(
+        run,
+        ms > 4_000 && ms <= 5_000 ? 0 : ms,
+        ...args,
+      )) as typeof setTimeout);
     const ids = [1, 2, 3, 4, 5].map((n) => `cover.c${n}`);
     const ha = makeHa("unavailable", { supported_features: 15 }, ids[0]);
     for (const id of ids.slice(1)) {

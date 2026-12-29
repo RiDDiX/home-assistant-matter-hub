@@ -257,6 +257,14 @@ export class LegacyEndpoint extends EntityEndpoint {
       }
     }
 
+    if (entityId.startsWith("vacuum.")) {
+      effectiveMapping = resolveVacuumJobMapping(
+        registry,
+        entityId,
+        resolveVacuumFaultMapping(registry, entityId, effectiveMapping),
+      );
+    }
+
     // Composed shapes build a BridgedNodeEndpoint parent, which must not sit
     // directly under a server-mode root. In standalone mode they are skipped
     // and the entity falls through to a flat endpoint (#301).
@@ -283,6 +291,7 @@ export class LegacyEndpoint extends EntityEndpoint {
       const composed = await UserComposedEndpoint.create({
         registry,
         primaryEntityId: entityId,
+        primaryState: state,
         mapping: effectiveMapping,
         composedEntities: effectiveMapping.composedEntities,
         customName: effectiveMapping?.customName,
@@ -400,28 +409,12 @@ export class LegacyEndpoint extends EntityEndpoint {
       }
     }
 
-    if (entityId.startsWith("vacuum.")) {
-      effectiveMapping = resolveVacuumFaultMapping(
-        registry,
-        entityId,
-        effectiveMapping,
-      );
-    }
-
     const payload = {
       entity_id: entityId,
       state,
       registry: entity,
       deviceRegistry,
     };
-
-    if (entityId.startsWith("vacuum.")) {
-      effectiveMapping = resolveVacuumJobMapping(
-        registry,
-        entityId,
-        effectiveMapping,
-      );
-    }
 
     const cleaningModeOptions = resolveCleaningModeOptions(
       registry,

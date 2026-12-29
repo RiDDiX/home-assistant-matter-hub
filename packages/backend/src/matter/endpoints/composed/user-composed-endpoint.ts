@@ -2,6 +2,7 @@ import type {
   ComposedSubEntity,
   EntityMappingConfig,
   HomeAssistantEntityInformation,
+  HomeAssistantEntityState,
 } from "@home-assistant-matter-hub/common";
 import { Logger } from "@matter/general";
 import { Endpoint, type EndpointType } from "@matter/main";
@@ -18,11 +19,19 @@ import {
   withoutWiredPowerSource,
 } from "../../behaviors/power-source-server.js";
 import { duplicateNumberTags, setNumberTag } from "../duplicate-tags.js";
-import { createEndpointId } from "../entity-endpoint.js";
+import {
+  createEndpointId,
+  getMappedEntityIds,
+  mappedNonSubStateChanged,
+} from "../entity-endpoint.js";
 import {
   createLegacyEndpointType,
   resolveCleaningModeOptions,
 } from "../legacy/create-legacy-endpoint-type.js";
+import {
+  type VacuumEffectiveConfig,
+  withResolvedRooms,
+} from "../legacy/vacuum/behaviors/vacuum-service-area-server.js";
 import { ComposedEndpoint } from "./composed-endpoint.js";
 
 const logger = Logger.get("UserComposedEndpoint");
@@ -71,6 +80,9 @@ function buildEntityPayload(
 export interface UserComposedConfig {
   registry: BridgeRegistry;
   primaryEntityId: string;
+  // The state to build the primary from, with the rooms HAMH resolved for a
+  // vacuum. Falls back to the registry.
+  primaryState?: HomeAssistantEntityState;
   mapping?: EntityMappingConfig;
   composedEntities: ComposedSubEntity[];
   customName?: string;
@@ -99,7 +111,7 @@ export interface UserComposedConfig {
  *     └── SubDevice2 (sub-endpoint from composed entity 2)
  */
 export class UserComposedEndpoint extends ComposedEndpoint {
-  private lastDoorPosition?: string;
+  private readonly lastSources = new Map<string, string>();
 
   static async create(
     config: UserComposedConfig,
@@ -108,6 +120,7 @@ export class UserComposedEndpoint extends ComposedEndpoint {
 
     const primaryPayload = buildEntityPayload(registry, primaryEntityId);
     if (!primaryPayload) return undefined;
+    if (config.primaryState) primaryPayload.state = config.primaryState;
 
     // Auto-mapped or explicit battery lives on the parent so controllers show
     // the device battery, not on a random sub-endpoint. Skipped when
@@ -120,14 +133,7 @@ export class UserComposedEndpoint extends ComposedEndpoint {
       config.endpointId ?? createEndpointId(primaryEntityId, config.customName);
     const parts: Endpoint[] = [];
     const subEndpointMap = new Map<string, Endpoint>();
-    const mappedIds: string[] = [];
-    const doorPositionEntity = config.mapping?.doorPositionEntity;
-
-    // Keep the battery entity subscribed even when it is out of the bridge filter.
-    if (hasParentBattery && config.mapping?.batteryEntity) {
-      mappedIds.push(config.mapping.batteryEntity);
-    }
-    if (doorPositionEntity) mappedIds.push(doorPositionEntity);
+    const composedStates = new Map<string, HomeAssistantEntityState>();
 
     // Primary entity type. The parent owns the device battery, so drop
     // batteryEntity from the mapping and the battery/battery_level attributes
@@ -210,12 +216,16 @@ export class UserComposedEndpoint extends ComposedEndpoint {
       }
     }
 
+    const vacuumEffective = primaryEntityId.startsWith("vacuum.")
+      ? { mapping: config.mapping, state: primaryPayload.state }
+      : undefined;
     if (!primaryOnParent) {
-      const primarySub = new Endpoint(
-        stripBasicInformation(primaryType, hasParentBattery),
-        {
+      // the run mode reads the rooms off the endpoint it sits on
+      const primarySub = Object.assign(
+        new Endpoint(stripBasicInformation(primaryType, hasParentBattery), {
           id: `${endpointId}_primary`,
-        },
+        }),
+        { vacuumEffective },
       );
       parts.push(primarySub);
       subEndpointMap.set(primaryEntityId, primarySub);
@@ -249,6 +259,7 @@ export class UserComposedEndpoint extends ComposedEndpoint {
         );
         continue;
       }
+      composedStates.set(sub.entityId, subPayload.state);
 
       const subMapping: EntityMappingConfig = {
         entityId: sub.entityId,
@@ -283,7 +294,6 @@ export class UserComposedEndpoint extends ComposedEndpoint {
       );
       parts.push(subEndpoint);
       subEndpointMap.set(sub.entityId, subEndpoint);
-      mappedIds.push(sub.entityId);
     }
 
     // Without the primary sub-endpoint one grouped entity is enough for a
@@ -317,8 +327,18 @@ export class UserComposedEndpoint extends ComposedEndpoint {
       primaryEntityId,
       endpointId,
       parts,
-      [...new Set(mappedIds)],
-      doorPositionEntity,
+      // subscribed even when they are out of the bridge filter
+      [
+        ...new Set([
+          ...getMappedEntityIds(config.mapping),
+          ...composedStates.keys(),
+        ]),
+      ],
+      composedStates,
+      getMappedEntityIds(
+        config.mapping && { ...config.mapping, composedEntities: undefined },
+      ),
+      vacuumEffective,
     );
 
     endpoint.subEndpoints = subEndpointMap;
@@ -343,31 +363,37 @@ export class UserComposedEndpoint extends ComposedEndpoint {
     id: string,
     parts: Endpoint[],
     mappedEntityIds: string[],
-    private readonly doorPositionEntity?: string,
+    /** The states the grouped entities were built from. */
+    readonly composedStates: ReadonlyMap<string, HomeAssistantEntityState>,
+    /** Entities the clusters of the primary read besides its own. */
+    private readonly primarySources: readonly string[],
+    readonly vacuumEffective?: VacuumEffectiveConfig,
   ) {
     super(type, entityId, id, parts, mappedEntityIds);
   }
 
-  async updateStates(states: HomeAssistantStates): Promise<void> {
-    // A mapped entity with no sub-endpoint (the battery) never touches the
-    // primary state, so the parent dedup would swallow it and the PowerSource
-    // cluster would stay stale. Mirror the standalone path: force the parent
-    // update so HomeAssistantEntityBehavior fires entity$Changed and PowerSource
-    // re-reads the battery.
-    const mappedChanged = this.mappedStateChanged(states);
-    const doorPosition = this.doorPositionEntity
-      ? states[this.doorPositionEntity]?.state
-      : undefined;
-    const doorPositionChanged = doorPosition !== this.lastDoorPosition;
-    this.lastDoorPosition = doorPosition;
+  protected override effectiveState(
+    entityId: string,
+    state: HomeAssistantEntityState,
+  ) {
+    return entityId === this.entityId
+      ? withResolvedRooms(state, this.vacuumEffective)
+      : state;
+  }
 
-    // The contact drives DoorLock even if it also has its own sub-endpoint.
-    this.scheduleUpdate(
-      this,
-      this.entityId,
+  async updateStates(states: HomeAssistantStates): Promise<void> {
+    // A change of one of these never touches the primary state, so the dedup
+    // would swallow it and the clusters that read it would stay stale. Mirror
+    // the standalone path: force the update so HomeAssistantEntityBehavior fires
+    // entity$Changed on the parent and the primary. That holds for a source with
+    // its own sub-endpoint too, a grouped door contact still drives DoorLock.
+    const force = mappedNonSubStateChanged(
+      this.primarySources,
+      new Map(),
       states,
-      mappedChanged || doorPositionChanged,
+      this.lastSources,
     );
+    this.scheduleUpdate(this, this.entityId, states, force);
 
     // Update sub-endpoints with their own entity states
     for (const [entityId, sub] of this.subEndpoints) {
@@ -375,7 +401,7 @@ export class UserComposedEndpoint extends ComposedEndpoint {
         sub,
         entityId,
         states,
-        doorPositionChanged && entityId === this.entityId,
+        force && entityId === this.entityId,
       );
     }
   }
