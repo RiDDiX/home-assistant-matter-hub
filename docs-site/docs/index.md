@@ -783,6 +783,9 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.3.0-alpha.x)</strong></summary>
 
+**v2.3.0-alpha.1063:**
+- **Deleted vacuum rooms** ([#262](https://github.com/RiDDiX/home-assistant-matter-hub/issues/262)): a Home Assistant area is no longer shown when its rooms were deleted in the app of the robot. Works for Roborock, Ecovacs, Electrolux and Dreame (`dreame_vacuum`), and for `roomba_rest980` versions that report rooms. In any doubt the area stays. The room modes of the other areas keep their numbers. See [Robot Vacuum](./devices/robot-vacuum.md#deleted-rooms).
+
 **v2.3.0-alpha.1062:**
 - **Vacuum rooms after a restart** ([#604](https://github.com/RiDDiX/home-assistant-matter-hub/issues/604)): Valetudo and Roborock vacuums get their rooms as soon as Home Assistant reports them. Before, a vacuum that was still offline when Matter Hub started showed a single Home area until the bridge restarted. Rooms you rename or add later are taken over once the vacuum is docked or idle. See [Robot Vacuum](./devices/robot-vacuum.md#valetudo-support).
 - **Composed devices**: a grouped entity that comes up late joins the device, and its battery, humidity and light modes are added when they appear. A grouped vacuum gets its Valetudo rooms, its Roborock error and job sensors, and room switches. Power, energy and cleaning mode sensors mapped to a composed device now update it.

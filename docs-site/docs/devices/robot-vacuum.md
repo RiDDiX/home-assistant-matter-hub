@@ -358,6 +358,19 @@ This is the **preferred method** when available, as it works with any vacuum int
 When `CLEAN_AREA` mapping is detected, it takes priority over all vendor-specific room detection methods (Valetudo segments, Roborock `get_maps`, Dreame rooms, etc.). The vendor-specific methods remain as fallback for vacuums without `CLEAN_AREA` support. Since v2.2.0 [custom service areas](#custom-service-areas) win over the `CLEAN_AREA` mapping.
 :::
 
+#### Deleted rooms
+
+Home Assistant keeps an area in the mapping after its rooms were deleted in the app of the robot. Since v2.3.0-alpha.1063, HAMH leaves such an area out when the bridge starts. This needs a token of an admin user and works for the integrations `roborock`, `ecovacs`, `electrolux` and `dreame_vacuum`, and for versions of `roomba_rest980` that report rooms.
+
+The area stays when HAMH cannot be sure:
+- the robot does not report the map of the room, for example because it stands on another floor
+- a room on that map is new or has a new name. Save the area mapping in Home Assistant again, then restart the bridge
+- half of the rooms on that map or more are missing
+- no mapped area would be left
+- the vacuum uses another integration, or its room ids do not name the map (Matter, MQTT, Roborock Q10)
+
+In these cases remove the area in the mapping dialog of Home Assistant. An area whose rooms are back shows up again after a bridge restart.
+
 ### 2. Service Area Cluster (Apple Home)
 
 Apple Home uses the Matter 1.4 **Service Area** cluster for room selection. This is automatically enabled when your vacuum exposes room data (via Clean Area mapping, vendor attributes, or manual configuration). Requires **Server Mode**.
