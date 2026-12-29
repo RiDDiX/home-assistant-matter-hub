@@ -177,6 +177,9 @@
   "bridge": {
     "pairHint": "Diese Bridge mit deinem Controller koppeln",
     "pairDescription": "Öffne deine Controller-App (Apple Home, Google Home oder Amazon Alexa), füge ein neues Zubehör hinzu und scanne den QR-Code oder gib den manuellen Kopplungscode ein. Stelle sicher, dass dein Controller im selben Netzwerk wie Home Assistant ist.",
+    "pairDescriptionAppleHome": "Öffne die Home-App. Tippe auf Hinzufügen, dann auf Gerät hinzufügen. Scanne den QR-Code auf dieser Seite. Wenn die Kamera ihn nicht lesen kann, gib den Kopplungscode unter dem QR-Code ein. Folge den weiteren Hinweisen, um die Bridge hinzuzufügen.",
+    "pairDescriptionGoogleHome": "Öffne die Google Home-App. Tippe auf Gerät hinzufügen. Scanne den QR-Code auf dieser Seite. Wenn die Kamera ihn nicht lesen kann, gib den Kopplungscode unter dem QR-Code ein. Folge den weiteren Hinweisen, um die Bridge hinzuzufügen.",
+    "pairDescriptionAlexa": "Öffne die Alexa-App. Öffne Geräte, tippe auf +, dann auf Gerät hinzufügen. Tippe auf Matter. Wenn Matter nicht in den Kurzbefehlen steht, scrolle zu Andere, dann Matter. Tippe auf Ja. Tippe auf QR-Code scannen und scanne den QR-Code auf dieser Seite. Wenn die Kamera ihn nicht lesen kann, tippe auf Stattdessen Zahlencode versuchen und gib den Kopplungscode unter dem QR-Code ein. Folge den weiteren Hinweisen, um die Bridge hinzuzufügen.",
     "failedEntities": "Fehlgeschlagene Entitäten",
     "serverModeRecommended": "Server-Modus empfohlen für Saugroboter",
     "serverModeDescription": "Diese Bridge enthält einen Saugroboter im Bridge-Modus. Apple Home und Alexa zeigen die Bridge als zusätzliches Gerät an, was zu doppelten Einträgen führt. Aktiviere den Server-Modus, um den Saugroboter als eigenständiges Matter-Gerät bereitzustellen.",

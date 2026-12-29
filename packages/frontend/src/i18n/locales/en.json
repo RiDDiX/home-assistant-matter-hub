@@ -177,6 +177,9 @@
   "bridge": {
     "pairHint": "Pair this bridge with your controller",
     "pairDescription": "Open your controller app (Apple Home, Google Home, or Amazon Alexa), add a new accessory, and scan the QR code below or enter the manual pairing code. Make sure your controller is on the same network as Home Assistant.",
+    "pairDescriptionAppleHome": "Open the Home app. Tap Add, then Add Accessory. Scan the QR code on this page. If the camera cannot read it, enter the pairing code shown under the QR code. Follow the remaining prompts to finish adding the bridge.",
+    "pairDescriptionGoogleHome": "Open the Google Home app. Tap Add Device. Scan the QR code on this page. If the camera cannot read it, enter the pairing code shown under the QR code. Follow the remaining prompts to finish adding the bridge.",
+    "pairDescriptionAlexa": "Open the Alexa app. Open Devices, tap +, then Add Device. Tap Matter. If it is not in the shortcuts, scroll to Other, then Matter. Tap Yes. Tap Scan QR Code and scan the QR code on this page. If the camera cannot read it, tap Try Numeric Code Instead and enter the pairing code shown under the QR code. Follow the remaining prompts to finish adding the bridge.",
     "failedEntities": "Failed Entities",
     "serverModeRecommended": "Server Mode Recommended for Robot Vacuums",
     "serverModeDescription": "This bridge contains a robot vacuum in bridged mode. Apple Home and Alexa will show the bridge as an additional device, resulting in duplicate entries. Enable Server Mode to expose the vacuum as a standalone Matter device for full Siri/Alexa voice command support and no duplicates.",

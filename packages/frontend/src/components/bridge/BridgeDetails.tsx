@@ -1,5 +1,6 @@
 import {
   type BridgeDataWithMetadata,
+  classifyController,
   isServerModeBridge,
 } from "@home-assistant-matter-hub/common";
 import AddIcon from "@mui/icons-material/Add";
@@ -161,6 +162,10 @@ const PairingCard = ({ bridge }: { bridge: BridgeDataWithMetadata }) => {
             </Avatar>
             <Typography variant="h6">{t("bridge.pairing")}</Typography>
           </Box>
+
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+            {t(pairDescriptionKey(bridge))}
+          </Typography>
 
           <Box
             display="flex"
@@ -472,6 +477,27 @@ const FiltersCard = ({ bridge }: { bridge: BridgeDataWithMetadata }) => {
     </Card>
   );
 };
+
+function pairDescriptionKey(bridge: BridgeDataWithMetadata): string {
+  const hubs = new Set(
+    (bridge.commissioning?.fabrics ?? [])
+      .map((fabric) => classifyController(fabric.rootVendorId))
+      .filter(
+        (hub): hub is "apple" | "google" | "alexa" =>
+          hub === "apple" || hub === "google" || hub === "alexa",
+      ),
+  );
+  if (hubs.size !== 1) {
+    return "bridge.pairDescription";
+  }
+  if (hubs.has("apple")) {
+    return "bridge.pairDescriptionAppleHome";
+  }
+  if (hubs.has("google")) {
+    return "bridge.pairDescriptionGoogleHome";
+  }
+  return "bridge.pairDescriptionAlexa";
+}
 
 const PairingDialog = ({
   bridge,
