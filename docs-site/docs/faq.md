@@ -289,7 +289,7 @@ Since v2.0.27, HAMH has native Valetudo support. Room cleaning uses `mqtt.publis
 
 1. Valetudo firmware with MQTT autodiscovery enabled
 2. Home Assistant MQTT integration configured
-3. Vacuum entity exposes `segments` attribute with room data
+3. A `sensor.*_map_segments` entity on the vacuum's device, or a `segments` attribute on the vacuum, with room data
 4. Server Mode bridge for Apple Home / Alexa
 
 If rooms still don't appear, check the HAMH logs for segment detection messages. See [#205](https://github.com/RiDDiX/home-assistant-matter-hub/issues/205).
