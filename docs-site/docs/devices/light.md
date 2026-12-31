@@ -18,11 +18,11 @@ Home Assistant lights are automatically mapped to the appropriate Matter light t
 
 - **On/Off**, Power control via `light.turn_on` / `light.turn_off`
 - **Brightness**, HA brightness (0-255) mapped to Matter Level (0-254)
-- **Hold to dim**, sent as one long `transition` that ends when the button is released. It only looks smooth on lights that support transitions
+- **Hold to dim**, sent as one long `transition` that ends when the button is released. It only looks smooth on lights that support transitions. Since v2.3.0-alpha.1064
 - **Color Temperature**, HA `color_temp_kelvin` mapped to Matter Color Temperature (mireds). Min/max range taken from `min_color_temp_kelvin` / `max_color_temp_kelvin` attributes
 - **Color (Hue/Saturation)**, HA `hs_color`, `rgb_color`, `xy_color`, `rgbw_color`, or `rgbww_color` converted to Matter Hue/Saturation
 - **Battery**, Optional battery level from entity attribute or mapped sensor
-- **Adaptive Lighting**, Color changes while light is off are staged and merged on turn-on, by an On or by setting a brightness, which switches the light on as well (`executeIfOff` + `pendingColorStaging`)
+- **Adaptive Lighting**, Color changes while light is off are staged and merged on turn-on, by an On or by setting a brightness, which switches the light on as well (`executeIfOff` + `pendingColorStaging`). Up to v2.3.0-alpha.1063, and in Stable up to v2.2.0, only an On does
 
 ## Power & Energy Measurement
 
