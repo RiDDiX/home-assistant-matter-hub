@@ -39,13 +39,16 @@ import {
   flattenObject,
   LANGUAGES,
   STORAGE_KEY,
-  unflattenObject,
 } from "../../i18n/index.ts";
 import en from "../../i18n/locales/en.json";
 import { safeStorage } from "../../safe-storage.ts";
 import { ConfirmDialog } from "../misc/ConfirmDialog.tsx";
 import { copyText } from "../misc/copy-text.ts";
 import { useNotifications } from "../notifications/use-notifications.ts";
+import {
+  buildTranslationFile,
+  readTranslationFile,
+} from "./translation-file.ts";
 
 interface FlatEntry {
   key: string;
@@ -232,15 +235,12 @@ export function TranslationEditor() {
     applyOverrides({});
   }, [applyOverrides]);
 
-  const buildJson = useCallback(() => {
-    const merged: Record<string, string> = {};
-    for (const key of Object.keys(enFlat)) {
-      const value = overrides[key] ?? currentTranslations[key];
-      // an empty string would replace the English fallback
-      if (value) merged[key] = value;
-    }
-    return JSON.stringify(unflattenObject(merged), null, 2);
-  }, [enFlat, currentTranslations, overrides]);
+  const texts = useMemo(
+    () => ({ english: enFlat, shipped: currentTranslations, overrides }),
+    [enFlat, currentTranslations, overrides],
+  );
+
+  const buildJson = useCallback(() => buildTranslationFile(texts), [texts]);
 
   const handleExport = useCallback(() => {
     const json = buildJson();
@@ -314,21 +314,12 @@ export function TranslationEditor() {
       const reader = new FileReader();
       reader.onload = () => {
         try {
-          const parsed = JSON.parse(reader.result as string);
-          if (typeof parsed !== "object" || parsed === null) throw new Error();
-          const flat = flattenObject(parsed as Record<string, unknown>);
-          const validKeys = new Set(Object.keys(enFlat));
-          const imported: Record<string, string> = {};
-          let count = 0;
-          for (const [k, v] of Object.entries(flat)) {
-            if (validKeys.has(k) && v) {
-              imported[k] = v;
-              count++;
-            }
-          }
+          const imported = readTranslationFile(reader.result as string, texts);
           applyOverrides({ ...overrides, ...imported });
           notifications.show({
-            message: t("translationEditor.importSuccess", { count }),
+            message: t("translationEditor.importSuccess", {
+              count: Object.keys(imported).length,
+            }),
             severity: "success",
           });
         } catch {
@@ -341,7 +332,7 @@ export function TranslationEditor() {
       reader.readAsText(file);
     };
     input.click();
-  }, [enFlat, overrides, applyOverrides, notifications, t]);
+  }, [texts, overrides, applyOverrides, notifications, t]);
 
   return (
     <Box>
