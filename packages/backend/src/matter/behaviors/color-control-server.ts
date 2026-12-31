@@ -2,7 +2,14 @@ import {
   ColorConverter,
   type HomeAssistantEntityInformation,
 } from "@home-assistant-matter-hub/common";
-import { type Duration, Logger, Seconds } from "@matter/general";
+import {
+  addValueWithOverflow,
+  cropValueRange,
+  type Duration,
+  Logger,
+  Seconds,
+} from "@matter/general";
+import type { Endpoint } from "@matter/main";
 import { OnOffServer } from "@matter/main/behaviors";
 import { ColorControlServer as Base } from "@matter/main/behaviors/color-control";
 import { ColorControl } from "@matter/main/clusters";
@@ -31,6 +38,10 @@ const OPTIMISTIC_TOLERANCE = 5;
 // instead of calling HA (which would turn the light on). The OnOff handler
 // merges this into the turn-on action so the light comes on at the correct color.
 const pendingColorStaging = new Map<string, object>();
+
+// The same light can sit on several bridges. The endpoint that wrote the
+// entries last cleans them up, closing another one leaves them alone.
+const lastColorWriter = new Map<string, Endpoint>();
 
 export function consumePendingColorStaging(
   entityId: string,
@@ -71,8 +82,11 @@ export class ColorControlServerBase extends FeaturedBase {
 
   override async [Symbol.asyncDispose]() {
     const entityId = this.agent.get(HomeAssistantEntityBehavior).entityId;
-    optimisticColorState.delete(entityId);
-    pendingColorStaging.delete(entityId);
+    if (lastColorWriter.get(entityId) === this.endpoint) {
+      optimisticColorState.delete(entityId);
+      pendingColorStaging.delete(entityId);
+      lastColorWriter.delete(entityId);
+    }
     await super[Symbol.asyncDispose]();
   }
 
@@ -373,24 +387,21 @@ export class ColorControlServerBase extends FeaturedBase {
       current,
       this.agent,
     );
-    if (
-      currentKelvin == null ||
-      minimumKelvin == null ||
-      maximumKelvin == null
-    ) {
+    if (minimumKelvin == null || maximumKelvin == null) {
       return;
     }
 
     // Step from the optimistic Matter mireds so rapid steps accumulate. Only
     // trust it while a fresh optimistic write is still pending; once that
     // expires (or never existed) the HA read wins, so a command HA never
-    // confirmed can't seed later steps.
+    // confirmed can't seed later steps. Most lights report no kelvin while off,
+    // and a staged temperature is newer than HA's.
     const optimistic = optimisticColorState.get(homeAssistant.entityId);
     const optimisticFresh =
       optimistic?.colorTemperatureMireds != null &&
       Date.now() - optimistic.timestamp <= OPTIMISTIC_TIMEOUT_MS;
     const currentMireds =
-      optimisticFresh && this.state.colorTemperatureMireds != null
+      currentKelvin == null || optimisticFresh || this.hasStagedColor()
         ? this.state.colorTemperatureMireds
         : ColorConverter.temperatureKelvinToMireds(currentKelvin);
 
@@ -407,8 +418,9 @@ export class ColorControlServerBase extends FeaturedBase {
 
     // No-op only when the step lands exactly on its own base (e.g. already at a
     // boundary). Compare in the mireds base the step used, not the stale HA
-    // read, else a reversing step back to the HA value gets dropped.
-    if (steppedMireds === currentMireds) {
+    // read, else a reversing step back to the HA value gets dropped. Without a
+    // temperature in HA, the base is only converted and never got there.
+    if (steppedMireds === currentMireds && currentKelvin != null) {
       return;
     }
 
@@ -583,6 +595,66 @@ export class ColorControlServerBase extends FeaturedBase {
     this.sendOrStage(action);
   }
 
+  override stepHueLogic(
+    stepMode: ColorControl.StepMode,
+    stepSize: number,
+    transitionTime: Duration,
+  ) {
+    const step = stepMode === ColorControl.StepMode.Up ? stepSize : -stepSize;
+    this.moveToHueAndSaturationLogic(
+      addValueWithOverflow(this.state.currentHue, step, 0, 254),
+      this.state.currentSaturation,
+      transitionTime,
+    );
+  }
+
+  override stepSaturationLogic(
+    stepMode: ColorControl.StepMode,
+    stepSize: number,
+    transitionTime: Duration,
+  ) {
+    const step = stepMode === ColorControl.StepMode.Up ? stepSize : -stepSize;
+    this.moveToSaturationLogic(
+      cropValueRange(this.state.currentSaturation + step, 0, 254),
+      transitionTime,
+    );
+  }
+
+  override stepColorLogic(
+    stepX: number,
+    stepY: number,
+    transitionTime: Duration,
+  ) {
+    this.moveToColorLogic(
+      cropValueRange(this.state.currentX + stepX, 0, 65279),
+      cropValueRange(this.state.currentY + stepY, 0, 65279),
+      transitionTime,
+    );
+  }
+
+  // HA has no continuous color move. matter.js would switch the color mode and
+  // jump to a value HA never gets, so the whole command does nothing.
+  override moveHue() {
+    this.ignoreMove("moveHue");
+  }
+
+  override moveSaturation() {
+    this.ignoreMove("moveSaturation");
+  }
+
+  override moveColor() {
+    this.ignoreMove("moveColor");
+  }
+
+  override moveColorTemperature() {
+    this.ignoreMove("moveColorTemperature");
+  }
+
+  private ignoreMove(command: string) {
+    const { entityId } = this.agent.get(HomeAssistantEntityBehavior);
+    logger.debug(`[${entityId}] Ignoring ${command}, HA has no counterpart`);
+  }
+
   // Then even the color HA shows now has to replace the staged one or the one
   // still on its way
   private hasPendingColor(): boolean {
@@ -605,6 +677,7 @@ export class ColorControlServerBase extends FeaturedBase {
   private sendOrStage(action: HomeAssistantAction) {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const { entityId } = homeAssistant;
+    lastColorWriter.set(entityId, this.endpoint);
     if (this.isLightOff()) {
       pendingColorStaging.set(entityId, action.data ?? {});
       return;

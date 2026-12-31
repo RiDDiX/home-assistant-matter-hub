@@ -6,11 +6,18 @@ import {
   LightDeviceColorMode,
 } from "@home-assistant-matter-hub/common";
 import { Environment, VariableService } from "@matter/general";
-import { Endpoint, VendorId } from "@matter/main";
+import { Endpoint, type EndpointType, VendorId } from "@matter/main";
 import { OnOffServer } from "@matter/main/behaviors";
+import { ColorControl } from "@matter/main/clusters/color-control";
 import { LevelControl } from "@matter/main/clusters/level-control";
 import { ServerNode } from "@matter/main/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// endpoint.act() counts as local, commands only fail for a remote controller
+vi.mock("../../../../utils/transaction-is-offline.js", () => ({
+  transactionIsOffline: () => false,
+}));
+
 import type { LoggerService } from "../../../../core/app/logger.js";
 import { BridgeDataProvider } from "../../../../services/bridges/bridge-data-provider.js";
 import { HomeAssistantActions } from "../../../../services/home-assistant/home-assistant-actions.js";
@@ -18,6 +25,8 @@ import type { HomeAssistantClient } from "../../../../services/home-assistant/ho
 import { HomeAssistantConfig } from "../../../../services/home-assistant/home-assistant-config.js";
 import { HomeAssistantEntityBehavior } from "../../../behaviors/home-assistant-entity-behavior.js";
 import { AggregatorEndpoint } from "../../aggregator-endpoint.js";
+import { DimmablePlugInUnitType } from "../switch/dimmable-plugin-unit.js";
+import { ExtendedColorLightType } from "./devices/extended-color-light.js";
 import { LightDevice } from "./index.js";
 
 // #542: Google sends the color with a transition, then On. HA got the color
@@ -30,9 +39,14 @@ let sent: { service: string; data: Record<string, unknown> }[];
 let counter = 0;
 let server: ServerNode | undefined;
 
+let haRunning: boolean;
+let haRefuses: boolean;
+
 function realActions() {
   const client = {
-    haRunning: true,
+    get haRunning() {
+      return haRunning;
+    },
     messageTimeoutMs: 1000,
     connection: {
       sendMessagePromise: async (message: {
@@ -46,6 +60,7 @@ function realActions() {
             service: `${message.domain}.${message.service}`,
             data: message.service_data ?? {},
           });
+          if (haRefuses) throw { code: "home_assistant_error" };
         }
         return {};
       },
@@ -65,6 +80,8 @@ beforeEach(() => {
   env = new Environment("test", Environment.default);
   env.get(VariableService).set("storage.path", dir);
   sent = [];
+  haRunning = true;
+  haRefuses = false;
   env.set(HomeAssistantActions, realActions());
   env.set(
     BridgeDataProvider,
@@ -138,7 +155,10 @@ const temperatureLight = (entityId: string) =>
 const redLight = (entityId: string) =>
   rgbwLight(entityId, true, { hs_color: [0, 100], rgbw_color: [255, 0, 0, 0] });
 
-async function mount(entity: HomeAssistantEntityInformation) {
+async function mount(
+  entity: HomeAssistantEntityInformation,
+  device: (state: never) => EndpointType = LightDevice,
+) {
   server = await ServerNode.create({
     // biome-ignore lint/suspicious/noExplicitAny: env valid at runtime
     environment: env as any,
@@ -149,7 +169,7 @@ async function mount(entity: HomeAssistantEntityInformation) {
   });
   const aggregator = new AggregatorEndpoint("aggregator");
   await server.add(aggregator);
-  const endpoint = new Endpoint(LightDevice({ entity } as never), {
+  const endpoint = new Endpoint(device({ entity } as never), {
     id: "light",
   });
   await aggregator.add(endpoint);
@@ -228,6 +248,17 @@ const xy = (e: Endpoint, colorX: number, colorY: number) =>
       ...options,
     }),
   );
+const move = (
+  e: Endpoint,
+  command: "move" | "moveWithOnOff",
+  moveMode: LevelControl.MoveMode,
+  rate: number | null,
+) =>
+  e.act((a: Agent) => a.levelControl[command]({ moveMode, rate, ...options }));
+const stop = (e: Endpoint) =>
+  e.act((a: Agent) => a.levelControl.stopWithOnOff(options));
+const color = (e: Endpoint, command: string, request: object) =>
+  e.act((a: Agent) => a.colorControl[command]({ ...request, ...options }));
 const off = (e: Endpoint) => e.act((a: Agent) => a.onOff.off());
 
 const turnOns = () => sent.filter((c) => c.service === "light.turn_on");
@@ -373,22 +404,23 @@ describe("color then level on a light that is off", () => {
     ]);
   });
 
-  // Matter still shows the light off then, so blue is only staged
   it.each([
     ["a plain level", "h", (e: Endpoint) => level(e, 75)],
     ["the lowest level", "i", (e: Endpoint) => levelWithOnOff(e, 1)],
-  ])("does not send the color with %s", async (_name, id, next) => {
+  ])("sends the color with %s and then a newer one", async (_name, id, next) => {
     const endpoint = await mount(rgbwLight(`light.lcl_${id}`, false));
 
     await red(endpoint);
     await next(endpoint);
+    expect(endpoint.stateOf(OnOffServer).onOff).toBe(true);
     await wait(150);
     await blue(endpoint);
     await on(endpoint);
     await settle();
 
     const colors = turnOns().flatMap((c) => c.data.hs_color ?? []);
-    expect(colors).toEqual([240, 100]);
+    expect(colors.slice(0, 2)).toEqual([0, 100]);
+    expect(colors.slice(-2)).toEqual([240, 100]);
   });
 
   it("stays one call when an On follows", async () => {
@@ -550,6 +582,23 @@ describe("color then level on a light that is off", () => {
     expect(sent).toEqual([]);
   });
 
+  // some lights keep their brightness while off
+  it("stays off with a step that does not set OnOff", async () => {
+    const endpoint = await mount(
+      rgbwLight("light.lcl_ac", false, { brightness: 101 }),
+    );
+
+    fakeClock();
+    await step(endpoint, "step", LevelControl.StepMode.Up);
+    await step(endpoint, "stepWithOnOff", LevelControl.StepMode.Down);
+    await tick(300);
+    expect(sent).toEqual([]);
+
+    await step(endpoint, "stepWithOnOff", LevelControl.StepMode.Up);
+    await tick(300);
+    expect(turnOns().map((c) => c.data)).toEqual([{ brightness: 152 }]);
+  });
+
   it("does not step up a switch shown as a light", async () => {
     const endpoint = await mount(rgbwLight("switch.lcl_r", false));
 
@@ -674,7 +723,6 @@ describe("color then level on a light that is off", () => {
     expect(endpoint.stateOf("colorControl")).toMatchObject(shown);
   });
 
-  // the xy conversion is lossy, HA would get a slightly different color
   it("does not send an xy color HA already shows", async () => {
     const endpoint = await mount(rgbwLight("light.lcl_ab", true));
     const { currentX, currentY } = endpoint.stateOf("colorControl") as {
@@ -769,8 +817,792 @@ describe("color then level on a light that is off", () => {
     await tick(300);
 
     expect(turnOns()).toHaveLength(1);
-    // the xy conversion shifts pure red a little
+    // 0.64/0.33 is the sRGB red, a little less than HA's
     const [hue] = turnOns()[0].data.hs_color as number[];
     expect(hue).toBeLessThan(20);
+  });
+});
+
+describe("hold to dim", () => {
+  const { Up, Down } = LevelControl.MoveMode;
+
+  it("dims up in one transition and stops where it got to", async () => {
+    const endpoint = await mount(
+      rgbwLight("light.move_a", true, { brightness: 54 }),
+    );
+
+    fakeClock();
+    await move(endpoint, "moveWithOnOff", Up, 50);
+    expect(endpoint.stateOf("levelControl")).toMatchObject({
+      currentLevel: 254,
+    });
+    await tick(1000);
+    // HA follows the fade, here it is just at the level Stop asks for
+    await report(
+      endpoint,
+      rgbwLight("light.move_a", true, { brightness: 255 }),
+    );
+    await report(
+      endpoint,
+      rgbwLight("light.move_a", true, { brightness: 104 }),
+    );
+    await tick(0);
+    await stop(endpoint);
+    expect(endpoint.stateOf("levelControl")).toMatchObject({
+      currentLevel: 104,
+    });
+    await tick(300);
+    await stop(endpoint);
+    await tick(300);
+
+    expect(sent).toEqual([
+      { service: "light.turn_on", data: { brightness: 255, transition: 4 } },
+      { service: "light.turn_on", data: { brightness: 104, transition: 0 } },
+    ]);
+  });
+
+  it("dims to the lowest level and stays on with a plain move", async () => {
+    const endpoint = await mount(
+      rgbwLight("light.move_b", true, { brightness: 101 }),
+    );
+
+    fakeClock();
+    await move(endpoint, "move", Down, 50);
+    await tick(3000);
+    await stop(endpoint);
+    await tick(300);
+
+    expect(sent).toEqual([
+      { service: "light.turn_on", data: { brightness: 1, transition: 2 } },
+    ]);
+    expect(endpoint.stateOf(OnOffServer).onOff).toBe(true);
+  });
+
+  it("fades out with OnOff and comes back when stopped before", async () => {
+    const endpoint = await mount(
+      rgbwLight("light.move_c", true, { brightness: 101 }),
+    );
+
+    fakeClock();
+    await move(endpoint, "moveWithOnOff", Down, 50);
+    expect(endpoint.stateOf(OnOffServer).onOff).toBe(false);
+    await tick(500);
+    await report(endpoint, rgbwLight("light.move_c", false));
+    await tick(500);
+    await stop(endpoint);
+    await tick(300);
+
+    expect(sent).toEqual([
+      { service: "light.turn_off", data: { transition: 2 } },
+      { service: "light.turn_on", data: { brightness: 51, transition: 0 } },
+    ]);
+    expect(endpoint.stateOf(OnOffServer).onOff).toBe(true);
+  });
+
+  it("starts over from the level a running move got to", async () => {
+    const endpoint = await mount(
+      rgbwLight("light.move_d", true, { brightness: 54 }),
+    );
+
+    fakeClock();
+    await move(endpoint, "move", Up, 50);
+    await tick(1000);
+    await move(endpoint, "move", Down, 103);
+    await tick(300);
+
+    expect(turnOns().at(-1)?.data).toEqual({ brightness: 1, transition: 1 });
+  });
+
+  it("stays off when an Off comes during the fade", async () => {
+    const endpoint = await mount(rgbwLight("light.move_m", true));
+
+    fakeClock();
+    await move(endpoint, "moveWithOnOff", Down, 50);
+    await tick(1000);
+    await off(endpoint);
+    // past the #434 window
+    await tick(1500);
+    await stop(endpoint);
+    await tick(300);
+
+    expect(turnOns()).toEqual([]);
+    expect(endpoint.stateOf(OnOffServer).onOff).toBe(false);
+  });
+
+  it("has nothing left to stop after HA refused the move", async () => {
+    const endpoint = await mount(
+      rgbwLight("light.move_n", true, { brightness: 54 }),
+    );
+
+    fakeClock();
+    haRefuses = true;
+    await move(endpoint, "move", Up, 50);
+    await tick(300);
+    haRefuses = false;
+    await stop(endpoint);
+    await tick(300);
+
+    expect(sent).toHaveLength(1);
+  });
+
+  it("stops after an On that was dropped", async () => {
+    const endpoint = await mount(
+      rgbwLight("light.move_o", true, { brightness: 54 }),
+    );
+
+    fakeClock();
+    await move(endpoint, "moveWithOnOff", Up, 50);
+    await tick(1000);
+    await on(endpoint);
+    await tick(300);
+    await stop(endpoint);
+    await tick(300);
+
+    expect(sent.map((c) => c.data)).toEqual([
+      { brightness: 255, transition: 4 },
+      { brightness: 119, transition: 0 },
+    ]);
+  });
+
+  it("does not hand the transition of the move to the next level", async () => {
+    const endpoint = await mount(
+      rgbwLight("light.move_q", true, { brightness: 54 }),
+    );
+
+    fakeClock();
+    await move(endpoint, "move", Up, 50);
+    await tick(60);
+    await levelWithOnOff(endpoint, 100);
+    await tick(300);
+    await move(endpoint, "move", Up, 154);
+    await tick(60);
+    await step(endpoint, "step", LevelControl.StepMode.Up);
+    await tick(300);
+
+    expect(sent.map((c) => c.data)).toEqual([
+      { brightness: 100, transition: 0 },
+      { brightness: 160, transition: 0 },
+    ]);
+  });
+
+  it("can repeat a Stop that HA could not take", async () => {
+    const endpoint = await mount(
+      rgbwLight("light.move_r", true, { brightness: 54 }),
+    );
+
+    fakeClock();
+    await move(endpoint, "move", Up, 50);
+    await tick(1000);
+    haRunning = false;
+    await expect((async () => stop(endpoint))()).rejects.toThrow(
+      "not reachable",
+    );
+    haRunning = true;
+    await stop(endpoint);
+    await tick(300);
+
+    expect(sent.at(-1)?.data).toEqual({ brightness: 104, transition: 0 });
+  });
+
+  // OnOff is false during the fade, matter.js would drop these
+  it.each([
+    ["stop", {}, 150],
+    ["moveToLevel", { level: 100, transitionTime: 0 }, 100],
+    ["step", { stepMode: 0, stepSize: 20, transitionTime: 0 }, 170],
+    ["move", { moveMode: 0, rate: null }, 255],
+  ])("takes a %s without ExecuteIfOff during the fade", async (command, request, brightness) => {
+    const endpoint = await mount(rgbwLight(`light.fade_${command}`, true));
+
+    fakeClock();
+    await move(endpoint, "moveWithOnOff", Down, 100);
+    await tick(500);
+    await endpoint.act((a: Agent) =>
+      a.levelControl[command]({
+        ...request,
+        optionsMask: { executeIfOff: true },
+        optionsOverride: {},
+      }),
+    );
+    await tick(300);
+
+    expect(sent.at(-1)?.data).toMatchObject({ brightness, transition: 0 });
+    expect(endpoint.stateOf(OnOffServer).onOff).toBe(true);
+  });
+
+  it.each([
+    ["u", Down, 200, 255],
+    ["v", Up, 100, 5],
+  ])("forgets a move HA has overruled (%s)", async (id, mode, from, to) => {
+    const light = (brightness: number) =>
+      rgbwLight(`light.over_${id}`, true, { brightness });
+    const endpoint = await mount(light(from));
+
+    fakeClock();
+    await move(endpoint, "move", mode, 2);
+    await tick(5000);
+    await report(endpoint, light(to));
+    await tick(10);
+    sent.length = 0;
+    await stop(endpoint);
+    await tick(300);
+
+    expect(sent).toEqual([]);
+  });
+
+  it("stops a light group whose mean drops as a member joins", async () => {
+    const group = (brightness: number) =>
+      rgbwLight("light.over_w", true, {
+        brightness,
+        entity_id: ["light.a", "light.b"],
+      });
+    const endpoint = await mount(group(200));
+
+    fakeClock();
+    await move(endpoint, "moveWithOnOff", Up, 8);
+    await tick(3100);
+    await report(endpoint, group(115));
+    await tick(900);
+    await stop(endpoint);
+    await tick(300);
+
+    expect(sent.at(-1)?.data).toEqual({ brightness: 232, transition: 0 });
+  });
+
+  it("stops a fade right after an Off and On", async () => {
+    const endpoint = await mount(rgbwLight("light.move_s", true));
+
+    fakeClock();
+    await off(endpoint);
+    await on(endpoint);
+    await tick(150);
+    await move(endpoint, "moveWithOnOff", Down, 100);
+    await tick(500);
+    await stop(endpoint);
+    await tick(300);
+
+    expect(sent.at(-1)?.data).toEqual({ brightness: 150, transition: 0 });
+    expect(endpoint.stateOf(OnOffServer).onOff).toBe(true);
+  });
+
+  it.each([
+    [
+      "move",
+      "t",
+      (e: Endpoint) => move(e, "move", Up, 154),
+      { brightness: 255, transition: 1 },
+    ],
+    [
+      "step",
+      "u",
+      (e: Endpoint) => step(e, "step", LevelControl.StepMode.Down),
+      { brightness: 50, transition: 0 },
+    ],
+  ])("takes a plain %s during the fade", async (_name, id, next, data) => {
+    const endpoint = await mount(rgbwLight(`light.move_${id}`, true));
+
+    fakeClock();
+    await move(endpoint, "moveWithOnOff", Down, 100);
+    await tick(300);
+    await report(endpoint, rgbwLight(`light.move_${id}`, false));
+    await tick(690);
+    await next(endpoint);
+    await tick(300);
+
+    expect(turnOns().at(-1)?.data).toEqual(data);
+    expect(endpoint.stateOf(OnOffServer).onOff).toBe(true);
+  });
+
+  it("turns off at once without a rate", async () => {
+    const endpoint = await mount(rgbwLight("light.move_e", true));
+
+    fakeClock();
+    await move(endpoint, "move", Down, 50);
+    await move(endpoint, "moveWithOnOff", Down, null);
+    await tick(300);
+    sent.length = 0;
+    await stop(endpoint);
+    await tick(300);
+
+    expect(sent).toEqual([]);
+    expect(endpoint.stateOf(OnOffServer).onOff).toBe(false);
+  });
+
+  it("turns an off light on from the lowest level with the color", async () => {
+    const endpoint = await mount(rgbwLight("light.move_f", false));
+    await endpoint.setStateOf("levelControl", { currentLevel: 100 });
+
+    fakeClock();
+    await off(endpoint);
+    await tick(300);
+    sent.length = 0;
+    await red(endpoint);
+    await move(endpoint, "moveWithOnOff", Up, 253);
+    expect(endpoint.stateOf(OnOffServer).onOff).toBe(true);
+    await tick(300);
+
+    expect(sent).toEqual([
+      {
+        service: "light.turn_on",
+        data: { hs_color: [0, 100], brightness: 255, transition: 1 },
+      },
+    ]);
+  });
+
+  it("leaves an off light off", async () => {
+    const endpoint = await mount(rgbwLight("light.move_g", false));
+
+    fakeClock();
+    await move(endpoint, "move", Up, 50);
+    await move(endpoint, "move", Down, 50);
+    await move(endpoint, "moveWithOnOff", Down, 50);
+    await stop(endpoint);
+    await tick(300);
+
+    expect(sent).toEqual([]);
+  });
+
+  it.each([
+    [
+      "an On",
+      "h",
+      // later ones go out, HA ends the fade then
+      async (e: Endpoint) => {
+        await tick(1500);
+        await on(e);
+      },
+    ],
+    ["an Off", "i", off],
+    ["a level", "j", (e: Endpoint) => level(e, 100)],
+    [
+      "a step",
+      "k",
+      (e: Endpoint) => step(e, "step", LevelControl.StepMode.Down),
+    ],
+    [
+      "HA turning it off",
+      "l",
+      (e: Endpoint) => report(e, rgbwLight("light.move_l", false)),
+    ],
+  ])("has nothing left to stop after %s", async (_name, id, next) => {
+    const endpoint = await mount(
+      rgbwLight(`light.move_${id}`, true, { brightness: 54 }),
+    );
+
+    fakeClock();
+    await move(endpoint, "move", Up, 50);
+    await tick(1000);
+    await next(endpoint);
+    await tick(300);
+    sent.length = 0;
+    await stop(endpoint);
+    await tick(300);
+
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("color steps", () => {
+  const { Up, Down } = ColorControl.StepMode;
+
+  it.each([
+    ["stepHue", { stepMode: Up, stepSize: 100 }, [20, 100]],
+    ["stepHue", { stepMode: Down, stepSize: 170 }, [0, 100]],
+    ["stepSaturation", { stepMode: Down, stepSize: 127 }, [240, 50]],
+    ["stepSaturation", { stepMode: Down, stepSize: 255 }, [240, 0]],
+  ])("sends %s %o to HA", async (command, request, hs) => {
+    const endpoint = await mount(rgbwLight("light.step_a", true));
+
+    await color(endpoint, command, { ...request, transitionTime: 5 });
+    await settle();
+
+    expect(sent).toEqual([
+      { service: "light.turn_on", data: { hs_color: hs, transition: 0.5 } },
+    ]);
+  });
+
+  it("sends stepColor to HA and stays inside the range", async () => {
+    const endpoint = await mount(redLight("light.step_b"));
+
+    await color(endpoint, "stepColor", {
+      stepX: 32767,
+      stepY: -32768,
+      transitionTime: 0,
+    });
+    await settle();
+
+    expect(turnOns()).toHaveLength(1);
+    expect(turnOns()[0].data).toHaveProperty("hs_color");
+    expect(endpoint.stateOf("colorControl")).toMatchObject({
+      currentX: 65279,
+      currentY: 0,
+    });
+  });
+
+  it.each([
+    ["moveHue", { moveMode: 1, rate: 20 }],
+    ["moveSaturation", { moveMode: 3, rate: 20 }],
+    ["moveColor", { rateX: 500, rateY: 500 }],
+    [
+      "moveColorTemperature",
+      {
+        moveMode: 1,
+        rate: 20,
+        colorTemperatureMinimumMireds: 0,
+        colorTemperatureMaximumMireds: 0,
+      },
+    ],
+  ])("changes nothing on %s", async (command, request) => {
+    const endpoint = await mount(
+      rgbwLight("light.step_c", true, {
+        supported_color_modes: [
+          LightDeviceColorMode.RGBW,
+          LightDeviceColorMode.COLOR_TEMP,
+        ],
+        color_mode: LightDeviceColorMode.COLOR_TEMP,
+        color_temp_kelvin: 4000,
+      }),
+    );
+    const shown = () => {
+      const s = endpoint.stateOf("colorControl") as Record<string, unknown>;
+      return [
+        s.colorMode,
+        s.currentHue,
+        s.currentSaturation,
+        s.currentX,
+        s.currentY,
+        s.colorTemperatureMireds,
+      ];
+    };
+    const before = shown();
+
+    await color(endpoint, command, request);
+    await settle();
+
+    expect(sent).toEqual([]);
+    expect(shown()).toEqual(before);
+  });
+
+  // Blue converts to the warmest value, HA still needs the command
+  it("steps from a color to a temperature at the end of the range", async () => {
+    const endpoint = await mount(
+      rgbwLight("light.step_f", true, {
+        supported_color_modes: [
+          LightDeviceColorMode.HS,
+          LightDeviceColorMode.COLOR_TEMP,
+        ],
+        color_mode: LightDeviceColorMode.HS,
+        min_color_temp_kelvin: 2000,
+        max_color_temp_kelvin: 6500,
+      }),
+    );
+
+    await color(endpoint, "stepColorTemperature", {
+      stepMode: Up,
+      stepSize: 20,
+      transitionTime: 0,
+      colorTemperatureMinimumMireds: 0,
+      colorTemperatureMaximumMireds: 0,
+    });
+    await settle();
+
+    expect(turnOns().map((c) => c.data)).toEqual([{ color_temp_kelvin: 2000 }]);
+  });
+
+  it.each([
+    ["no temperature", "d", null, 300],
+    ["its old temperature", "e", 4000, 300],
+  ])("steps a staged temperature while HA shows %s", async (_n, id, kelvin, mireds) => {
+    const attributes = {
+      supported_color_modes: [LightDeviceColorMode.COLOR_TEMP],
+      min_color_temp_kelvin: 2000,
+      max_color_temp_kelvin: 6500,
+      color_temp_kelvin: kelvin,
+    };
+    const endpoint = await mount(
+      rgbwLight(`light.step_${id}`, false, attributes),
+    );
+
+    fakeClock();
+    await temperature(endpoint, 200);
+    await tick(3100);
+    await color(endpoint, "stepColorTemperature", {
+      stepMode: Up,
+      stepSize: 100,
+      transitionTime: 0,
+      colorTemperatureMinimumMireds: 0,
+      colorTemperatureMaximumMireds: 0,
+    });
+    await on(endpoint);
+    await tick(300);
+
+    expect(turnOns()).toHaveLength(1);
+    expect(turnOns()[0].data.color_temp_kelvin).toBeCloseTo(1e6 / mireds, 3);
+  });
+});
+
+describe("staged color", () => {
+  it("survives an On that HA cannot take", async () => {
+    const endpoint = await mount(rgbwLight("light.keep_a", false));
+
+    await red(endpoint);
+    haRunning = false;
+    await expect((async () => on(endpoint))()).rejects.toThrow("not reachable");
+    haRunning = true;
+    await on(endpoint);
+    await settle();
+
+    expect(turnOns()).toEqual([
+      {
+        service: "light.turn_on",
+        data: { hs_color: [0, 100], transition: 0.2 },
+      },
+    ]);
+  });
+
+  it.each([
+    ["stays when another endpoint of the light closes", "b", false, [0, 100]],
+    ["goes when its own endpoint closes", "c", true, undefined],
+  ])("%s", async (_name, id, own, hs) => {
+    const entity = rgbwLight(`light.keep_${id}`, false);
+    const endpoint = await mount(entity);
+    const second = new Endpoint(LightDevice({ entity } as never), {
+      id: "second",
+    });
+    await endpoint.owner?.add(second);
+
+    await red(own ? second : endpoint);
+    await second.close();
+    await on(endpoint);
+    await settle();
+
+    expect(turnOns()).toHaveLength(1);
+    expect(turnOns()[0].data.hs_color).toEqual(hs);
+  });
+});
+
+describe("dimmable plug for an entity without brightness", () => {
+  const plug = (state: never) =>
+    DimmablePlugInUnitType.set({ homeAssistantEntity: state });
+
+  it.each([
+    ["switch.plug_a", ["homeassistant.turn_on"]],
+    ["script.plug_a", []],
+    ["valve.plug_a", []],
+  ])("sends a level for %s as %j", async (entityId, services) => {
+    const endpoint = await mount(rgbwLight(entityId, false), plug);
+
+    await levelWithOnOff(endpoint, 100);
+    await settle();
+
+    expect(sent.map((c) => c.service)).toEqual(services);
+    expect(endpoint.stateOf(OnOffServer).onOff).toBe(false);
+    expect(endpoint.stateOf("levelControl")).toMatchObject({
+      currentLevel: 100,
+    });
+  });
+
+  it("does not switch on for the lowest level or when it runs", async () => {
+    const endpoint = await mount(rgbwLight("switch.plug_b", false), plug);
+
+    await levelWithOnOff(endpoint, 1);
+    await report(endpoint, rgbwLight("switch.plug_b", true));
+    await vi.waitFor(() =>
+      expect(endpoint.stateOf(OnOffServer).onOff).toBe(true),
+    );
+    await levelWithOnOff(endpoint, 100);
+    await settle();
+
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("group shown as a light", () => {
+  const colorLight = (state: never) =>
+    ExtendedColorLightType(true).set({ homeAssistantEntity: state });
+
+  it("passes level and color to its lights", async () => {
+    const endpoint = await mount(rgbwLight("group.a", false), colorLight);
+
+    fakeClock();
+    await red(endpoint);
+    await levelWithOnOff(endpoint, 100);
+    expect(endpoint.stateOf(OnOffServer).onOff).toBe(true);
+    await tick(300);
+
+    expect(sent).toEqual([
+      {
+        service: "light.turn_on",
+        data: { hs_color: [0, 100], brightness: 100 },
+      },
+    ]);
+  });
+
+  it("turns every member on with the color for the lights", async () => {
+    const endpoint = await mount(rgbwLight("group.b", false), colorLight);
+
+    fakeClock();
+    await red(endpoint);
+    await on(endpoint);
+    await tick(300);
+
+    expect(sent).toEqual([
+      { service: "light.turn_on", data: { hs_color: [0, 100] } },
+      { service: "homeassistant.turn_on", data: {} },
+    ]);
+  });
+
+  it("turns every member off when dimmed to off", async () => {
+    const endpoint = await mount(rgbwLight("group.c", true), colorLight);
+
+    fakeClock();
+    await move(endpoint, "moveWithOnOff", LevelControl.MoveMode.Down, 50);
+    await tick(300);
+
+    expect(sent.map((c) => c.service)).toEqual(["homeassistant.turn_off"]);
+  });
+});
+
+describe("scene with a level", () => {
+  const red = { enhancedColorMode: 1, currentX: 45940, currentY: 19610 };
+  const recall = (
+    e: Endpoint,
+    onOff: boolean,
+    transition: number,
+    order: string[],
+  ) =>
+    e.act((a: Agent) => {
+      const values: Agent = {
+        onOff: { onOff },
+        levelControl: { currentLevel: 100 },
+        colorControl: red,
+      };
+      for (const name of order) {
+        // what ScenesManagement does for a RecallScene
+        a.scenesManagement.internal.endpointSceneableBehaviors
+          .get("name", name)
+          .applyFunc.call(a[name], values[name], transition);
+      }
+    });
+  const level = "levelControl";
+  const color = "colorControl";
+
+  it.each([
+    ["a", ["onOff", level]],
+    ["b", [level, "onOff"]],
+  ])("keeps an off light off and has the level for the next On (%s)", async (id, order) => {
+    const endpoint = await mount(rgbwLight(`light.scene_${id}`, false));
+
+    fakeClock();
+    await recall(endpoint, false, 0, order);
+    await tick(300);
+    expect(sent).toEqual([]);
+    expect(endpoint.stateOf(OnOffServer).onOff).toBe(false);
+    expect(endpoint.stateOf(level)).toMatchObject({ currentLevel: 100 });
+
+    haRunning = false;
+    await expect((async () => on(endpoint))()).rejects.toThrow("not reachable");
+    haRunning = true;
+    await on(endpoint);
+    await tick(300);
+    expect(turnOns().map((c) => c.data)).toEqual([{ brightness: 100 }]);
+
+    await off(endpoint);
+    await on(endpoint);
+    await tick(300);
+    expect(turnOns().at(-1)?.data).toEqual({});
+  });
+
+  it.each([
+    ["c", 0, ["onOff", level, color]],
+    ["d", 0, [level, color, "onOff"]],
+    ["e", 0, [color, level, "onOff"]],
+    ["f", 2000, ["onOff", level, color]],
+    ["g", 2000, [level, color, "onOff"]],
+  ])("turns an off light on with level and color (%s, %i ms)", async (id, transition, order) => {
+    const endpoint = await mount(rgbwLight(`light.scene_${id}`, false));
+
+    fakeClock();
+    await recall(endpoint, true, transition, order);
+    await tick(transition + 300);
+
+    expect(turnOns()).toHaveLength(1);
+    const { hs_color, brightness } = turnOns()[0].data;
+    expect(brightness).toBe(100);
+    expect(hs_color).toEqual([0, 100]);
+    expect(endpoint.stateOf(OnOffServer).onOff).toBe(true);
+  });
+
+  it.each([
+    ["j", (e: Endpoint) => levelWithOnOff(e, 200)],
+    ["k", (e: Endpoint) => step(e, "stepWithOnOff", LevelControl.StepMode.Up)],
+  ])("keeps the level when HA cannot take another one (%s)", async (id, next) => {
+    const endpoint = await mount(rgbwLight(`light.scene_${id}`, false));
+
+    fakeClock();
+    await recall(endpoint, false, 0, [level]);
+    haRunning = false;
+    await expect((async () => next(endpoint))()).rejects.toThrow(
+      "not reachable",
+    );
+    haRunning = true;
+    await on(endpoint);
+    await tick(300);
+
+    expect(turnOns().map((c) => c.data)).toEqual([{ brightness: 100 }]);
+  });
+
+  it("is gone when the light was removed and added again", async () => {
+    const entity = rgbwLight("light.scene_l", false);
+    const endpoint = await mount(entity);
+    await recall(endpoint, false, 0, [level]);
+    const { owner } = endpoint;
+    await endpoint.close();
+    const again = new Endpoint(LightDevice({ entity } as never), {
+      id: "again",
+    });
+    await owner?.add(again);
+    await on(again);
+    await settle();
+
+    expect(turnOns()).toEqual([{ service: "light.turn_on", data: {} }]);
+  });
+
+  it("dims a light that is on", async () => {
+    const endpoint = await mount(rgbwLight("light.scene_h", true));
+
+    fakeClock();
+    await recall(endpoint, true, 0, ["onOff", level]);
+    await tick(300);
+
+    expect(turnOns().map((c) => c.data)).toEqual([{ brightness: 100 }]);
+  });
+
+  it("is over once another level or HA turned the light on", async () => {
+    const endpoint = await mount(rgbwLight("light.scene_i", false));
+
+    fakeClock();
+    await recall(endpoint, false, 0, [level]);
+    await levelWithOnOff(endpoint, 200);
+    await on(endpoint);
+    await tick(300);
+    expect(turnOns().some((c) => c.data.brightness === 100)).toBe(false);
+
+    await off(endpoint);
+    await report(endpoint, rgbwLight("light.scene_i", false));
+    await tick(4000);
+    await recall(endpoint, false, 0, [level]);
+    await report(endpoint, rgbwLight("light.scene_i", true));
+    await tick(10);
+    await report(
+      endpoint,
+      rgbwLight("light.scene_i", true, { brightness: 201 }),
+    );
+    await tick(10);
+    await report(endpoint, rgbwLight("light.scene_i", false));
+    await tick(10);
+    sent.length = 0;
+    await on(endpoint);
+    await tick(300);
+    expect(turnOns()).toEqual([{ service: "light.turn_on", data: {} }]);
   });
 });

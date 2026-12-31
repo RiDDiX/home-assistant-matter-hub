@@ -4,9 +4,10 @@ import {
   type Duration,
   type Environment,
   Logger,
+  Millis,
   Seconds,
 } from "@matter/general";
-import type { FabricIndex } from "@matter/main";
+import type { Endpoint, FabricIndex } from "@matter/main";
 // OnOffServer comes from matter.js, not from ./on-off-server.js, because that
 // module already imports this one and the cycle would break at load time.
 import { OnOffServer } from "@matter/main/behaviors";
@@ -93,6 +94,43 @@ function sweepLastTurnOff(now: number) {
   }
 }
 
+// A Move with a rate is one long HA transition. Stop works out how far it got.
+interface RunningMove {
+  startLevel: number;
+  targetLevel: number;
+  startedAt: number;
+  durationMs: number;
+  // MoveWithOnOff Down, HA may report the light off before the fade is over
+  endsOff: boolean;
+}
+const runningMoves = new Map<string, RunningMove>();
+
+// undefined once the move is over
+function reachedLevel(move: RunningMove | undefined): number | undefined {
+  if (move == null) return undefined;
+  const done = (Date.now() - move.startedAt) / move.durationMs;
+  return done < 1
+    ? Math.round(move.startLevel + (move.targetLevel - move.startLevel) * done)
+    : undefined;
+}
+
+// Called by OnOffServer once an On or Off went out, HA ends the fade then
+export function endRunningMove(entityId: string) {
+  runningMoves.delete(entityId);
+}
+
+// The level of a scene recalled while the light is off. The On of the scene, or
+// any later one, takes it along.
+const stagedLevels = new Map<string, { owner: Endpoint; data: object }>();
+
+export function peekStagedLevel(entityId: string): object | undefined {
+  return stagedLevels.get(entityId)?.data;
+}
+
+export function clearStagedLevel(entityId: string) {
+  stagedLevels.delete(entityId);
+}
+
 /**
  * Called by OnOffServer when a light is turned on via Matter command.
  * Used to detect Alexa's brightness reset pattern.
@@ -120,13 +158,25 @@ const logger = Logger.get("LevelControlServer");
 
 export interface LevelControlConfig {
   getValuePercent: ValueGetter<number | null>;
-  moveToLevelPercent: ValueSetter<number>;
+  // undefined: a level has nothing to do in HA
+  moveToLevelPercent: (
+    ...args: Parameters<ValueSetter<number>>
+  ) => HomeAssistantAction | undefined;
 }
 
 const FeaturedBase = Base.with("OnOff", "Lighting");
 
 export class LevelControlServerBase extends FeaturedBase {
   declare state: LevelControlServerBase.State;
+  private byCommand = false;
+
+  override async [Symbol.asyncDispose]() {
+    const { entityId } = this.agent.get(HomeAssistantEntityBehavior);
+    if (stagedLevels.get(entityId)?.owner === this.endpoint) {
+      stagedLevels.delete(entityId);
+    }
+    await super[Symbol.asyncDispose]();
+  }
 
   override async initialize() {
     // Set default values BEFORE super.initialize() to prevent validation errors.
@@ -159,9 +209,21 @@ export class LevelControlServerBase extends FeaturedBase {
   }
 
   private dropOptimistic() {
-    optimisticLevelState.delete(
-      this.agent.get(HomeAssistantEntityBehavior).entityId,
-    );
+    const { entityId } = this.agent.get(HomeAssistantEntityBehavior);
+    optimisticLevelState.delete(entityId);
+    runningMoves.delete(entityId);
+  }
+
+  // matter.js stops a move once OnOff goes off. That must not send a level.
+  override handleOnOffChange(onOff: boolean) {
+    if (onOff) {
+      return super.handleOnOffChange(onOff);
+    }
+    const { entityId } = this.agent.get(HomeAssistantEntityBehavior);
+    if (!runningMoves.get(entityId)?.endsOff) {
+      runningMoves.delete(entityId);
+    }
+    return super.stopLogic();
   }
 
   private update(entity: HomeAssistantEntityInformation) {
@@ -169,6 +231,9 @@ export class LevelControlServerBase extends FeaturedBase {
       return;
     }
     const { state } = entity;
+    if (state.state === "on" && this.isOn()) {
+      stagedLevels.delete(entity.entity_id);
+    }
     const config = this.state.config;
 
     const minLevel = 1;
@@ -185,6 +250,22 @@ export class LevelControlServerBase extends FeaturedBase {
 
     if (currentLevel != null) {
       currentLevel = Math.min(Math.max(minLevel, currentLevel), maxLevel);
+    }
+
+    // Set brighter or darker than where the move began, HA is not on it anymore.
+    // A light group reports a mean, which drops when a member joins from off.
+    const move = runningMoves.get(entity.entity_id);
+    if (
+      move != null &&
+      currentLevel != null &&
+      state.state === "on" &&
+      !("entity_id" in state.attributes) &&
+      Date.now() - move.startedAt > OPTIMISTIC_TIMEOUT_MS &&
+      (move.targetLevel < move.startLevel
+        ? currentLevel > move.startLevel + OPTIMISTIC_TOLERANCE
+        : currentLevel < move.startLevel - OPTIMISTIC_TOLERANCE)
+    ) {
+      runningMoves.delete(entity.entity_id);
     }
 
     // Protect optimistic level from stale HA state updates.
@@ -225,15 +306,16 @@ export class LevelControlServerBase extends FeaturedBase {
       this.agent,
     );
     // Most lights report no brightness while off, a step up that sets OnOff
-    // turns them on from the remembered level. A switch mapped to a dimmable
-    // type also sends light.turn_on, which does nothing for it.
+    // turns them on from the remembered level. Other entities mapped to a
+    // dimmable type have no brightness to step from.
     const fromOff =
       currentPercent == null &&
       withOnOff &&
       stepMode === LevelControl.StepMode.Up &&
       entityId.startsWith("light.") &&
       homeAssistant.entity.state?.state === "off";
-    if (currentPercent == null && !fromOff) {
+    const reached = reachedLevel(runningMoves.get(entityId));
+    if (currentPercent == null && !fromOff && reached == null) {
       return;
     }
 
@@ -246,10 +328,11 @@ export class LevelControlServerBase extends FeaturedBase {
     const optimisticFresh =
       optimistic != null && now - optimistic.timestamp <= OPTIMISTIC_TIMEOUT_MS;
     const currentLevel =
-      (currentPercent == null || optimisticFresh) &&
+      reached ??
+      ((currentPercent == null || optimisticFresh) &&
       this.state.currentLevel != null
         ? this.state.currentLevel
-        : Math.round((currentPercent ?? 0) * this.maxLevel);
+        : Math.round((currentPercent ?? 0) * this.maxLevel));
 
     const direction = stepMode === LevelControl.StepMode.Up ? 1 : -1;
     const targetLevel = Math.max(
@@ -259,35 +342,195 @@ export class LevelControlServerBase extends FeaturedBase {
 
     const targetPercent = targetLevel / this.maxLevel;
     const action = config.moveToLevelPercent(targetPercent, this.agent);
-    if (
-      currentLevel === targetLevel &&
-      !this.levelSetsOnOff(withOnOff, targetLevel, action)
-    ) {
+    if (action == null) {
       return;
     }
-    this.applyStagedColor(withOnOff, targetLevel, action);
-    this.applyTransition(action, transitionTime);
+    if (reached == null) {
+      const setsOnOff = this.levelSetsOnOff(action);
+      // Some lights keep brightness while off, only a step up that sets OnOff
+      // may turn them on.
+      if (setsOnOff && !(withOnOff && direction > 0)) {
+        return;
+      }
+      if (currentLevel === targetLevel && !setsOnOff) {
+        return;
+      }
+    }
+    this.applyStagedColor(action);
+    this.applyTransition(action, transitionTime, reached != null);
 
     // Update currentLevel immediately so controllers get instant feedback
-    this.state.currentLevel = targetLevel;
-    sweepOptimisticLevel(now);
-    optimisticLevelState.set(entityId, {
-      expectedLevel: targetLevel,
-      timestamp: now,
-    });
+    this.showLevel(targetLevel);
 
-    this.turnOnWithLevel(withOnOff, targetLevel, action);
+    this.turnOnWithLevel(action);
     homeAssistant.callAction(action);
+    runningMoves.delete(entityId);
+    stagedLevels.delete(entityId);
   }
 
-  override moveToLevelLogic(
-    level: number,
-    transitionTime: Duration | null,
+  // HA has no continuous move, one long transition to the end of the range
+  // comes closest.
+  override moveLogic(
+    moveMode: LevelControl.MoveMode,
+    rate: number | null,
     withOnOff = false,
+    options: LevelControl.Options = {},
   ) {
+    const up = moveMode === LevelControl.MoveMode.Up;
+    const targetLevel = up ? this.maxLevel : this.minLevel;
+    const endsOff = !up && withOnOff;
+    const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
+    const { entityId } = homeAssistant;
+    // light.turn_off would leave the switches of a group on
+    if (
+      (endsOff && !entityId.startsWith("light.")) ||
+      this.state.config.moveToLevelPercent(
+        targetLevel / this.maxLevel,
+        this.agent,
+      )?.action !== "light.turn_on"
+    ) {
+      return super.moveLogic(moveMode, rate, withOnOff, options);
+    }
+    // During a fade to off the light is still on
+    const reached = reachedLevel(runningMoves.get(entityId));
+    const isOn = this.isOn() || reached != null;
+    if (!isOn && !(up && withOnOff)) {
+      return;
+    }
+    const startLevel = reached ?? (isOn ? this.currentLevel : this.minLevel);
+    const transition = Millis(
+      rate ? (Math.abs(targetLevel - startLevel) / rate) * 1000 : 0,
+    );
+    // This and a Stop after it are not the level Google stores after an Off (#434)
+    lastTurnOffTimestamps.delete(entityId);
+    if (endsOff) {
+      const action: HomeAssistantAction = { action: "light.turn_off" };
+      this.applyTransition(action, transition);
+      const onOff = this.agent.get(OnOffServer) as OnOffServer & {
+        endTimedOn?: () => void;
+      };
+      applyPatchState(onOff.state, { onOff: false });
+      setOptimisticOnOff(entityId, false);
+      homeAssistant.callAction(action);
+      // Last, a call that throws must leave the countdown running
+      onOff.endTimedOn?.();
+      runningMoves.delete(entityId);
+    } else {
+      this.sendLevel(targetLevel, transition);
+    }
+    if (transition > 0) {
+      runningMoves.set(entityId, {
+        startLevel,
+        targetLevel,
+        startedAt: Date.now(),
+        durationMs: transition,
+        endsOff,
+      });
+    }
+  }
+
+  override stopLogic(options: LevelControl.Options = {}) {
+    const { entityId } = this.agent.get(HomeAssistantEntityBehavior);
+    const level = reachedLevel(runningMoves.get(entityId));
+    if (level != null) {
+      this.sendLevel(level, null);
+    }
+    return super.stopLogic(options);
+  }
+
+  override stop(request: LevelControl.StopRequest) {
+    return super.stop(this.duringFade(request));
+  }
+
+  override move(request: LevelControl.MoveRequest) {
+    return super.move(this.duringFade(request));
+  }
+
+  override step(request: LevelControl.StepRequest) {
+    return super.step(this.duringFade(request));
+  }
+
+  // OnOff is false from the start of a fade to off, but the light is still on.
+  // matter.js would drop a command without ExecuteIfOff.
+  private duringFade<
+    T extends {
+      optionsMask: LevelControl.Options;
+      optionsOverride: LevelControl.Options;
+    },
+  >(request: T): T {
+    const { entityId } = this.agent.get(HomeAssistantEntityBehavior);
+    if (this.isOn() || reachedLevel(runningMoves.get(entityId)) == null) {
+      return request;
+    }
+    return {
+      ...request,
+      optionsMask: { ...request.optionsMask, executeIfOff: true },
+      optionsOverride: { ...request.optionsOverride, executeIfOff: true },
+    };
+  }
+
+  override moveToLevel(request: LevelControl.MoveToLevelRequest) {
+    this.byCommand = true;
+    try {
+      return super.moveToLevel(this.duringFade(request));
+    } finally {
+      this.byCommand = false;
+    }
+  }
+
+  override moveToLevelWithOnOff(request: LevelControl.MoveToLevelRequest) {
+    this.byCommand = true;
+    try {
+      return super.moveToLevelWithOnOff(request);
+    } finally {
+      this.byCommand = false;
+    }
+  }
+
+  // matter.js calls this directly for a scene. The scene has its own OnOff, so
+  // the level must not turn on what is off, it waits for the On instead.
+  override moveToLevelLogic(level: number, transitionTime: Duration | null) {
+    const action = this.state.config.moveToLevelPercent(
+      level / this.maxLevel,
+      this.agent,
+    );
+    if (this.byCommand || this.isOn() || !action?.action.endsWith(".turn_on")) {
+      this.sendLevel(level, transitionTime);
+      return;
+    }
+    this.showLevel(level);
+    this.applyTransition(action, transitionTime);
+    if (action.data) {
+      stagedLevels.set(this.agent.get(HomeAssistantEntityBehavior).entityId, {
+        owner: this.endpoint,
+        data: action.data,
+      });
+    }
+  }
+
+  private isOn(): boolean {
+    return (
+      this.agent.has(OnOffServer) && this.agent.get(OnOffServer).state.onOff
+    );
+  }
+
+  // Shown at once and shielded from a stale HA update
+  private showLevel(level: number) {
+    const { entityId } = this.agent.get(HomeAssistantEntityBehavior);
+    const now = Date.now();
+    this.state.currentLevel = level;
+    sweepOptimisticLevel(now);
+    optimisticLevelState.set(entityId, {
+      expectedLevel: level,
+      timestamp: now,
+    });
+  }
+
+  private sendLevel(level: number, transitionTime: Duration | null) {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const config = this.state.config;
     const entityId = homeAssistant.entity.entity_id;
+    const endsMove = reachedLevel(runningMoves.get(entityId)) != null;
 
     // Google's "turn off the room" sends onOff.off and roughly 10ms later a
     // moveToLevelWithOnOff carrying the level it wants remembered, with an
@@ -320,19 +563,8 @@ export class LevelControlServerBase extends FeaturedBase {
       this.agent.has(OnOffServer) &&
       this.agent.get(OnOffServer).state.onOff === false
     ) {
-      const remembered = Math.min(
-        Math.max(this.minLevel, level),
-        this.maxLevel,
-      );
-      this.state.currentLevel = remembered;
-      // Shield the remembered level from a stale HA update, same window the
-      // dispatch path uses.
-      const now = Date.now();
-      sweepOptimisticLevel(now);
-      optimisticLevelState.set(entityId, {
-        expectedLevel: remembered,
-        timestamp: now,
-      });
+      this.showLevel(Math.min(Math.max(this.minLevel, level), this.maxLevel));
+      stagedLevels.delete(entityId);
       logger.debug(
         `[${entityId}] Storing level ${level} without calling HA - moveToLevel arrived ` +
           `${sinceTurnOff}ms after a Matter off while still off (#434)`,
@@ -369,6 +601,10 @@ export class LevelControlServerBase extends FeaturedBase {
     }
 
     const action = config.moveToLevelPercent(levelPercent, this.agent);
+    if (action == null) {
+      this.state.currentLevel = level;
+      return;
+    }
     const current = config.getValuePercent(
       homeAssistant.entity.state,
       this.agent,
@@ -378,84 +614,68 @@ export class LevelControlServerBase extends FeaturedBase {
     // Some lights keep brightness while off, so off never counts, and an
     // assumed_state entity may not show the real level at all. HA can also
     // still say on after a Matter Off, the level has to turn the light back on.
+    // A running move has to end even at the level HA shows right now.
     const pending = optimisticLevelState.get(entityId);
     if (
+      !endsMove &&
       homeAssistant.entity.state?.state !== "off" &&
       homeAssistant.entity.state?.attributes?.assumed_state !== true &&
       current != null &&
       Math.round(current * this.maxLevel) === level &&
       (pending == null ||
         Date.now() - pending.timestamp > OPTIMISTIC_TIMEOUT_MS) &&
-      !this.levelSetsOnOff(withOnOff, level, action)
+      !this.levelSetsOnOff(action)
     ) {
       return;
     }
-    this.applyStagedColor(withOnOff, level, action);
-    this.applyTransition(action, transitionTime);
+    this.applyStagedColor(action);
+    this.applyTransition(action, transitionTime, endsMove);
     // Update currentLevel immediately so controllers get instant feedback
     // in the command response. Without this, Apple Home reads the stale
     // currentLevel before the HA state update arrives and reverts the UI.
-    this.state.currentLevel = level;
-    const now = Date.now();
-    sweepOptimisticLevel(now);
-    optimisticLevelState.set(entityId, {
-      expectedLevel: level,
-      timestamp: now,
-    });
-    this.turnOnWithLevel(withOnOff, level, action);
+    this.showLevel(level);
+    this.turnOnWithLevel(action);
     homeAssistant.callAction(action);
+    runningMoves.delete(entityId);
+    stagedLevels.delete(entityId);
   }
 
-  // Only light.turn_on takes a transition, a cover shown as a light does not
+  // Only lights take a transition, a cover shown as a light does not
   private applyTransition(
     action: HomeAssistantAction,
     transitionTime: Duration | null,
+    endsMove = false,
   ) {
+    // An explicit 0 ends a running move, the debounce would merge its
+    // transition into this call otherwise
     if (
-      transitionTime != null &&
-      transitionTime > 0 &&
-      action.action === "light.turn_on"
+      ((transitionTime != null && transitionTime > 0) || endsMove) &&
+      action.action.startsWith("light.")
     ) {
       action.data = {
         ...action.data,
-        transition: Seconds.fractionalOf(transitionTime),
+        transition: Seconds.fractionalOf(transitionTime ?? 0),
       };
     }
   }
 
-  // Only light.turn_on is sure to turn the entity on in HA
-  private levelTurnsOn(
-    withOnOff: boolean,
-    level: number,
-    action: HomeAssistantAction,
-  ): boolean {
-    return (
-      withOnOff && action.action === "light.turn_on" && level > this.minLevel
-    );
+  // Only light.turn_on is sure to turn the entity on in HA, and it does so for
+  // any level, also a plain or the lowest one.
+  private levelTurnsOn(action: HomeAssistantAction): boolean {
+    return action.action === "light.turn_on";
   }
 
   // The level turns the light on and Matter still shows it off
-  private levelSetsOnOff(
-    withOnOff: boolean,
-    level: number,
-    action: HomeAssistantAction,
-  ): boolean {
+  private levelSetsOnOff(action: HomeAssistantAction): boolean {
     return (
-      this.levelTurnsOn(withOnOff, level, action) &&
-      this.agent.has(OnOffServer) &&
-      !this.agent.get(OnOffServer).state.onOff
+      this.levelTurnsOn(action) && this.agent.has(OnOffServer) && !this.isOn()
     );
   }
 
-  // A color set while the light was off waits for the turn-on, and a level that
-  // sets OnOff turns the light on just as well as On does. Any other level
-  // leaves OnOff false, a newer color would be staged and lost behind this one.
-  private applyStagedColor(
-    withOnOff: boolean,
-    level: number,
-    action: HomeAssistantAction,
-  ) {
-    if (!this.levelTurnsOn(withOnOff, level, action)) {
+  // A color set while the light was off waits for the turn-on, and a level
+  // turns the light on just as well as On does.
+  private applyStagedColor(action: HomeAssistantAction) {
+    if (!this.levelTurnsOn(action)) {
       return;
     }
     const staged = peekPendingColorStaging(
@@ -470,17 +690,14 @@ export class LevelControlServerBase extends FeaturedBase {
 
   // These overrides skip the matter.js OnOff coupling, so OnOff follows here
   // as on() does.
-  private turnOnWithLevel(
-    withOnOff: boolean,
-    level: number,
-    action: HomeAssistantAction,
-  ) {
-    if (!this.levelSetsOnOff(withOnOff, level, action)) {
+  private turnOnWithLevel(action: HomeAssistantAction) {
+    if (!this.levelSetsOnOff(action)) {
       return;
     }
     applyPatchState(this.agent.get(OnOffServer).state, { onOff: true });
     setOptimisticOnOff(
       this.agent.get(HomeAssistantEntityBehavior).entityId,
+      true,
       true,
     );
   }

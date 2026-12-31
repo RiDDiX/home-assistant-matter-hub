@@ -174,13 +174,21 @@ export abstract class ColorConverter {
 
   /**
    * Extract CIE chromaticity x, y in Matter's UInt16 encoding (0..65279 ≈ 0..1).
+   * Same wide gamut matrix as Home Assistant (`color_RGB_to_xy_brightness`), the inverse of `fromXY`.
    * @param color The Color
    * @return [currentX, currentY]
    */
   public static toMatterXY(
     color: ColorInstance,
   ): [currentX: number, currentY: number] {
-    const [X, Y, Z] = color.xyz().array();
+    const [r, g, b] = color
+      .rgb()
+      .array()
+      .map((v) => v / 255)
+      .map((v) => (v > 0.04045 ? ((v + 0.055) / 1.055) ** 2.4 : v / 12.92));
+    const X = r * 0.664511 + g * 0.154324 + b * 0.162028;
+    const Y = r * 0.283881 + g * 0.668433 + b * 0.047685;
+    const Z = r * 0.000088 + g * 0.07231 + b * 0.986039;
     const sum = X + Y + Z;
     if (!Number.isFinite(sum) || sum <= 0) {
       return [0, 0];

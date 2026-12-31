@@ -177,7 +177,8 @@ describe("level WithOnOff turns Matter OnOff on", () => {
     expect(calls[0]?.data).toHaveProperty("brightness");
   });
 
-  it("moveToLevel without OnOff leaves it off", async () => {
+  // HA turns the light on for any level
+  it("moveToLevel without OnOff", async () => {
     const endpoint = await mount(hsLight(`light.lw_${counter}`));
 
     await act(endpoint, (agent) =>
@@ -188,7 +189,8 @@ describe("level WithOnOff turns Matter OnOff on", () => {
       }),
     );
 
-    expect(onOf(endpoint)).toBe(false);
+    expect(onOf(endpoint)).toBe(true);
+    expect(calls.map((c) => c.action)).toEqual(["light.turn_on"]);
   });
 
   it("Google room off window keeps it off", async () => {

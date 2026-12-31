@@ -13,6 +13,7 @@ import type { HomeAssistantAction } from "../../services/home-assistant/home-ass
 import { applyPatchState } from "../../utils/apply-patch-state.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import {
+  endRunningMove,
   notifyLightTurnedOff,
   notifyLightTurnedOn,
 } from "./level-control-server.js";
@@ -28,6 +29,7 @@ const logger = Logger.get("OnOffServer");
 interface OptimisticOnOffState {
   expectedOnOff: boolean;
   timestamp: number;
+  byLevel: boolean;
 }
 const optimisticOnOffState = new Map<string, OptimisticOnOffState>();
 const OPTIMISTIC_TIMEOUT_MS = 3000;
@@ -158,6 +160,7 @@ class OnOffServerBase extends Base {
       setOptimisticOnOff(homeAssistant.entityId, true);
     }
     homeAssistant.callAction(action);
+    endRunningMove(homeAssistant.entityId);
     // Auto-reset for momentary actions (scenes, automations) so controllers
     // don't show a permanently "on" state after activation.
     if (momentary && !skipMomentaryFlip) {
@@ -191,6 +194,7 @@ class OnOffServerBase extends Base {
     logger.info(`[${homeAssistant.entityId}] Turning OFF -> ${action.action}`);
     setOptimisticOnOff(homeAssistant.entityId, false);
     homeAssistant.callAction(action);
+    endRunningMove(homeAssistant.entityId);
   }
 
   // One reset per endpoint: a new press restarts the window, close stops it.
@@ -250,6 +254,12 @@ class LightingOnOffServerBase extends OnOffServerBase.with("Lighting") {
 
   override off() {
     const result = super.off();
+    this.endTimedOn();
+    return result;
+  }
+
+  // Also for a level move that ends off
+  endTimedOn() {
     this.timers.internal.timedOnTimer?.stop();
     applyPatchState(this.state, { onTime: 0 });
     if (
@@ -259,7 +269,6 @@ class LightingOnOffServerBase extends OnOffServerBase.with("Lighting") {
     ) {
       this.timers.delayedOffTimer.start();
     }
-    return result;
   }
 
   // matter.js turns on through on(), where the On rule must not apply
@@ -314,11 +323,25 @@ export function PlugOnOffServer(config: OnOffConfig = {}) {
   return PlugOnOffServerBase.set({ config });
 }
 
-export function setOptimisticOnOff(entityId: string, expectedOnOff: boolean) {
+// A level switched the light on and HA has not confirmed it yet
+export function turnedOnByLevel(entityId: string): boolean {
+  const optimistic = optimisticOnOffState.get(entityId);
+  return (
+    optimistic?.byLevel === true &&
+    Date.now() - optimistic.timestamp <= OPTIMISTIC_TIMEOUT_MS
+  );
+}
+
+export function setOptimisticOnOff(
+  entityId: string,
+  expectedOnOff: boolean,
+  byLevel = false,
+) {
   const now = Date.now();
   sweepOptimisticOnOff(now);
   optimisticOnOffState.set(entityId, {
     expectedOnOff,
     timestamp: now,
+    byLevel,
   });
 }

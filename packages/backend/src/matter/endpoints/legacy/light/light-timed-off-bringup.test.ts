@@ -224,6 +224,50 @@ describe("OnWithTimedOff on Lighting OnOff shapes", () => {
     }
   });
 
+  it("a level move down to off ends the countdown", async () => {
+    const shape = shapes[1];
+    const endpoint = (await mount([shape])).get(shape) as Endpoint;
+    await command(endpoint, "onWithTimedOff", timedOn(100));
+    await endpoint.act((agent) =>
+      // biome-ignore lint/suspicious/noExplicitAny: drive the cluster
+      (agent as any).levelControl.moveWithOnOff({
+        moveMode: 1,
+        rate: 50,
+        optionsMask: {},
+        optionsOverride: {},
+      }),
+    );
+    expect(timesOf(endpoint)).toEqual([false, 0, 0]);
+    await command(endpoint, "on");
+    await advance(15_000);
+
+    expect(onOffOf(endpoint).onOff).toBe(true);
+  });
+
+  it("a level move down that HA cannot take keeps the countdown", async () => {
+    const shape = shapes[1];
+    const endpoint = (await mount([shape])).get(shape) as Endpoint;
+    await command(endpoint, "onWithTimedOff", timedOn(20));
+    available = false;
+    await expect(
+      (async () =>
+        endpoint.act((agent) =>
+          // biome-ignore lint/suspicious/noExplicitAny: drive the cluster
+          (agent as any).levelControl.moveWithOnOff({
+            moveMode: 1,
+            rate: 50,
+            optionsMask: {},
+            optionsOverride: {},
+          }),
+        ))(),
+    ).rejects.toThrow("not reachable");
+    available = true;
+    await advance(3000);
+
+    expect(onOffOf(endpoint).onOff).toBe(false);
+    expect(calls.at(-1)).toBe("homeassistant.turn_off");
+  });
+
   it("a Toggle or OffWithEffect ends the countdown too", async () => {
     const endpoints = await mount();
     const [light, dim] = [shapes[0], shapes[1]].map(

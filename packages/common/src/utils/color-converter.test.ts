@@ -42,6 +42,37 @@ describe("ColorConverter", () => {
     });
   });
 
+  describe("toMatterXY", () => {
+    it.each([
+      [0, 100],
+      [120, 100],
+      [240, 100],
+      [0, 0],
+      [30, 60],
+      [280, 45],
+    ])("should round trip hs %i/%i", (h, s) => {
+      const [x, y] = ColorConverter.toMatterXY(
+        ColorConverter.fromHomeAssistantHS(h, s),
+      );
+      const [resultH, resultS] = ColorConverter.toHomeAssistantHS(
+        ColorConverter.fromXY(x / 65536, y / 65536),
+      );
+      expect(Math.abs(resultS - s)).toBeLessThanOrEqual(2);
+      if (s > 0) {
+        const diff = Math.abs(resultH - h);
+        expect(Math.min(diff, 360 - diff)).toBeLessThanOrEqual(2);
+      }
+    });
+
+    it("should give the red Home Assistant reports", () => {
+      const [x, y] = ColorConverter.toMatterXY(
+        ColorConverter.fromRGB(255, 0, 0),
+      );
+      expect(x / 65536).toBeCloseTo(0.701, 3);
+      expect(y / 65536).toBeCloseTo(0.299, 3);
+    });
+  });
+
   describe("fromRGB", () => {
     it.each([
       [255, 0, 0, 0, 100],
