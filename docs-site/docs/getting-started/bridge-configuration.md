@@ -20,7 +20,7 @@ The wizard automatically handles port assignment and prevents conflicts.
 
 ## Pair the bridge
 
-Open the selected bridge or standalone device. That page shows the QR code and pairing code. The pairing card lists steps for **Apple Home**, **Google Home**, and **Alexa**. Use the section for the hub you are adding.
+Open the selected bridge or standalone device. That page shows the QR code and pairing code. Since v2.3.0-alpha.1067 it also lists the steps below for **Apple Home**, **Google Home**, and **Alexa**. Use the section for the hub you are adding.
 
 If the bridge is **already paired**, tap **Add Another Controller** on that page first, then follow the steps for the additional hub.
 
