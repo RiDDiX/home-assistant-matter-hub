@@ -1,6 +1,5 @@
 import {
   type BridgeDataWithMetadata,
-  classifyController,
   isServerModeBridge,
 } from "@home-assistant-matter-hub/common";
 import AddIcon from "@mui/icons-material/Add";
@@ -46,6 +45,7 @@ import { EntityContext, entityLabel } from "../endpoints/EndpointName.tsx";
 import { FabricList } from "../fabric/FabricList.tsx";
 import { copyText } from "../misc/copy-text.ts";
 import { useNotifications } from "../notifications/use-notifications.ts";
+import { PairingInstructions } from "./PairingInstructions.tsx";
 
 // bigger hit area on touch screens only
 const touchTarget = { "@media (pointer: coarse)": { p: 1.25 } };
@@ -163,9 +163,12 @@ const PairingCard = ({ bridge }: { bridge: BridgeDataWithMetadata }) => {
             <Typography variant="h6">{t("bridge.pairing")}</Typography>
           </Box>
 
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            {t(pairDescriptionKey(bridge))}
-          </Typography>
+          <PairingInstructions
+            alreadyPaired={
+              bridge.commissioning.isCommissioned ||
+              (bridge.commissioning.fabrics?.length ?? 0) > 0
+            }
+          />
 
           <Box
             display="flex"
@@ -477,27 +480,6 @@ const FiltersCard = ({ bridge }: { bridge: BridgeDataWithMetadata }) => {
     </Card>
   );
 };
-
-function pairDescriptionKey(bridge: BridgeDataWithMetadata): string {
-  const hubs = new Set(
-    (bridge.commissioning?.fabrics ?? [])
-      .map((fabric) => classifyController(fabric.rootVendorId))
-      .filter(
-        (hub): hub is "apple" | "google" | "alexa" =>
-          hub === "apple" || hub === "google" || hub === "alexa",
-      ),
-  );
-  if (hubs.size !== 1) {
-    return "bridge.pairDescription";
-  }
-  if (hubs.has("apple")) {
-    return "bridge.pairDescriptionAppleHome";
-  }
-  if (hubs.has("google")) {
-    return "bridge.pairDescriptionGoogleHome";
-  }
-  return "bridge.pairDescriptionAlexa";
-}
 
 const PairingDialog = ({
   bridge,
