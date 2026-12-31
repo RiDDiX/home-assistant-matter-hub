@@ -1,7 +1,8 @@
-import type {
-  EntityMappingConfig,
-  HomeAssistantEntityInformation,
-  LockCredential,
+import {
+  classifyController,
+  type EntityMappingConfig,
+  type HomeAssistantEntityInformation,
+  type LockCredential,
 } from "@home-assistant-matter-hub/common";
 import { Logger, Seconds, Time, type Timer, Timestamp } from "@matter/general";
 import type { ClusterBehavior } from "@matter/main";
@@ -969,6 +970,7 @@ export const lockOperationTypes: Partial<
 type LockOperationServer = {
   readonly internal: LockInternal;
   readonly context: Base["context"];
+  readonly env: Base["env"];
   readonly agent: Base["agent"];
   readonly events: Pick<
     Base["events"],
@@ -1037,6 +1039,37 @@ function expectLockOperation(
 
 // Hands a command to HA. The event of the resulting transition then names the
 // controller like matter.js does.
+function sourcedLockAction(
+  server: { context: Base["context"]; env: Base["env"] },
+  action: HomeAssistantAction,
+): HomeAssistantAction {
+  const context = server.context;
+  if (
+    context.fabric === undefined ||
+    !("subject" in context) ||
+    context.subject?.kind !== "node"
+  ) {
+    return action;
+  }
+  const fabric = server.env.maybeGet(FabricManager)?.maybeFor(context.fabric);
+  const vendor = fabric?.rootVendorId;
+  const controller =
+    vendor === undefined ? undefined : classifyController(vendor);
+  const labels = {
+    google: "Google",
+    alexa: "Alexa",
+    apple: "Apple Home",
+    aqara: "Aqara Home",
+    smartthings: "SmartThings",
+  } as const;
+  const source = controller
+    ? labels[controller]
+    : vendor === undefined
+      ? "Matter controller"
+      : `Matter controller (vendor ${vendor})`;
+  return { ...action, source };
+}
+
 function callLock(
   server: LockOperationServer,
   action: HomeAssistantAction,
@@ -1045,7 +1078,9 @@ function callLock(
 ) {
   const origin = { ...nobody, ...remoteOrigin(server), ...user };
   try {
-    server.agent.get(HomeAssistantEntityBehavior).callAction(action);
+    server.agent
+      .get(HomeAssistantEntityBehavior)
+      .callAction(sourcedLockAction(server, action));
   } catch (error) {
     reportLockError(server, type, DoorLock.OperationError.Unspecified, origin);
     throw error;
