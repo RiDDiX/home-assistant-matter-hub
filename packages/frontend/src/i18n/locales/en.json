@@ -177,7 +177,7 @@
   "bridge": {
     "pairHint": "Pair this bridge with your controller",
     "pairDescription": "Open your controller app (Apple Home, Google Home, or Amazon Alexa), add a new accessory, and scan the QR code below or enter the manual pairing code. Make sure your controller is on the same network as Home Assistant.",
-    "pairAddControllerFirst": "This bridge is already paired. Tap Add Another Controller on this page first, then use the steps below for the hub you are adding.",
+    "pairAddControllerFirst": "This bridge is already paired. Tap {{button}} on this page first, then use the steps below for the hub you are adding.",
     "pairAppleHome": "Apple Home",
     "pairAppleHome1": "Open the Home app.",
     "pairAppleHome2": "Tap Add, then Add Accessory.",
@@ -186,7 +186,7 @@
     "pairAppleHome5": "Follow the remaining prompts to finish adding the bridge.",
     "pairGoogleHome": "Google Home",
     "pairGoogleHome1": "Open the Google Home app.",
-    "pairGoogleHome2": "Tap Add Device.",
+    "pairGoogleHome2": "Tap Add, then Device.",
     "pairGoogleHome3": "Scan the QR code on this page, or enter the pairing code shown under the QR code.",
     "pairGoogleHome4": "Follow the remaining prompts to finish adding the bridge.",
     "pairAlexa": "Alexa",

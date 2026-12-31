@@ -163,13 +163,6 @@ const PairingCard = ({ bridge }: { bridge: BridgeDataWithMetadata }) => {
             <Typography variant="h6">{t("bridge.pairing")}</Typography>
           </Box>
 
-          <PairingInstructions
-            alreadyPaired={
-              bridge.commissioning.isCommissioned ||
-              (bridge.commissioning.fabrics?.length ?? 0) > 0
-            }
-          />
-
           <Box
             display="flex"
             flexDirection="column"
@@ -254,6 +247,10 @@ const PairingCard = ({ bridge }: { bridge: BridgeDataWithMetadata }) => {
               </Button>
             )}
           </Box>
+
+          <PairingInstructions
+            alreadyPaired={bridge.commissioning.isCommissioned}
+          />
         </CardContent>
       </Card>
 
@@ -588,6 +585,8 @@ const PairingDialog = ({
             </Tooltip>
           </Box>
         </Stack>
+
+        <PairingInstructions alreadyPaired={false} />
 
         <Alert severity="info" sx={{ mt: 2 }}>
           <Typography variant="body2">

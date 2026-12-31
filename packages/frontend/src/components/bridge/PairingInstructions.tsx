@@ -49,10 +49,12 @@ export function PairingInstructions({
   const { t } = useTranslation();
 
   return (
-    <Stack spacing={2} sx={{ mb: 2, width: "100%" }}>
+    <Stack spacing={2} sx={{ mt: 3 }}>
       {alreadyPaired && (
         <Typography variant="body2" color="text.secondary">
-          {t("bridge.pairAddControllerFirst")}
+          {t("bridge.pairAddControllerFirst", {
+            button: t("bridge.addController"),
+          })}
         </Typography>
       )}
       {hubs.map((hub) => (
