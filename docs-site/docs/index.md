@@ -783,10 +783,15 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.3.0-alpha.x)</strong></summary>
 
+**v2.3.0-alpha.1065:**
+- **Hold to change color** ([#606](https://github.com/RiDDiX/home-assistant-matter-hub/pull/606)): holding a color button on a controller now moves hue, saturation, color or color temperature in Home Assistant, one step per second, and stops when you let go. It looks smooth on lights that support transitions. A hue without a release ends after 5 minutes. See [Lights](./devices/light.md).
+- **Hold to dim**: a light switched off in Home Assistant or at the wall while it fades out stays off when you let go. Some lights report off as soon as a fade starts, there it cannot be told apart.
+- **Lights that report late**: an old brightness that comes in during a dim no longer cancels it, letting go stops the light again.
+
 **v2.3.0-alpha.1064:**
 - **Color set while a light is off**, contributed by [@SBellamy](https://github.com/SBellamy) ([#606](https://github.com/RiDDiX/home-assistant-matter-hub/pull/606)): when you set a color first and then a brightness, the light now comes on in that color. Before, only a separate On command used the color, a brightness lost it.
 - **Hold to dim** ([#606](https://github.com/RiDDiX/home-assistant-matter-hub/pull/606)): holding a dimmer button now dims the light in Home Assistant and stops when you let go. It looks smooth on lights that support transitions. See [Lights](https://riddix.github.io/home-assistant-matter-hub/devices/light).
-- **Color steps**: single hue, saturation and color steps from a controller now reach Home Assistant. A continuous color move is ignored, Home Assistant has nothing for it.
+- **Color steps**: single hue, saturation and color steps from a controller now reach Home Assistant. A continuous color move is ignored until v2.3.0-alpha.1065.
 - **Matter scenes**: a scene that keeps a light off no longer turns it on because of its brightness. The next On uses that brightness.
 - **Colors sent as xy** no longer arrive shifted, red stays red.
 - **Lights that are off**: a color or color temperature you chose is no longer overwritten when Home Assistant reports the light as off. Stepping the brightness up turns the light on, and a brightness equal to the last one turns it back on.
