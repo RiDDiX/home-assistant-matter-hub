@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.2.0 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.3.0-alpha.1063 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.3.0-alpha.1064 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -780,6 +780,15 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.3.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.3.0-alpha.1064:**
+- **Color set while a light is off**, contributed by [@SBellamy](https://github.com/SBellamy) ([#606](https://github.com/RiDDiX/home-assistant-matter-hub/pull/606)): when you set a color first and then a brightness, the light now comes on in that color. Before, only a separate On command used the color, a brightness lost it.
+- **Hold to dim** ([#606](https://github.com/RiDDiX/home-assistant-matter-hub/pull/606)): holding a dimmer button now dims the light in Home Assistant and stops when you let go. It looks smooth on lights that support transitions. See [Lights](https://riddix.github.io/home-assistant-matter-hub/devices/light).
+- **Color steps**: single hue, saturation and color steps from a controller now reach Home Assistant. A continuous color move is ignored, Home Assistant has nothing for it.
+- **Matter scenes**: a scene that keeps a light off no longer turns it on because of its brightness. The next On uses that brightness.
+- **Colors sent as xy** no longer arrive shifted, red stays red.
+- **Lights that are off**: a color or color temperature you chose is no longer overwritten when Home Assistant reports the light as off. Stepping the brightness up turns the light on, and a brightness equal to the last one turns it back on.
+- **Switches and fans shown as a dimmer**: a brightness turns them on when they are off. The lowest level, or a change while they run, does nothing.
 
 **v2.3.0-alpha.1063:**
 - **Deleted vacuum rooms** ([#262](https://github.com/RiDDiX/home-assistant-matter-hub/issues/262)): a Home Assistant area is no longer shown when its rooms were deleted in the app of the robot. Works for Roborock, Ecovacs, Electrolux and Dreame (`dreame_vacuum`), and for `roomba_rest980` versions that report rooms. In any doubt the area stays. The room modes of the other areas keep their numbers. See [Robot Vacuum](https://riddix.github.io/home-assistant-matter-hub/devices/robot-vacuum#deleted-rooms).
