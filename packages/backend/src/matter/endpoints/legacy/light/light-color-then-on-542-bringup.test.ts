@@ -15,6 +15,7 @@ import { BridgeDataProvider } from "../../../../services/bridges/bridge-data-pro
 import { HomeAssistantActions } from "../../../../services/home-assistant/home-assistant-actions.js";
 import type { HomeAssistantClient } from "../../../../services/home-assistant/home-assistant-client.js";
 import { HomeAssistantConfig } from "../../../../services/home-assistant/home-assistant-config.js";
+import { HomeAssistantEntityBehavior } from "../../../behaviors/home-assistant-entity-behavior.js";
 import { AggregatorEndpoint } from "../../aggregator-endpoint.js";
 import { LightDevice } from "./index.js";
 
@@ -158,9 +159,27 @@ const red = (e: Endpoint) =>
       ...options,
     }),
   );
+const blue = (e: Endpoint) =>
+  e.act((a: Agent) =>
+    a.colorControl.moveToHueAndSaturation({
+      hue: 169,
+      saturation: 254,
+      transitionTime: 0,
+      ...options,
+    }),
+  );
 const level = (e: Endpoint, value: number) =>
   e.act((a: Agent) =>
     a.levelControl.moveToLevel({ level: value, transitionTime: 2, ...options }),
+  );
+
+const levelWithOnOff = (e: Endpoint, value: number) =>
+  e.act((a: Agent) =>
+    a.levelControl.moveToLevelWithOnOff({
+      level: value,
+      transitionTime: 0,
+      ...options,
+    }),
   );
 
 const turnOns = () => sent.filter((c) => c.service === "light.turn_on");
@@ -277,5 +296,134 @@ describe("#542 color then On from Google", () => {
     await settle();
 
     expect(turnOns()).toEqual([{ service: "light.turn_on", data: {} }]);
+  });
+});
+
+describe("color then level on a light that is off", () => {
+  it("turns the light on with the color and the level in one call", async () => {
+    const endpoint = await mount(rgbwLight("light.lcl_a", false));
+
+    await red(endpoint);
+    await wait(3);
+    await levelWithOnOff(endpoint, 100);
+    await settle();
+
+    // without the transition of the color, the level asked for none
+    expect(turnOns()).toEqual([
+      {
+        service: "light.turn_on",
+        data: { hs_color: [0, 100], brightness: 100 },
+      },
+    ]);
+  });
+
+  // Matter still shows the light off then, so blue is only staged
+  it.each([
+    ["a plain level", "h", (e: Endpoint) => level(e, 75)],
+    ["the lowest level", "i", (e: Endpoint) => levelWithOnOff(e, 1)],
+  ])("does not send the color with %s", async (_name, id, next) => {
+    const endpoint = await mount(rgbwLight(`light.lcl_${id}`, false));
+
+    await red(endpoint);
+    await next(endpoint);
+    await wait(150);
+    await blue(endpoint);
+    await on(endpoint);
+    await settle();
+
+    const colors = turnOns().flatMap((c) => c.data.hs_color ?? []);
+    expect(colors).toEqual([240, 100]);
+  });
+
+  it("stays one call when an On follows", async () => {
+    const endpoint = await mount(rgbwLight("light.lcl_b", false));
+
+    await red(endpoint);
+    await wait(3);
+    await levelWithOnOff(endpoint, 100);
+    await wait(3);
+    await on(endpoint);
+    await settle();
+
+    expect(turnOns()).toEqual([
+      {
+        service: "light.turn_on",
+        data: { hs_color: [0, 100], transition: 0.2, brightness: 100 },
+      },
+    ]);
+  });
+
+  // the order Google sends for a color with a brightness
+  it("sends the color once when an On comes before the level", async () => {
+    const endpoint = await mount(rgbwLight("light.lcl_d", false));
+
+    await red(endpoint);
+    await wait(10);
+    await on(endpoint);
+    await wait(350);
+    await levelWithOnOff(endpoint, 127);
+    await settle();
+
+    expect(turnOns()).toEqual([
+      {
+        service: "light.turn_on",
+        data: { hs_color: [0, 100], transition: 0.2 },
+      },
+      { service: "light.turn_on", data: { brightness: 128 } },
+    ]);
+  });
+
+  // HA has not reported the light on yet, so the first color is still staged
+  it.each([
+    ["a level", "e", (e: Endpoint) => levelWithOnOff(e, 50)],
+    ["an On", "f", on],
+  ])("keeps a newer color when %s follows", async (_name, id, next) => {
+    const endpoint = await mount(rgbwLight(`light.lcl_${id}`, false));
+
+    await red(endpoint);
+    await levelWithOnOff(endpoint, 100);
+    await wait(150);
+    await blue(endpoint);
+    await wait(150);
+    await next(endpoint);
+    await settle();
+
+    const colors = turnOns().flatMap((c) => c.data.hs_color ?? []);
+    expect(colors.slice(0, 2)).toEqual([0, 100]);
+    expect(colors.slice(-2)).toEqual([240, 100]);
+  });
+
+  // HA still shows the light on and blue, right after the Off
+  it("goes back to the color HA still shows", async () => {
+    const endpoint = await mount(rgbwLight("light.lcl_g", true));
+
+    await endpoint.act((a: Agent) => a.onOff.off());
+    await red(endpoint);
+    await blue(endpoint);
+    await on(endpoint);
+    await levelWithOnOff(endpoint, 100);
+    await settle();
+
+    const colors = turnOns().flatMap((c) => c.data.hs_color ?? []);
+    expect(colors).toEqual([240, 100]);
+  });
+
+  it("does not repeat the color on a later level", async () => {
+    const endpoint = await mount(rgbwLight("light.lcl_c", false));
+
+    await red(endpoint);
+    await levelWithOnOff(endpoint, 100);
+    await settle();
+    await endpoint.setStateOf(HomeAssistantEntityBehavior, {
+      entity: rgbwLight("light.lcl_c", true),
+    });
+    sent.length = 0;
+
+    await levelWithOnOff(endpoint, 50);
+    await settle();
+
+    expect(turnOns()).toEqual([
+      { service: "light.turn_on", data: { brightness: 50 } },
+    ]);
   });
 });
