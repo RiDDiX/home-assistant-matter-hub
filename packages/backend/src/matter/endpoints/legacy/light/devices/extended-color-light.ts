@@ -12,8 +12,6 @@ import { LightOnOffServer } from "../behaviors/light-on-off-server.js";
 
 export const ExtendedColorLightType = (
   supportsColorControl: boolean,
-  // kept for the call sites, CT is always advertised now (#452)
-  _supportsTemperature: boolean,
   hasBattery = false,
 ) => {
   const features: FeatureSelection<typeof ColorControl.Cluster> = new Set();

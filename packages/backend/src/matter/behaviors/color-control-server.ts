@@ -42,7 +42,9 @@ export function consumePendingColorStaging(
 
 // For a level command that turns the light on. The color stays staged until HA
 // reports the light on, so an On right behind it still lands in the same call.
-export function peekPendingColorStaging(entityId: string): object | undefined {
+export function peekPendingColorStaging(
+  entityId: string,
+): { transition?: number } | undefined {
   return pendingColorStaging.get(entityId);
 }
 
@@ -213,11 +215,26 @@ export class ColorControlServerBase extends FeaturedBase {
       config.getCurrentMode(entity.state, this.agent),
     );
 
+    // Most lights report no color while off. That must not replace a staged
+    // color, only a new endpoint needs a first colorMode. A temperature light
+    // has one valid mode and always gets it.
+    const withoutColor =
+      this.features.hueSaturation &&
+      entity.state.state !== "on" &&
+      color == null &&
+      currentKelvin == null &&
+      this.state.colorMode != null;
+
     // Protect optimistic color values from stale HA state updates.
     // Accept updates that confirm expected values; skip stale ones.
-    const optimistic = optimisticColorState.get(entity.entity_id);
+    // The entry may come from the same light on another bridge, a new endpoint
+    // without a colorMode has to take HA's values or it fails to start.
+    const optimistic =
+      this.state.colorMode != null
+        ? optimisticColorState.get(entity.entity_id)
+        : undefined;
     let skipColorTemp = false;
-    let skipHueSat = false;
+    let skipHueSat = withoutColor;
     if (optimistic != null) {
       if (Date.now() - optimistic.timestamp > OPTIMISTIC_TIMEOUT_MS) {
         optimisticColorState.delete(entity.entity_id);
@@ -236,6 +253,7 @@ export class ColorControlServerBase extends FeaturedBase {
           }
         }
         if (
+          !withoutColor &&
           optimistic.currentHue != null &&
           optimistic.currentSaturation != null
         ) {
@@ -304,6 +322,7 @@ export class ColorControlServerBase extends FeaturedBase {
     const writingHueSat = this.features.hueSaturation && !skipHueSat;
     const writingXy = this.features.xy && !skipHueSat && color != null;
     const writingColorTemp =
+      !withoutColor &&
       !skipColorTemp &&
       newColorMode === ColorControl.ColorMode.ColorTemperatureMireds;
     const shouldPublishColorMode =
@@ -439,7 +458,7 @@ export class ColorControlServerBase extends FeaturedBase {
       return;
     }
 
-    if (currentKelvin === targetKelvin && !this.hasStagedColor()) {
+    if (currentKelvin === targetKelvin && !this.hasPendingColor()) {
       return;
     }
 
@@ -497,7 +516,7 @@ export class ColorControlServerBase extends FeaturedBase {
     if (
       currentHue === targetHue &&
       currentSaturation === targetSaturation &&
-      !this.hasStagedColor()
+      !this.hasPendingColor()
     ) {
       return;
     }
@@ -526,7 +545,21 @@ export class ColorControlServerBase extends FeaturedBase {
     transitionTime: Duration,
   ) {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
-    if (targetX === this.state.currentX && targetY === this.state.currentY) {
+    // Compare with HA, it may never have got the color in currentX and currentY
+    const haColor = this.state.config.getColor(
+      homeAssistant.entity.state,
+      this.agent,
+    );
+    const [currentX, currentY] = haColor
+      ? ColorConverter.toMatterXY(haColor)
+      : [];
+    if (
+      currentX === targetX &&
+      currentY === targetY &&
+      !this.hasPendingColor()
+    ) {
+      // matter.js has just derived both from hue and saturation
+      applyPatchState(this.state, { currentX, currentY });
       return;
     }
     const color = ColorConverter.fromXY(targetX / 65536, targetY / 65536);
@@ -550,7 +583,19 @@ export class ColorControlServerBase extends FeaturedBase {
     this.sendOrStage(action);
   }
 
-  // Then even the color HA shows now has to replace the staged one
+  // Then even the color HA shows now has to replace the staged one or the one
+  // still on its way
+  private hasPendingColor(): boolean {
+    const optimistic = optimisticColorState.get(
+      this.agent.get(HomeAssistantEntityBehavior).entityId,
+    );
+    return (
+      this.hasStagedColor() ||
+      (optimistic != null &&
+        Date.now() - optimistic.timestamp <= OPTIMISTIC_TIMEOUT_MS)
+    );
+  }
+
   private hasStagedColor(): boolean {
     return pendingColorStaging.has(
       this.agent.get(HomeAssistantEntityBehavior).entityId,

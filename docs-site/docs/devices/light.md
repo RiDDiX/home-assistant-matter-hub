@@ -21,7 +21,7 @@ Home Assistant lights are automatically mapped to the appropriate Matter light t
 - **Color Temperature**, HA `color_temp_kelvin` mapped to Matter Color Temperature (mireds). Min/max range taken from `min_color_temp_kelvin` / `max_color_temp_kelvin` attributes
 - **Color (Hue/Saturation)**, HA `hs_color`, `rgb_color`, `xy_color`, `rgbw_color`, or `rgbww_color` converted to Matter Hue/Saturation
 - **Battery**, Optional battery level from entity attribute or mapped sensor
-- **Adaptive Lighting**, Color changes while light is off are staged and merged on turn-on, by an On or by a brightness command (`executeIfOff` + `pendingColorStaging`)
+- **Adaptive Lighting**, Color changes while light is off are staged and merged on turn-on, by an On or by a brightness command that also switches the light on (`executeIfOff` + `pendingColorStaging`)
 
 ## Power & Energy Measurement
 

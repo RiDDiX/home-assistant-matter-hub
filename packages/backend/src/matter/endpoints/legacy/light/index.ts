@@ -48,7 +48,7 @@ export function lightShape(modes: readonly LightDeviceColorMode[]) {
       : supportsBrightness
         ? 1
         : 0;
-  return { supportsColorControl, supportsColorTemperature, rank };
+  return { supportsColorControl, rank };
 }
 
 export function LightDevice(
@@ -60,7 +60,7 @@ export function LightDevice(
     battery_level?: number;
   };
 
-  const { supportsColorControl, supportsColorTemperature, rank } = lightShape(
+  const { supportsColorControl, rank } = lightShape(
     attributes.supported_color_modes ?? [],
   );
   const hasBatteryAttr =
@@ -74,11 +74,7 @@ export function LightDevice(
   // with just the ColorTemperature feature enabled (supportsColorControl=false).
   const deviceType =
     rank === 2
-      ? ExtendedColorLightType(
-          supportsColorControl,
-          supportsColorTemperature,
-          hasBattery,
-        )
+      ? ExtendedColorLightType(supportsColorControl, hasBattery)
       : rank === 1
         ? hasBattery
           ? DimmableLightWithBatteryType

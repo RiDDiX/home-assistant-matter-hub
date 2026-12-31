@@ -399,7 +399,7 @@ const matterDeviceTypeFactories: Partial<
   color_temperature_light: (ha) =>
     ColorTemperatureLightType.set({ homeAssistantEntity: ha }),
   extended_color_light: (ha) =>
-    ExtendedColorLightType(true, true).set({ homeAssistantEntity: ha }),
+    ExtendedColorLightType(true).set({ homeAssistantEntity: ha }),
   on_off_plugin_unit: (ha) => {
     const domain = ha.entity.entity_id.split(".")[0];
     if (domain === "alarm_control_panel") {

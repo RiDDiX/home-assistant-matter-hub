@@ -8,8 +8,9 @@ import {
 import { Environment, VariableService } from "@matter/general";
 import { Endpoint, VendorId } from "@matter/main";
 import { OnOffServer } from "@matter/main/behaviors";
+import { LevelControl } from "@matter/main/clusters/level-control";
 import { ServerNode } from "@matter/main/node";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LoggerService } from "../../../../core/app/logger.js";
 import { BridgeDataProvider } from "../../../../services/bridges/bridge-data-provider.js";
 import { HomeAssistantActions } from "../../../../services/home-assistant/home-assistant-actions.js";
@@ -91,6 +92,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await server?.close().catch(() => {});
   server = undefined;
   rmSync(dir, { recursive: true, force: true });
@@ -121,6 +123,20 @@ function rgbwLight(
   // biome-ignore lint/suspicious/noExplicitAny: test fixture
   return { entity_id: entityId, state: s as any };
 }
+
+const temperatureLight = (entityId: string) =>
+  rgbwLight(entityId, true, {
+    supported_color_modes: [LightDeviceColorMode.COLOR_TEMP],
+    color_mode: LightDeviceColorMode.COLOR_TEMP,
+    color_temp_kelvin: 4000,
+    min_color_temp_kelvin: 2000,
+    max_color_temp_kelvin: 6500,
+    hs_color: null,
+    rgbw_color: null,
+  });
+
+const redLight = (entityId: string) =>
+  rgbwLight(entityId, true, { hs_color: [0, 100], rgbw_color: [255, 0, 0, 0] });
 
 async function mount(entity: HomeAssistantEntityInformation) {
   server = await ServerNode.create({
@@ -182,10 +198,50 @@ const levelWithOnOff = (e: Endpoint, value: number) =>
     }),
   );
 
+const step = (
+  e: Endpoint,
+  command: "step" | "stepWithOnOff",
+  stepMode: LevelControl.StepMode,
+) =>
+  e.act((a: Agent) =>
+    a.levelControl[command]({
+      stepMode,
+      stepSize: 50,
+      transitionTime: 0,
+      ...options,
+    }),
+  );
+const temperature = (e: Endpoint, colorTemperatureMireds: number) =>
+  e.act((a: Agent) =>
+    a.colorControl.moveToColorTemperature({
+      colorTemperatureMireds,
+      transitionTime: 0,
+      ...options,
+    }),
+  );
+const xy = (e: Endpoint, colorX: number, colorY: number) =>
+  e.act((a: Agent) =>
+    a.colorControl.moveToColor({
+      colorX,
+      colorY,
+      transitionTime: 0,
+      ...options,
+    }),
+  );
+const off = (e: Endpoint) => e.act((a: Agent) => a.onOff.off());
+
 const turnOns = () => sent.filter((c) => c.service === "light.turn_on");
 
 // Let the 100 ms debounce flush everything.
 const settle = () => wait(250);
+
+// A slow storage commit in act() must not eat the debounce window, so call
+// this after mount and move the clock with tick().
+const fakeClock = () =>
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+const report = (e: Endpoint, entity: HomeAssistantEntityInformation) =>
+  e.setStateOf(HomeAssistantEntityBehavior, { entity });
 
 describe("#542 color then On from Google", () => {
   it("sends only the color when the light is already on", async () => {
@@ -338,12 +394,13 @@ describe("color then level on a light that is off", () => {
   it("stays one call when an On follows", async () => {
     const endpoint = await mount(rgbwLight("light.lcl_b", false));
 
+    fakeClock();
     await red(endpoint);
-    await wait(3);
+    await tick(3);
     await levelWithOnOff(endpoint, 100);
-    await wait(3);
+    await tick(3);
     await on(endpoint);
-    await settle();
+    await tick(300);
 
     expect(turnOns()).toEqual([
       {
@@ -397,7 +454,7 @@ describe("color then level on a light that is off", () => {
   it("goes back to the color HA still shows", async () => {
     const endpoint = await mount(rgbwLight("light.lcl_g", true));
 
-    await endpoint.act((a: Agent) => a.onOff.off());
+    await off(endpoint);
     await red(endpoint);
     await blue(endpoint);
     await on(endpoint);
@@ -425,5 +482,295 @@ describe("color then level on a light that is off", () => {
     expect(turnOns()).toEqual([
       { service: "light.turn_on", data: { brightness: 50 } },
     ]);
+  });
+
+  it("goes back to the color temperature HA still shows", async () => {
+    const endpoint = await mount(temperatureLight("light.lcl_j"));
+
+    fakeClock();
+    await off(endpoint);
+    await temperature(endpoint, 400);
+    await tick(3100);
+    await temperature(endpoint, 250);
+    await on(endpoint);
+    await tick(300);
+
+    expect(turnOns()).toEqual([
+      { service: "light.turn_on", data: { color_temp_kelvin: 4000 } },
+    ]);
+  });
+
+  it("turns back on with the level HA still shows after an Off", async () => {
+    const endpoint = await mount(rgbwLight("light.lcl_k", true));
+
+    fakeClock();
+    await off(endpoint);
+    await red(endpoint);
+    // past the #434 window, HA has not reported the off yet
+    await tick(1100);
+    await levelWithOnOff(endpoint, 199);
+    await tick(300);
+
+    expect(turnOns()).toEqual([
+      {
+        service: "light.turn_on",
+        data: { hs_color: [0, 100], brightness: 200 },
+      },
+    ]);
+    expect(endpoint.stateOf(OnOffServer).onOff).toBe(true);
+  });
+
+  it.each([
+    ["the remembered level", "l", 100, 151],
+    ["full brightness", "m", 254, 255],
+  ])("steps up from %s with the color", async (_name, id, from, brightness) => {
+    const endpoint = await mount(rgbwLight(`light.lcl_${id}`, false));
+    await endpoint.setStateOf("levelControl", { currentLevel: from });
+
+    fakeClock();
+    await red(endpoint);
+    await step(endpoint, "stepWithOnOff", LevelControl.StepMode.Up);
+    await tick(300);
+
+    expect(turnOns()).toEqual([
+      { service: "light.turn_on", data: { hs_color: [0, 100], brightness } },
+    ]);
+    expect(endpoint.stateOf(OnOffServer).onOff).toBe(true);
+  });
+
+  it("stays off with a step down or a plain step", async () => {
+    const endpoint = await mount(rgbwLight("light.lcl_n", false));
+    await endpoint.setStateOf("levelControl", { currentLevel: 100 });
+
+    fakeClock();
+    await step(endpoint, "stepWithOnOff", LevelControl.StepMode.Down);
+    await step(endpoint, "step", LevelControl.StepMode.Up);
+    await tick(300);
+
+    expect(sent).toEqual([]);
+  });
+
+  it("does not step up a switch shown as a light", async () => {
+    const endpoint = await mount(rgbwLight("switch.lcl_r", false));
+
+    fakeClock();
+    await step(endpoint, "stepWithOnOff", LevelControl.StepMode.Up);
+    await tick(300);
+
+    expect(sent).toEqual([]);
+    expect(endpoint.stateOf(OnOffServer).onOff).toBe(false);
+  });
+
+  it("keeps the saturation of a staged color for a later hue", async () => {
+    const endpoint = await mount(rgbwLight("light.lcl_o", false));
+
+    fakeClock();
+    await red(endpoint);
+    await tick(3100);
+    await report(endpoint, rgbwLight("light.lcl_o", false, { effect: "none" }));
+    await tick(10);
+    await endpoint.act((a: Agent) =>
+      a.colorControl.moveToHue({
+        hue: 169,
+        direction: 0,
+        transitionTime: 0,
+        ...options,
+      }),
+    );
+    await on(endpoint);
+    await tick(300);
+
+    expect(turnOns()).toEqual([
+      { service: "light.turn_on", data: { hs_color: [240, 100] } },
+    ]);
+  });
+
+  it("does not take an off report for a confirmed color", async () => {
+    const endpoint = await mount(rgbwLight("light.lcl_p", false));
+
+    fakeClock();
+    // white is what an off report without color looks like
+    await endpoint.act((a: Agent) =>
+      a.colorControl.moveToHueAndSaturation({
+        hue: 0,
+        saturation: 0,
+        transitionTime: 0,
+        ...options,
+      }),
+    );
+    await report(endpoint, rgbwLight("light.lcl_p", false, { effect: "none" }));
+    await tick(10);
+    await on(endpoint);
+    // HA turns on with the old color first
+    await report(endpoint, rgbwLight("light.lcl_p", true));
+    await tick(10);
+
+    expect(endpoint.stateOf("colorControl")).toMatchObject({
+      currentHue: 0,
+      currentSaturation: 0,
+    });
+  });
+
+  // The same light on a second bridge, built right after a color command
+  it("starts a second endpoint while a color is on its way", async () => {
+    const entity = rgbwLight("light.lcl_q", true);
+    const endpoint = await mount(entity);
+    await red(endpoint);
+
+    const second = new Endpoint(LightDevice({ entity } as never), {
+      id: "second",
+    });
+    await endpoint.owner?.add(second);
+
+    expect(second.stateOf("colorControl")).toMatchObject({
+      colorMode: 0,
+      currentHue: 169,
+      currentSaturation: 254,
+    });
+  });
+
+  it("shows no saturation when a light that is on turns white", async () => {
+    const endpoint = await mount(redLight("light.lcl_s"));
+
+    await report(
+      endpoint,
+      rgbwLight("light.lcl_s", true, {
+        color_mode: LightDeviceColorMode.WHITE,
+        hs_color: null,
+        rgbw_color: null,
+      }),
+    );
+
+    await vi.waitFor(() =>
+      expect(endpoint.stateOf("colorControl")).toMatchObject({
+        currentSaturation: 0,
+      }),
+    );
+  });
+
+  it.each([
+    [
+      "color temperature",
+      "t",
+      (e: Endpoint) => temperature(e, 400),
+      { colorMode: 2, colorTemperatureMireds: 400 },
+    ],
+    [
+      "xy color",
+      "u",
+      (e: Endpoint) => xy(e, 10000, 5000),
+      { colorMode: 1, currentX: 10000, currentY: 5000 },
+    ],
+  ])("keeps a staged %s when HA reports off", async (_n, id, stage, shown) => {
+    const endpoint = await mount(redLight(`light.lcl_${id}`));
+
+    fakeClock();
+    await off(endpoint);
+    await stage(endpoint);
+    await tick(3100);
+    await report(endpoint, rgbwLight(`light.lcl_${id}`, false));
+    await tick(10);
+
+    expect(endpoint.stateOf("colorControl")).toMatchObject(shown);
+  });
+
+  // the xy conversion is lossy, HA would get a slightly different color
+  it("does not send an xy color HA already shows", async () => {
+    const endpoint = await mount(rgbwLight("light.lcl_ab", true));
+    const { currentX, currentY } = endpoint.stateOf("colorControl") as {
+      currentX: number;
+      currentY: number;
+    };
+
+    fakeClock();
+    await xy(endpoint, currentX, currentY);
+    await xy(endpoint, currentX, currentY);
+    await tick(300);
+
+    expect(sent).toEqual([]);
+    expect(endpoint.stateOf("colorControl")).toMatchObject({
+      currentX,
+      currentY,
+    });
+  });
+
+  // left over from when the light still had color
+  it("corrects a hue mode on a temperature light that is off", async () => {
+    const attributes = {
+      supported_color_modes: [LightDeviceColorMode.COLOR_TEMP],
+    };
+    const endpoint = await mount(rgbwLight("light.ct_a", false, attributes));
+    await endpoint.setStateOf("colorControl", { colorMode: 0 });
+
+    await report(
+      endpoint,
+      rgbwLight("light.ct_a", false, { ...attributes, effect: "none" }),
+    );
+
+    await vi.waitFor(() =>
+      expect(endpoint.stateOf("colorControl")).toMatchObject({ colorMode: 2 }),
+    );
+  });
+
+  it("sends a color HA still shows behind a newer one", async () => {
+    const endpoint = await mount(rgbwLight("light.lcl_v", true));
+
+    fakeClock();
+    await red(endpoint);
+    await tick(20);
+    await blue(endpoint);
+    await tick(300);
+
+    expect(turnOns().at(-1)?.data).toMatchObject({ hs_color: [240, 100] });
+  });
+
+  it("sends a color temperature HA still shows behind a newer one", async () => {
+    const endpoint = await mount(temperatureLight("light.lcl_w"));
+
+    fakeClock();
+    await temperature(endpoint, 400);
+    await tick(20);
+    await temperature(endpoint, 250);
+    await tick(300);
+
+    expect(turnOns().at(-1)?.data).toEqual({ color_temp_kelvin: 4000 });
+  });
+
+  it.each([
+    [
+      "a staged temperature",
+      "x",
+      async (e: Endpoint) => {
+        await off(e);
+        await temperature(e, 250);
+      },
+    ],
+    // the attributes survive that, the staged color does not
+    [
+      "a restart",
+      "y",
+      async (e: Endpoint) => {
+        await report(e, rgbwLight("light.lcl_y", false));
+        await tick(10);
+        await e.setStateOf("colorControl", {
+          colorMode: 1,
+          currentX: 41943,
+          currentY: 21627,
+        });
+      },
+    ],
+  ])("sends the xy color Matter still holds after %s", async (_n, id, before) => {
+    const endpoint = await mount(redLight(`light.lcl_${id}`));
+
+    fakeClock();
+    await before(endpoint);
+    await xy(endpoint, 41943, 21627);
+    await on(endpoint);
+    await tick(300);
+
+    expect(turnOns()).toHaveLength(1);
+    // the xy conversion shifts pure red a little
+    const [hue] = turnOns()[0].data.hs_color as number[];
+    expect(hue).toBeLessThan(20);
   });
 });
