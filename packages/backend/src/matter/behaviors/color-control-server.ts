@@ -6,15 +6,22 @@ import {
   addValueWithOverflow,
   cropValueRange,
   type Duration,
+  Instant,
   Logger,
+  MaybePromise,
+  Millis,
   Seconds,
+  type Timer,
 } from "@matter/general";
-import type { Endpoint } from "@matter/main";
+import { type Agent, type Endpoint, Node } from "@matter/main";
 import { OnOffServer } from "@matter/main/behaviors";
 import { ColorControlServer as Base } from "@matter/main/behaviors/color-control";
 import { ColorControl } from "@matter/main/clusters";
 import type { ColorInstance } from "color";
-import type { HomeAssistantAction } from "../../services/home-assistant/home-assistant-actions.js";
+import {
+  type HomeAssistantAction,
+  HomeAssistantActions,
+} from "../../services/home-assistant/home-assistant-actions.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
@@ -59,6 +66,83 @@ export function peekPendingColorStaging(
   return pendingColorStaging.get(entityId);
 }
 
+// HA has no continuous color move, so a move sends the color it reaches one
+// step later, over and over.
+const MOVE_STEP = Seconds(1);
+// A lost Stop must not cycle the hue forever, all other moves end at a limit
+const HUE_MOVE_LIMIT_MS = 5 * 60_000;
+// A third of the circle per step, a light may take the shorter way round
+const MAX_HUE_RATE = 84;
+
+type MovingAttribute =
+  | "currentHue"
+  | "currentSaturation"
+  | "currentX"
+  | "currentY"
+  | "colorTemperatureMireds";
+
+interface MoveAxis {
+  attribute: MovingAttribute;
+  start: number;
+  // per second
+  rate: number;
+  // infinite for a hue that goes round
+  limit: number;
+}
+
+interface ColorMove {
+  owner: Endpoint;
+  // Tells whether the bridge was stopped since
+  nodeOnlineAt?: Date;
+  axes: MoveAxis[];
+  startedAt: number;
+  // HA has shown the light on, an off before that is older than the On
+  shownOn: boolean;
+  durationMs: number;
+  sentColor?: string;
+}
+// One per light, any other color or an Off on any bridge takes it out. The
+// timer of its owner notices that with the next step.
+const runningMoves = new Map<string, ColorMove>();
+
+// Called once an Off went out. A step on its way would turn the light on again.
+export function endColorMove(agent: Agent) {
+  const { entityId } = agent.get(HomeAssistantEntityBehavior);
+  runningMoves.delete(entityId);
+  agent.env.get(HomeAssistantActions).dropStep?.(entityId);
+}
+
+function positionAt(axes: MoveAxis[], ms: number): number[] {
+  return axes.map(({ start, rate, limit }) => {
+    const value = start + (rate * ms) / 1000;
+    if (!Number.isFinite(limit)) {
+      // 0 and 254 are the same red
+      return Math.round(((value % 254) + 254) % 254);
+    }
+    return Math.round(
+      rate > 0 ? Math.min(value, limit) : Math.max(value, limit),
+    );
+  });
+}
+
+// HA gets hue, saturation and xy coarser than Matter counts them
+function shownColor(axes: MoveAxis[], [a, b]: number[]): string {
+  switch (axes[0].attribute) {
+    case "currentHue":
+      return JSON.stringify(ColorConverter.fromMatterHS(a, b));
+    case "currentX":
+      return JSON.stringify(ColorConverter.fromXY(a / 65536, b / 65536));
+    default:
+      return `${a}`;
+  }
+}
+
+// A move is for a light that is on, matter.js drops the command otherwise
+const onlyWhileOn = {
+  optionsMask: { executeIfOff: true },
+  optionsOverride: { executeIfOff: false },
+};
+
 export type ColorControlMode =
   | ColorControl.ColorMode.CurrentHueAndCurrentSaturation
   | ColorControl.ColorMode.CurrentXAndCurrentY
@@ -79,6 +163,9 @@ const FeaturedBase = Base.with("ColorTemperature", "HueSaturation", "Xy");
 
 export class ColorControlServerBase extends FeaturedBase {
   declare state: ColorControlServerBase.State;
+  declare internal: ColorControlServerBase.Internal;
+  // This command ended a running move
+  private endedMove = false;
 
   override async [Symbol.asyncDispose]() {
     const entityId = this.agent.get(HomeAssistantEntityBehavior).entityId;
@@ -86,6 +173,9 @@ export class ColorControlServerBase extends FeaturedBase {
       optimisticColorState.delete(entityId);
       pendingColorStaging.delete(entityId);
       lastColorWriter.delete(entityId);
+    }
+    if (this.runningMove) {
+      runningMoves.delete(entityId);
     }
     await super[Symbol.asyncDispose]();
   }
@@ -168,9 +258,16 @@ export class ColorControlServerBase extends FeaturedBase {
     this.update(homeAssistant.entity);
     this.reactTo(homeAssistant.onChange, this.update, { lock: true });
     this.reactTo(homeAssistant.events.actionFailed, this.dropOptimistic);
+    if (this.agent.has(OnOffServer)) {
+      this.reactTo(
+        this.agent.get(OnOffServer).events.onOff$Changed,
+        this.endMoveWhenOff,
+      );
+    }
   }
 
   private dropOptimistic() {
+    this.endMove();
     optimisticColorState.delete(
       this.agent.get(HomeAssistantEntityBehavior).entityId,
     );
@@ -243,12 +340,23 @@ export class ColorControlServerBase extends FeaturedBase {
     // Accept updates that confirm expected values; skip stale ones.
     // The entry may come from the same light on another bridge, a new endpoint
     // without a colorMode has to take HA's values or it fails to start.
+    // A move writes the color itself, HA only follows.
+    const move = this.runningMove;
+    if (move != null) {
+      if (entity.state.state !== "off") {
+        move.shownOn = true;
+      } else if (move.shownOn) {
+        // OnOff ignores an off at the wall for 3 s after an On
+        endColorMove(this.agent);
+      }
+    }
+    const moving = this.runningMove != null;
     const optimistic =
-      this.state.colorMode != null
+      this.state.colorMode != null && !moving
         ? optimisticColorState.get(entity.entity_id)
         : undefined;
-    let skipColorTemp = false;
-    let skipHueSat = withoutColor;
+    let skipColorTemp = moving;
+    let skipHueSat = withoutColor || moving;
     if (optimistic != null) {
       if (Date.now() - optimistic.timestamp > OPTIMISTIC_TIMEOUT_MS) {
         optimisticColorState.delete(entity.entity_id);
@@ -632,36 +740,269 @@ export class ColorControlServerBase extends FeaturedBase {
     );
   }
 
-  // HA has no continuous color move. matter.js would switch the color mode and
-  // jump to a value HA never gets, so the whole command does nothing.
-  override moveHue() {
-    this.ignoreMove("moveHue");
+  override moveHue(request: ColorControl.MoveHueRequest) {
+    return super.moveHue({ ...request, ...onlyWhileOn });
   }
 
-  override moveSaturation() {
-    this.ignoreMove("moveSaturation");
+  override moveSaturation(request: ColorControl.MoveSaturationRequest) {
+    return super.moveSaturation({ ...request, ...onlyWhileOn });
   }
 
-  override moveColor() {
-    this.ignoreMove("moveColor");
+  override moveColor(request: ColorControl.MoveColorRequest) {
+    return super.moveColor({ ...request, ...onlyWhileOn });
   }
 
-  override moveColorTemperature() {
-    this.ignoreMove("moveColorTemperature");
+  override moveColorTemperature(
+    request: ColorControl.MoveColorTemperatureRequest,
+  ) {
+    return super.moveColorTemperature({ ...request, ...onlyWhileOn });
   }
 
-  private ignoreMove(command: string) {
-    const { entityId } = this.agent.get(HomeAssistantEntityBehavior);
-    logger.debug(`[${entityId}] Ignoring ${command}, HA has no counterpart`);
+  override moveHueLogic(moveMode: ColorControl.MoveMode, rate: number) {
+    this.startMove(
+      this.axis(
+        "currentHue",
+        signedRate(moveMode, Math.min(rate, MAX_HUE_RATE)),
+      ),
+      this.axis("currentSaturation", 0),
+    );
+  }
+
+  override moveSaturationLogic(moveMode: ColorControl.MoveMode, rate: number) {
+    this.startMove(
+      this.axis("currentHue", 0),
+      this.axis("currentSaturation", signedRate(moveMode, rate), 0, 254),
+    );
+  }
+
+  override moveColorLogic(rateX: number, rateY: number) {
+    this.startMove(
+      this.axis("currentX", rateX, 0, 65279),
+      this.axis("currentY", rateY, 0, 65279),
+    );
+  }
+
+  override moveColorTemperatureLogic(
+    moveMode: ColorControl.MoveMode,
+    rate: number,
+    minMireds: number,
+    maxMireds: number,
+  ) {
+    this.startMove(
+      this.axis(
+        "colorTemperatureMireds",
+        signedRate(moveMode, rate),
+        minMireds,
+        maxMireds,
+      ),
+    );
+  }
+
+  override stopHueAndSaturationMovement() {
+    return this.stopMove("currentHue");
+  }
+
+  override stopColorTemperatureMovement() {
+    return this.stopMove("colorTemperatureMireds");
+  }
+
+  override stopMoveStepLogic() {
+    return this.stopMove();
+  }
+
+  // Every color command and scene but a Stop goes through one of these two
+  // first, so it starts from where a running move got to.
+  override setColorMode(mode: ColorControl.ColorMode): MaybePromise {
+    return MaybePromise.then(this.settleMove(), () => super.setColorMode(mode));
+  }
+
+  override setEnhancedColorMode(
+    mode: ColorControl.EnhancedColorMode,
+  ): MaybePromise {
+    return MaybePromise.then(this.settleMove(), () =>
+      super.setEnhancedColorMode(mode),
+    );
+  }
+
+  private axis(
+    attribute: MovingAttribute,
+    rate: number,
+    min = Number.NEGATIVE_INFINITY,
+    max = Number.POSITIVE_INFINITY,
+  ): MoveAxis {
+    const start = this.state[attribute];
+    // A start beyond the limit stays where it is
+    const limit =
+      rate === 0
+        ? start
+        : rate > 0
+          ? Math.max(start, max)
+          : Math.min(start, min);
+    return { attribute, start, rate, limit };
+  }
+
+  private startMove(...axes: MoveAxis[]) {
+    const durationMs = Math.max(
+      ...axes.map(({ start, rate, limit }) =>
+        rate === 0 ? 0 : ((limit - start) / rate) * 1000,
+      ),
+    );
+    const start = positionAt(axes, 0);
+    const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
+    const { entityId } = homeAssistant;
+    if (durationMs === 0) {
+      // Without a temperature in HA the start is only converted
+      if (
+        this.endedMove ||
+        runningMoves.has(entityId) ||
+        (axes[0].attribute === "colorTemperatureMireds" &&
+          this.state.config.getCurrentKelvin(
+            homeAssistant.entity.state,
+            this.agent,
+          ) == null)
+      ) {
+        this.sendPosition(axes, start, Instant);
+      }
+      return;
+    }
+    // A move that cannot be sent must not start
+    homeAssistant.assertAvailable();
+    // The light may still be on its way to another color
+    const sentColor = this.hasPendingColor()
+      ? undefined
+      : shownColor(axes, start);
+    runningMoves.set(entityId, {
+      owner: this.endpoint,
+      nodeOnlineAt: this.nodeOnlineAt,
+      axes,
+      startedAt: Date.now(),
+      shownOn: homeAssistant.entity.state?.state !== "off",
+      durationMs: Number.isFinite(durationMs) ? durationMs : HUE_MOVE_LIMIT_MS,
+      sentColor,
+    });
+    this.stepMove();
+    this.internal.moveTimer ??= this.periodicReactorTimer(
+      "color-move",
+      MOVE_STEP,
+      this.stepMove,
+      { offline: true, lock: true },
+    );
+    this.internal.moveTimer.start();
+  }
+
+  private stepMove() {
+    const move = this.runningMove;
+    const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
+    if (
+      move == null ||
+      move.nodeOnlineAt !== this.nodeOnlineAt ||
+      homeAssistant.isBlocked ||
+      homeAssistant.hasFailedSince(move.startedAt)
+    ) {
+      this.endMove();
+      // What HA reported during the move was skipped
+      this.update(homeAssistant.entity);
+      return;
+    }
+    const { axes, startedAt, durationMs } = move;
+    const elapsed = Date.now() - startedAt;
+    const end = Math.min(elapsed + MOVE_STEP, durationMs);
+    const position = positionAt(axes, end);
+    const color = shownColor(axes, position);
+    if (color !== move.sentColor) {
+      move.sentColor = color;
+      this.sendPosition(axes, position, Millis(Math.max(0, end - elapsed)));
+    } else if (elapsed >= durationMs) {
+      this.endMove();
+    }
+  }
+
+  private sendPosition(
+    axes: MoveAxis[],
+    [a, b]: number[],
+    transitionTime: Duration,
+  ) {
+    switch (axes[0].attribute) {
+      case "currentHue":
+        return this.moveToHueAndSaturationLogic(a, b, transitionTime);
+      case "currentX":
+        return this.moveToColorLogic(a, b, transitionTime);
+      default:
+        return this.moveToColorTemperatureLogic(a, transitionTime);
+    }
+  }
+
+  private get runningMove(): ColorMove | undefined {
+    const move = runningMoves.get(
+      this.agent.get(HomeAssistantEntityBehavior).entityId,
+    );
+    return move?.owner === this.endpoint ? move : undefined;
+  }
+
+  private get nodeOnlineAt(): Date | undefined {
+    // Still set while a stopped node shuts down
+    const { shouldBeOnline, onlineAt } = Node.forEndpoint(
+      this.endpoint,
+    ).lifecycle;
+    return shouldBeOnline ? onlineAt : undefined;
+  }
+
+  private endMove() {
+    this.internal.moveTimer?.stop();
+    if (this.runningMove) {
+      runningMoves.delete(this.agent.get(HomeAssistantEntityBehavior).entityId);
+    }
+  }
+
+  private endMoveWhenOff() {
+    if (this.runningMove) {
+      endColorMove(this.agent);
+    }
+  }
+
+  // Ends a running move with the attributes at the position it got to
+  private settleMove(
+    attribute?: MovingAttribute,
+  ): MaybePromise<{ axes: MoveAxis[]; position: number[] } | undefined> {
+    if (this.runningMove == null) {
+      return undefined;
+    }
+    // A step holds the lock until it is stored, a write would fail then
+    return MaybePromise.then(this.context.transaction.lock(this), () => {
+      const move = this.runningMove;
+      if (move == null || (attribute && move.axes[0].attribute !== attribute)) {
+        return undefined;
+      }
+      this.endMove();
+      this.endedMove = true;
+      const elapsed = Math.min(Date.now() - move.startedAt, move.durationMs);
+      const position = positionAt(move.axes, elapsed);
+      applyPatchState(
+        this.state,
+        Object.fromEntries(
+          move.axes.map(({ attribute }, i) => [attribute, position[i]]),
+        ),
+      );
+      return { axes: move.axes, position };
+    });
+  }
+
+  private stopMove(attribute?: MovingAttribute): MaybePromise {
+    return MaybePromise.then(this.settleMove(attribute), (move) => {
+      if (move) {
+        this.sendPosition(move.axes, move.position, Instant);
+      }
+    });
   }
 
   // Then even the color HA shows now has to replace the staged one or the one
   // still on its way
   private hasPendingColor(): boolean {
-    const optimistic = optimisticColorState.get(
-      this.agent.get(HomeAssistantEntityBehavior).entityId,
-    );
+    const { entityId } = this.agent.get(HomeAssistantEntityBehavior);
+    const optimistic = optimisticColorState.get(entityId);
     return (
+      this.endedMove ||
+      runningMoves.has(entityId) ||
       this.hasStagedColor() ||
       (optimistic != null &&
         Date.now() - optimistic.timestamp <= OPTIMISTIC_TIMEOUT_MS)
@@ -678,11 +1019,16 @@ export class ColorControlServerBase extends FeaturedBase {
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
     const { entityId } = homeAssistant;
     lastColorWriter.set(entityId, this.endpoint);
+    // A command settles its own move first, so this is one of the steps
+    const step = this.runningMove != null;
+    if (!step) {
+      runningMoves.delete(entityId);
+    }
     if (this.isLightOff()) {
       pendingColorStaging.set(entityId, action.data ?? {});
       return;
     }
-    homeAssistant.callAction(action);
+    homeAssistant.callAction({ ...action, step });
     // Still staged means HA has not reported the turn-on yet. An On or a level
     // sends the staged color once more then, so it has to be the newest one.
     if (this.hasStagedColor()) {
@@ -701,7 +1047,9 @@ export class ColorControlServerBase extends FeaturedBase {
   }
 
   private applyTransition(action: { data?: object }, transitionTime: Duration) {
-    if (transitionTime > 0) {
+    // An explicit 0 ends the last step of a move, the debounce would merge its
+    // transition into this call otherwise
+    if (transitionTime > 0 || this.endedMove) {
       action.data = {
         ...action.data,
         transition: Seconds.fractionalOf(transitionTime),
@@ -727,7 +1075,14 @@ export class ColorControlServerBase extends FeaturedBase {
   }
 }
 
+function signedRate(moveMode: ColorControl.MoveMode, rate: number): number {
+  return moveMode === ColorControl.MoveMode.Up ? rate : -rate;
+}
+
 export namespace ColorControlServerBase {
+  export class Internal extends FeaturedBase.Internal {
+    moveTimer?: Timer;
+  }
   export class State extends FeaturedBase.State {
     config!: ColorControlConfig;
   }

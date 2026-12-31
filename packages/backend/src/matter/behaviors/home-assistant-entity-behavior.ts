@@ -48,6 +48,20 @@ export class HomeAssistantEntityBehavior extends Behavior {
     );
   }
 
+  get isBlocked(): boolean {
+    const actions = this.env.get(HomeAssistantActions);
+    // Optional call: test stubs define neither member.
+    return (
+      actions.available === false ||
+      actions.isTargetBlocked?.(this.entityId) === true
+    );
+  }
+
+  hasFailedSince(time: number): boolean {
+    const actions = this.env.get(HomeAssistantActions);
+    return actions.failedSince?.(this.entityId, time) === true;
+  }
+
   override initialize() {
     // Optional: test stubs neither register the service nor define `failed`.
     const failed = this.env.maybeGet(HomeAssistantActions)?.failed;
@@ -76,12 +90,7 @@ export class HomeAssistantEntityBehavior extends Behavior {
   // in reactors run as a local actor, so they still go through and rely on HA
   // state to correct them. Plumb it there too if that shows up in reports.
   assertAvailable() {
-    const actions = this.env.get(HomeAssistantActions);
-    // Optional call: test stubs define neither member.
-    const blocked =
-      actions.available === false ||
-      actions.isTargetBlocked?.(this.entityId) === true;
-    if (blocked && !transactionIsOffline(this.context)) {
+    if (this.isBlocked && !transactionIsOffline(this.context)) {
       throw new StatusResponseError(
         "Home Assistant is not reachable",
         StatusCode.Failure,

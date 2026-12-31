@@ -1,4 +1,7 @@
-import type { HomeAssistantEntityInformation } from "@home-assistant-matter-hub/common";
+import type {
+  HomeAssistantEntityInformation,
+  HomeAssistantEntityState,
+} from "@home-assistant-matter-hub/common";
 import { classifyController } from "@home-assistant-matter-hub/common";
 import {
   type Duration,
@@ -17,7 +20,10 @@ import { BridgeDataProvider } from "../../services/bridges/bridge-data-provider.
 import type { HomeAssistantAction } from "../../services/home-assistant/home-assistant-actions.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
 import type { FeatureSelection } from "../../utils/feature-selection.js";
-import { peekPendingColorStaging } from "./color-control-server.js";
+import {
+  endColorMove,
+  peekPendingColorStaging,
+} from "./color-control-server.js";
 import { DefaultTransitionLevelControlServer as Base } from "./default-transition-level-control-server.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import { setOptimisticOnOff } from "./on-off-server.js";
@@ -102,6 +108,12 @@ interface RunningMove {
   durationMs: number;
   // MoveWithOnOff Down, HA may report the light off before the fade is over
   endsOff: boolean;
+  // What HA showed before the move, that level can still come in late
+  haLevel?: number;
+  // The last level HA reported was on the way
+  progressed?: boolean;
+  // last_changed of an off that says nothing about the fade
+  knownOff?: string;
 }
 const runningMoves = new Map<string, RunningMove>();
 
@@ -252,19 +264,8 @@ export class LevelControlServerBase extends FeaturedBase {
       currentLevel = Math.min(Math.max(minLevel, currentLevel), maxLevel);
     }
 
-    // Set brighter or darker than where the move began, HA is not on it anymore.
-    // A light group reports a mean, which drops when a member joins from off.
     const move = runningMoves.get(entity.entity_id);
-    if (
-      move != null &&
-      currentLevel != null &&
-      state.state === "on" &&
-      !("entity_id" in state.attributes) &&
-      Date.now() - move.startedAt > OPTIMISTIC_TIMEOUT_MS &&
-      (move.targetLevel < move.startLevel
-        ? currentLevel > move.startLevel + OPTIMISTIC_TOLERANCE
-        : currentLevel < move.startLevel - OPTIMISTIC_TOLERANCE)
-    ) {
+    if (move != null && this.overruled(move, state, currentLevel)) {
       runningMoves.delete(entity.entity_id);
     }
 
@@ -289,6 +290,44 @@ export class LevelControlServerBase extends FeaturedBase {
       maxLevel: maxLevel,
       ...(currentLevel != null ? { currentLevel: currentLevel } : {}),
     });
+  }
+
+  // Whether something else in HA took over from a running move
+  private overruled(
+    move: RunningMove,
+    state: HomeAssistantEntityState,
+    level: number | null,
+  ): boolean {
+    const late = Date.now() - move.startedAt > OPTIMISTIC_TIMEOUT_MS;
+    if (state.state === "off" && move.endsOff) {
+      // Many lights report the off they fade to at once. One that comes later,
+      // or after a level on the way, was switched off by someone else.
+      if (move.progressed || (late && state.last_changed !== move.knownOff)) {
+        return true;
+      }
+      move.knownOff = state.last_changed;
+      return false;
+    }
+    // A light group reports a mean, which drops when a member joins from off
+    if (
+      level == null ||
+      state.state !== "on" ||
+      "entity_id" in state.attributes ||
+      (move.haLevel != null &&
+        Math.abs(level - move.haLevel) <= OPTIMISTIC_TOLERANCE)
+    ) {
+      return false;
+    }
+    move.haLevel = undefined;
+    const direction = move.targetLevel < move.startLevel ? -1 : 1;
+    const done = (level - move.startLevel) * direction;
+    // A level ahead of the fade is the target or a late one from before it
+    const reached = reachedLevel(move) ?? move.targetLevel;
+    move.progressed =
+      done > OPTIMISTIC_TOLERANCE &&
+      (level - reached) * direction <= OPTIMISTIC_TOLERANCE;
+    // Set brighter or darker than where the move began, HA is not on it anymore
+    return late && done < -OPTIMISTIC_TOLERANCE;
   }
 
   override stepLogic(
@@ -412,6 +451,7 @@ export class LevelControlServerBase extends FeaturedBase {
       applyPatchState(onOff.state, { onOff: false });
       setOptimisticOnOff(entityId, false);
       homeAssistant.callAction(action);
+      endColorMove(this.agent);
       // Last, a call that throws must leave the countdown running
       onOff.endTimedOn?.();
       runningMoves.delete(entityId);
@@ -419,12 +459,16 @@ export class LevelControlServerBase extends FeaturedBase {
       this.sendLevel(targetLevel, transition);
     }
     if (transition > 0) {
+      const { state } = homeAssistant.entity;
+      const shown = this.state.config.getValuePercent(state, this.agent);
       runningMoves.set(entityId, {
         startLevel,
         targetLevel,
         startedAt: Date.now(),
         durationMs: transition,
         endsOff,
+        haLevel: shown != null ? shown * this.maxLevel : undefined,
+        knownOff: state.state === "off" ? state.last_changed : undefined,
       });
     }
   }

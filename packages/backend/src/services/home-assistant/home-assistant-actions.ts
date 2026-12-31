@@ -14,6 +14,8 @@ export interface HomeAssistantAction {
   /** Optional: Override the target entity ID (defaults to the entity associated with the behavior).
    *  Set to `false` to skip entity targeting entirely (for domain-level services like mqtt.publish). */
   target?: string | false;
+  /** One of the many steps of a color move */
+  step?: boolean;
 }
 
 interface HomeAssistantActionCall extends HomeAssistantAction {
@@ -82,8 +84,11 @@ const COLOR_KEYS = [
 
 function mergeCallData(calls: HomeAssistantAction[]): Record<string, unknown> {
   const data: Record<string, unknown> = {};
+  const hasLevel = calls.some((call) => "brightness" in (call.data ?? {}));
   for (const call of calls) {
-    const next = (call.data ?? {}) as Record<string, unknown>;
+    const next: Record<string, unknown> = { ...call.data };
+    // A level keeps its own time, the next color step comes soon enough
+    if (call.step && hasLevel) delete next.transition;
     if (
       call.action === "light.turn_on" &&
       COLOR_KEYS.some((key) => key in next)
@@ -204,6 +209,21 @@ export class HomeAssistantActions extends Service {
   private readonly lastChangeAt = new Map<string, number>();
   // calls per issuing entity, only the latest one may roll back (#446)
   private readonly callSeq = new Map<string, number>();
+  // when the last call that failed went out
+  private readonly failedCallAt = new Map<string, number>();
+
+  // Also true for a failure that a newer call kept from rolling back
+  failedSince(entityId: string, time: number): boolean {
+    return (this.failedCallAt.get(entityId) ?? 0) > time;
+  }
+
+  // Takes back a color step that has not gone out yet
+  dropStep(entityId: string) {
+    this.debounceContext.discard(
+      `${entityId}-light.turn_on-adjust`,
+      (call) => call.step === true,
+    );
+  }
 
   // a light.turn_on with data hit this light within RECENT_CHANGE_MS
   lightChangedRecently(entityId: string): boolean {
@@ -230,6 +250,7 @@ export class HomeAssistantActions extends Service {
       (max, c) => (c.entityId === origin ? Math.max(max, c.seq) : max),
       0,
     );
+    const sentAt = Date.now();
     this.callAction(domain, actionName, data, target, false)
       .then(() => this.recordTargetResult(origin, false))
       .catch((error) => {
@@ -239,6 +260,7 @@ export class HomeAssistantActions extends Service {
         this.log.error(
           `Failed to call action '${action}' for entity '${entity_id ?? "(no target)"}': ${errorMsg}`,
         );
+        this.failedCallAt.set(origin, sentAt);
         // A timeout can land a minute later. A newer call owns the
         // attributes by then, rolling back would undo its write.
         if (this.callSeq.get(origin) !== seq) return;

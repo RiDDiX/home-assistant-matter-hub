@@ -64,6 +64,16 @@ export class DebounceContext<TPayload> {
     return (this.buffers.get(key)?.length ?? 0) > 0;
   }
 
+  discard(key: string, match: (payload: TPayload) => boolean) {
+    const buffer = this.buffers.get(key);
+    if (buffer) {
+      this.buffers.set(
+        key,
+        buffer.filter((payload) => !match(payload)),
+      );
+    }
+  }
+
   unregisterAll() {
     for (const key of [...this.debouncers.keys()]) {
       this.unregister(key);

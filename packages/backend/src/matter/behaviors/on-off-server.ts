@@ -11,6 +11,7 @@ import {
 import type { OnOff } from "@matter/main/clusters";
 import type { HomeAssistantAction } from "../../services/home-assistant/home-assistant-actions.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
+import { endColorMove } from "./color-control-server.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import {
   endRunningMove,
@@ -195,6 +196,7 @@ class OnOffServerBase extends Base {
     setOptimisticOnOff(homeAssistant.entityId, false);
     homeAssistant.callAction(action);
     endRunningMove(homeAssistant.entityId);
+    endColorMove(this.agent);
   }
 
   // One reset per endpoint: a new press restarts the window, close stops it.
