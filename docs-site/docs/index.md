@@ -783,6 +783,9 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.3.0-alpha.x)</strong></summary>
 
+**v2.3.0-alpha.1066:**
+- **Translation Editor**, contributed by [@Soham1660](https://github.com/Soham1660) ([#607](https://github.com/RiDDiX/home-assistant-matter-hub/issues/607), [#608](https://github.com/RiDDiX/home-assistant-matter-hub/pull/608)): **Export JSON** and **Copy JSON** now hold every text, in English where a translation is missing. **Import JSON** skips texts that are still English and have no translation yet, so the progress bar stays correct.
+
 **v2.3.0-alpha.1065:**
 - **Hold to change color** ([#606](https://github.com/RiDDiX/home-assistant-matter-hub/pull/606)): holding a color button on a controller now moves hue, saturation, color or color temperature in Home Assistant, one step per second, and stops when you let go. It looks smooth on lights that support transitions. A hue without a release ends after 5 minutes. See [Lights](./devices/light.md).
 - **Hold to dim**: a light switched off in Home Assistant or at the wall while it fades out stays off when you let go. Some lights report off as soon as a fade starts, there it cannot be told apart.
