@@ -783,6 +783,9 @@ Home, ...) are not placed in the same network segment. Please make sure to revie
 <details>
 <summary><strong>🧪 Alpha (v2.3.0-alpha.x)</strong></summary>
 
+**v2.3.0-alpha.1067:**
+- **Pairing steps**, contributed by [@Wheemer](https://github.com/Wheemer) ([#603](https://github.com/RiDDiX/home-assistant-matter-hub/pull/603)): the page of a bridge or standalone device now lists the steps for Apple Home, Google Home and Alexa below the QR code, and also in the **Add Another Controller** dialog. The steps are in English and German, other languages show the English text. See [Pair the bridge](./getting-started/bridge-configuration.md#pair-the-bridge).
+
 **v2.3.0-alpha.1066:**
 - **Translation Editor**, contributed by [@Soham1660](https://github.com/Soham1660) ([#607](https://github.com/RiDDiX/home-assistant-matter-hub/issues/607), [#608](https://github.com/RiDDiX/home-assistant-matter-hub/pull/608)): **Export JSON** and **Copy JSON** now hold every text, in English where a translation is missing. **Import JSON** skips texts that are still English and have no translation yet, so the progress bar stays correct.
 
