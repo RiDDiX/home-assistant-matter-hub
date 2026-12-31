@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.2.0 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.3.0-alpha.1065 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.3.0-alpha.1066 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -780,6 +780,9 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.3.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.3.0-alpha.1066:**
+- **Translation Editor**, contributed by [@Soham1660](https://github.com/Soham1660) ([#607](https://github.com/RiDDiX/home-assistant-matter-hub/issues/607), [#608](https://github.com/RiDDiX/home-assistant-matter-hub/pull/608)): **Export JSON** and **Copy JSON** now hold every text, in English where a translation is missing. **Import JSON** skips texts that are still English and have no translation yet, so the progress bar stays correct.
 
 **v2.3.0-alpha.1065:**
 - **Hold to change color** ([#606](https://github.com/RiDDiX/home-assistant-matter-hub/pull/606)): holding a color button on a controller now moves hue, saturation, color or color temperature in Home Assistant, one step per second, and stops when you let go. It looks smooth on lights that support transitions. A hue without a release ends after 5 minutes. See [Lights](https://riddix.github.io/home-assistant-matter-hub/devices/light).
