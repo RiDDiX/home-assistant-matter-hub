@@ -45,6 +45,7 @@ import { EntityContext, entityLabel } from "../endpoints/EndpointName.tsx";
 import { FabricList } from "../fabric/FabricList.tsx";
 import { copyText } from "../misc/copy-text.ts";
 import { useNotifications } from "../notifications/use-notifications.ts";
+import { PairingInstructions } from "./PairingInstructions.tsx";
 
 // bigger hit area on touch screens only
 const touchTarget = { "@media (pointer: coarse)": { p: 1.25 } };
@@ -161,6 +162,13 @@ const PairingCard = ({ bridge }: { bridge: BridgeDataWithMetadata }) => {
             </Avatar>
             <Typography variant="h6">{t("bridge.pairing")}</Typography>
           </Box>
+
+          <PairingInstructions
+            alreadyPaired={
+              bridge.commissioning.isCommissioned ||
+              (bridge.commissioning.fabrics?.length ?? 0) > 0
+            }
+          />
 
           <Box
             display="flex"

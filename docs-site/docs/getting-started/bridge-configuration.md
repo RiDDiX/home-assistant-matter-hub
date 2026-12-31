@@ -18,6 +18,24 @@ The easiest way to create bridges is using the **Bridge Wizard**:
 
 The wizard automatically handles port assignment and prevents conflicts.
 
+## Pair the bridge
+
+Open the selected bridge or standalone device. That page shows the QR code and pairing code. The pairing card lists steps for **Apple Home**, **Google Home**, and **Alexa**. Use the section for the hub you are adding.
+
+If the bridge is **already paired**, tap **Add Another Controller** on that page first, then follow the steps for the additional hub.
+
+### Apple Home
+
+Open the Home app. Tap **Add**, then **Add Accessory**. Scan the QR code on this page. If the camera cannot read it, enter the pairing code shown under the QR code. Follow the remaining prompts to finish adding the bridge.
+
+### Google Home
+
+Open the Google Home app. Tap **Add Device**. Scan the QR code on this page. If the camera cannot read it, enter the pairing code shown under the QR code. Follow the remaining prompts to finish adding the bridge.
+
+### Alexa
+
+Open the Alexa app. Open **Devices**, tap **+**, then **Add Device**. Tap **Matter**. If it is not in the shortcuts, scroll to **Other**, then **Matter**. Tap **Yes**. Tap **Scan QR Code** and scan the QR code on this page. If the camera cannot read it, tap **Try Numeric Code Instead** and enter the pairing code shown under the QR code. Follow the remaining prompts to finish adding the bridge.
+
 ## Manual Configuration
 
 You can access the bridge configuration by opening the web UI:

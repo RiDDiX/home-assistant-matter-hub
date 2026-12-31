@@ -23,8 +23,8 @@ The new device appears in the list with its current status.
 
 ## Pair the device
 
-1. In the list, open the device with the launch icon to see its details.
-2. Scan the QR code, or type the manual pairing code, in your controller (Apple Home, Alexa, Google Home).
+1. In the list, open the device with the launch icon to see its details and QR code.
+2. Follow the Apple Home, Google Home, or Alexa section on that page (all three are listed). If the device is already paired, tap **Add Another Controller** first. Scan the QR code, or enter the pairing code shown under it.
 
 Each standalone device has its own pairing code, so you add it to your controller like any other Matter device.
 
