@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.2.0 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.3.0-alpha.1067 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.3.0-alpha.1068 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -780,6 +780,15 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.3.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.3.0-alpha.1068:**
+- **Device missing?**: a new button on the **Devices** page. Pick an entity and HAMH tells you for every bridge whether it exposes the entity, and if not, why. See [A device is missing](https://riddix.github.io/home-assistant-matter-hub/getting-started/bridge-configuration#a-device-is-missing).
+- **Last command**: the Health page shows when each controller last sent a command to a device on a bridge. If you give a command and the time does not change within half a minute, the command never reached HAMH.
+- **Refused pairing**: the page of a bridge and the Health page tell you when a controller stopped a pairing right after the certificate check, or the pairing was cancelled there. So far only the log had this.
+- **Network Diagnostics**: also reports missing host networking, an OpenThread border router route and an announced global IPv6 address.
+- **Bridge Wizard**: pick areas and domains from a list, see which entities the filter matches before you create the bridge, and get the QR code right after. See [Bridge Wizard](https://riddix.github.io/home-assistant-matter-hub/getting-started/bridge-configuration#quick-start-with-bridge-wizard).
+- **API**: `GET /api/matter/entity-check/:entityId` is new, and the detailed health has `lastCommands` and `pairingRefusedAt`. See the [API Reference](https://riddix.github.io/home-assistant-matter-hub/guides/api-reference).
+- The new texts are in English and German, other languages show the English text. Details of a failed device and the network checks are English only.
 
 **v2.3.0-alpha.1067:**
 - **Pairing steps**, contributed by [@Wheemer](https://github.com/Wheemer) ([#603](https://github.com/RiDDiX/home-assistant-matter-hub/pull/603)): the page of a bridge or standalone device now lists the steps for Apple Home, Google Home and Alexa below the QR code, and also in the **Add Another Controller** dialog. The steps are in English and German, other languages show the English text. See [Pair the bridge](https://riddix.github.io/home-assistant-matter-hub/getting-started/bridge-configuration#pair-the-bridge).
