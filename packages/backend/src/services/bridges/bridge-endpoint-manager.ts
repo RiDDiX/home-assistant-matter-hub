@@ -1,5 +1,6 @@
 import {
   classifyController,
+  type EntityCheckVerdict,
   type EntityMappingConfig,
   type EntityNames,
   type FailedEntity,
@@ -49,7 +50,8 @@ import {
   stampIdentityPresence,
   stampMappingPresence,
 } from "../storage/orphan-cleanup.js";
-import type { BridgeRegistry } from "./bridge-registry.js";
+import { type BridgeRegistry, NO_STATE_YET } from "./bridge-registry.js";
+import { explainEntity } from "./entity-check.js";
 import { EntityIsolationService } from "./entity-isolation-service.js";
 import { EntityMappingSync, fingerprintChange } from "./entity-mapping-sync.js";
 import { IdentityResolver, identityKey } from "./identity-resolver.js";
@@ -307,6 +309,31 @@ export class BridgeEndpointManager extends Service {
       entityId,
       this.getEntityMapping(entityId)?.customName,
     );
+  }
+
+  /** Whether an entity is mounted here, and if not, why. */
+  explainEntity(entityId: string): EntityCheckVerdict {
+    const endpoints = this.entityParts();
+    return explainEntity(entityId, {
+      registry: this.registry,
+      mappingOf: (id) => this.getEntityMapping(id),
+      endpoints,
+      failedEntities: this.failedEntities,
+      claimedBy: endpoints.find(
+        (e) => e.entityId !== entityId && e.mappedEntityIds?.includes(entityId),
+      )?.entityId,
+      refreshDeferred: this.refreshDeferred,
+      pluginDomainMappings: this.getPluginDomainMappings(),
+    });
+  }
+
+  // Area switches (#355) share the vacuum's entity_id but ride their own
+  // reconcile pass keyed off the surviving vacuum endpoint, so they must never
+  // enter the entity reconcile (it would collide on entity_id).
+  private entityParts(): EntityEndpoint[] {
+    return [...this.root.parts]
+      .filter(hasEntityIdentity)
+      .filter((p) => !(p instanceof VacuumAreaSwitchEndpoint));
   }
 
   // True for the first failure with this reason, repeats log at debug. Only
@@ -1032,12 +1059,7 @@ export class BridgeEndpointManager extends Service {
     const lifecycle = this.lifecycle;
     const wasLive = this.entitiesReconciled;
 
-    // Area switches (#355) share the vacuum's entity_id but ride their own
-    // reconcile pass keyed off the surviving vacuum endpoint, so they must never
-    // enter the entity reconcile below (it would collide on entity_id).
-    const endpoints = [...this.root.parts]
-      .filter(hasEntityIdentity)
-      .filter((p) => !(p instanceof VacuumAreaSwitchEndpoint));
+    const endpoints = this.entityParts();
 
     // HA restarting or an empty registry means the snapshot cannot be
     // trusted, not that every device was removed. Deleting now erases the
@@ -1605,7 +1627,7 @@ export class BridgeEndpointManager extends Service {
         } else if (!this.registry.initialState(entityId)) {
           this._waitingForAllocatedEndpointState ||= allocated;
           // the registry poll that brings its state mounts it, no retry needed
-          const reason = "No state in Home Assistant yet";
+          const reason = NO_STATE_YET;
           if (this.createFailures.get(entityId)?.reason !== reason) {
             this.createFailures.set(entityId, { reason, count: 1 });
             waiting.push(entityId);

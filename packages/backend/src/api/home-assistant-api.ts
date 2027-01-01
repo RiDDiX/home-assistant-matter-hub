@@ -1,8 +1,12 @@
-import { deviceDisplayName } from "@home-assistant-matter-hub/common";
+import {
+  deviceDisplayName,
+  type HomeAssistantEntityRegistry,
+} from "@home-assistant-matter-hub/common";
 import express from "express";
 import type { HomeAssistantClient } from "../services/home-assistant/home-assistant-client.js";
 import type { HomeAssistantRegistry } from "../services/home-assistant/home-assistant-registry.js";
 import { safeClone } from "../utils/json/endpoint-to-json.js";
+import { resolveDisplayName } from "../utils/node-label.js";
 
 export interface HomeAssistantEntityInfo {
   entity_id: string;
@@ -85,6 +89,18 @@ export function homeAssistantApi(
     let entities = Object.values(haRegistry.entities);
     const states = haRegistry.states;
     const devices = haRegistry.devices;
+    // a disabled entity has no state, the registry still names it
+    const nameOf = (entity: HomeAssistantEntityRegistry) =>
+      (states[entity.entity_id]?.attributes?.friendly_name as
+        | string
+        | undefined) ??
+      resolveDisplayName(
+        undefined,
+        entity,
+        devices[entity.device_id],
+        undefined,
+        undefined,
+      );
 
     if (domain && typeof domain === "string") {
       entities = entities.filter((e) => e.entity_id.startsWith(`${domain}.`));
@@ -92,16 +108,11 @@ export function homeAssistantApi(
 
     if (search && typeof search === "string") {
       const searchLower = search.toLowerCase();
-      entities = entities.filter((e) => {
-        const state = states[e.entity_id];
-        const friendlyName = state?.attributes?.friendly_name as
-          | string
-          | undefined;
-        return (
+      entities = entities.filter(
+        (e) =>
           e.entity_id.toLowerCase().includes(searchLower) ||
-          friendlyName?.toLowerCase().includes(searchLower)
-        );
-      });
+          nameOf(e)?.toLowerCase().includes(searchLower),
+      );
     }
 
     const total = entities.length;
@@ -114,7 +125,7 @@ export function homeAssistantApi(
       const device = entity.device_id ? devices[entity.device_id] : undefined;
       return {
         entity_id: entity.entity_id,
-        friendly_name: state?.attributes?.friendly_name as string | undefined,
+        friendly_name: nameOf(entity),
         domain: entity.entity_id.split(".")[0],
         device_id: entity.device_id,
         device_name: deviceDisplayName(device),

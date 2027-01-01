@@ -195,6 +195,9 @@ export function isServerModeBridge(flags?: BridgeFeatureFlags): boolean {
   return flags?.serverMode === true || flags?.appleAdaptiveTemperature === true;
 }
 
+// Hard cap so a wildcard matcher cannot mint dozens of root endpoints (#301).
+export const MAX_SERVER_MODE_DEVICES = 10;
+
 /** Matter cover percent is 100 - HA percent unless one of the cover flags is set. */
 export function isCoverPositionInverted(flags?: BridgeFeatureFlags): boolean {
   return (
@@ -304,6 +307,9 @@ export interface BridgeDataWithMetadata extends BridgeData {
   readonly deviceCount: number;
   readonly failedEntities?: FailedEntity[];
   readonly controllerWarnings?: ControllerWarning[];
+  // ISO time of the last pairing that stopped at the attestation step: a
+  // certified-only controller or a cancelled pairing. In memory only.
+  readonly pairingRefusedAt?: string;
 }
 
 export enum BridgeStatus {

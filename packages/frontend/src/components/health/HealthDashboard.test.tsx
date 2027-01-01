@@ -46,6 +46,35 @@ describe("HealthDashboard", () => {
     expect(await screen.findByText("1/2 in Betrieb")).toBeInTheDocument();
   });
 
+  it("shows a refused pairing on the bridge it happened on", async () => {
+    const bridge = (id: string) => ({
+      id,
+      name: id,
+      status: "running",
+      port: 5540,
+      deviceCount: 1,
+      fabricCount: 0,
+      fabrics: [],
+      failedEntityCount: 0,
+    });
+    const at = "2027-01-01T10:00:00.000Z";
+    stubHealth(
+      200,
+      JSON.stringify({
+        ...health,
+        bridgeDetails: [
+          { ...bridge("Kitchen"), pairingRefusedAt: at },
+          bridge("Office"),
+        ],
+      }),
+    );
+    renderWithProviders(<HealthDashboard />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(new Date(at).toLocaleString());
+    expect(alert.closest(".MuiCard-root")).toHaveTextContent("Kitchen");
+  });
+
   it("shows the server's reason when health cannot be loaded", async () => {
     const text = "Configure HTTP authentication to access HAMH remotely.";
     stubHealth(403, text);

@@ -50,6 +50,30 @@ export interface FabricHealth {
   subscriptionScope: SubscriptionScope | null;
 }
 
+// Mirror of the backend LastCommandInfo. A controller without an entry sent no
+// command since HAMH started.
+export interface LastCommandInput {
+  fabricIndex: number;
+  peerNodeId: string;
+  lastCommandMsAgo: number;
+}
+
+// Age of the newest command of a fabric, or of one controller of it.
+export function newestCommandMsAgo(
+  commands: LastCommandInput[],
+  fabricIndex: number,
+  nodeId?: string,
+): number | null {
+  const ages = commands
+    .filter(
+      (c) =>
+        c.fabricIndex === fabricIndex &&
+        (nodeId === undefined || c.peerNodeId === nodeId),
+    )
+    .map((c) => c.lastCommandMsAgo);
+  return ages.length ? Math.min(...ages) : null;
+}
+
 // Roll a fabric's subscription summaries into a single scope. A wildcard on
 // any subscription covers the whole node, so it wins; an unknown next; only
 // then the union of concrete endpoints. Returns null when nothing to describe.

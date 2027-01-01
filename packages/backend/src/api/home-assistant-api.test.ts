@@ -85,3 +85,21 @@ describe("homeAssistantApi device names (#589)", () => {
     expect(all.devices.map((d: { id: string }) => d.id)).toEqual(["d2", "d1"]);
   });
 });
+
+describe("homeAssistantApi entities without a state", () => {
+  it("finds a disabled entity by its registry name", async () => {
+    Object.assign(registry.entities, {
+      "light.x1": {
+        entity_id: "light.x1",
+        device_id: "d2",
+        disabled_by: "user",
+        name: null,
+        original_name: "Reading light",
+      },
+    });
+    const { entities } = JSON.parse(await get("entities?search=reading"));
+    expect(entities.map((e: Json) => [e.entity_id, e.friendly_name])).toEqual([
+      ["light.x1", "Reading light"],
+    ]);
+  });
+});

@@ -3,6 +3,7 @@ import {
   type CreateBridgeRequest,
   createBridgeRequestSchema,
   deviceDisplayName,
+  type EntityCheckResponse,
   HomeAssistantDomain,
   type HomeAssistantFilter,
   type UpdateBridgeRequest,
@@ -719,6 +720,42 @@ export function matterApi(
       entities: shown,
       truncated: matchingEntities.length > 100,
     });
+  });
+
+  // Why an entity is missing, per bridge. filter-preview only lists matches.
+  router.get("/entity-check/:entityId", (req, res) => {
+    const { entityId } = req.params;
+    if (!haRegistry || Object.keys(haRegistry.entities).length === 0) {
+      res.status(503).json({ error: "Home Assistant registry not available" });
+      return;
+    }
+    // own keys only, or "constructor" finds an Object.prototype member
+    if (!Object.hasOwn(haRegistry.entities, entityId)) {
+      res.status(404).json({
+        error: `Home Assistant has no entity with the id "${entityId}"`,
+      });
+      return;
+    }
+    try {
+      const entity = haRegistry.entities[entityId];
+      const result: EntityCheckResponse = {
+        entityId,
+        ...entityNamesFrom(
+          entity,
+          haRegistry.devices[entity.device_id],
+          haRegistry.states[entityId]?.attributes?.friendly_name,
+          haRegistry.areas,
+          undefined,
+          undefined,
+        ),
+        bridges: bridgeService.bridges.map((b) => b.checkEntity(entityId)),
+      };
+      res.status(200).json(result);
+    } catch (e) {
+      res.status(500).json({
+        error: e instanceof Error ? e.message : "Unknown error",
+      });
+    }
   });
 
   return router;

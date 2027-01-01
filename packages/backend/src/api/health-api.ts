@@ -60,6 +60,16 @@ export interface IgnoredPeerInfo {
   lastSeenMsAgo: number;
 }
 
+// When a controller last sent an invoke or a write to a device, over all its
+// sessions since HAMH started. No entry means it sent none. Unlike
+// lastCommandImRequestMsAgo this leaves out reads and the administrative
+// commands of the root endpoint, pairing included.
+export interface LastCommandInfo {
+  fabricIndex: number;
+  peerNodeId: string;
+  lastCommandMsAgo: number;
+}
+
 export interface BridgeHealthInfo {
   id: string;
   name: string;
@@ -80,6 +90,8 @@ export interface BridgeHealthInfo {
   failedEntityCount: number;
   // Advisory: exposed device types a commissioned controller does not support.
   controllerWarnings: ControllerWarning[];
+  // Last pairing that stopped at the attestation step, see BridgeDataWithMetadata.
+  pairingRefusedAt?: string;
   // Per-entity health roll-up: failed (with reason), limited, or ok.
   entityDiagnostics: EntityDiagnostic[];
   connectivity: {
@@ -88,6 +100,7 @@ export interface BridgeHealthInfo {
     sessions: SessionInfo[];
     fabricSummary: FabricSessionSummary[];
     ignoredPeers: IgnoredPeerInfo[];
+    lastCommands: LastCommandInfo[];
   };
 }
 
@@ -200,6 +213,7 @@ export function healthApi(
         })),
         failedEntityCount: data.failedEntities?.length ?? 0,
         controllerWarnings,
+        pairingRefusedAt: data.pairingRefusedAt,
         entityDiagnostics,
         connectivity: {
           totalSessions: sessionInfo.totalSessions,
@@ -207,6 +221,7 @@ export function healthApi(
           sessions: sessionInfo.sessions,
           fabricSummary: sessionInfo.fabrics,
           ignoredPeers: sessionInfo.ignoredPeers,
+          lastCommands: sessionInfo.lastCommands,
         },
       };
     });

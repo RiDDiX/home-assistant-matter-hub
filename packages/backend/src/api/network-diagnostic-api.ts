@@ -1,6 +1,7 @@
 import * as net from "node:net";
 import * as os from "node:os";
 import express from "express";
+import { findAdvertisingIssues } from "../core/app/mdns.js";
 import { DOCKER_NAME } from "../core/app/select-mdns-interface.js";
 
 export interface NetworkInterfaceInfo {
@@ -13,7 +14,8 @@ export interface NetworkInterfaceInfo {
 
 export interface NetworkDiagnosticCheck {
   name: string;
-  status: "pass" | "warn" | "fail";
+  // info is worth knowing but no problem, it never counts as a warning
+  status: "pass" | "info" | "warn" | "fail";
   message: string;
   detail?: string;
 }
@@ -31,11 +33,12 @@ export interface NetworkDiagnosticResult {
 export function networkDiagnosticApi(
   mdnsInterface: string | undefined,
   mdnsIpv4: boolean,
+  stripGlobalIpv6 = false,
 ): express.Router {
   const router = express.Router();
 
   router.get("/", async (_, res) => {
-    res.json(await runDiagnostics(mdnsInterface, mdnsIpv4));
+    res.json(await runDiagnostics(mdnsInterface, mdnsIpv4, stripGlobalIpv6));
   });
 
   return router;
@@ -85,6 +88,7 @@ async function isPort80Taken(host: string): Promise<boolean> {
 export async function runDiagnostics(
   mdnsInterface: string | undefined,
   mdnsIpv4: boolean,
+  stripGlobalIpv6 = false,
 ): Promise<NetworkDiagnosticResult> {
   const interfaces = getNetworkInterfaces();
   const checks: NetworkDiagnosticCheck[] = [];
@@ -228,6 +232,39 @@ export async function runDiagnostics(
       detail:
         `Answering on ${busy.join(", ")}. That is fine on its own. Two users could only pair Alexa after freeing port 80 (#449, #478), nobody knows why yet. ` +
         "If Alexa won't pair, stop whatever holds it while pairing, then turn it back on.",
+    });
+  }
+
+  // Check 7: the addresses and routes the startup log warns about
+  const issues = findAdvertisingIssues({
+    networkInterface: mdnsInterface,
+    stripGlobalIpv6,
+  });
+  if (issues.dockerOnly) {
+    checks.push({
+      name: "host_networking",
+      status: "warn",
+      message: "HAMH seems to run without host networking",
+      detail: `Only Docker network addresses are announced (${issues.dockerOnly}), controllers on the LAN cannot find those. Run the container with host networking (--network=host) or give it a macvlan address. If your LAN really uses 172.16.0.0/12, ignore this.`,
+    });
+  }
+  if (issues.otbrRoute) {
+    checks.push({
+      name: "otbr_route",
+      status: "info",
+      message:
+        "An OpenThread border router (OTBR) route for fc00::/7 is active on this host",
+      detail:
+        "It can send replies to controllers on another ULA VLAN into the Thread mesh, so devices show offline (#388). If your controllers are on another VLAN, add a more specific route on the host. The connectivity guide has the commands.",
+    });
+  }
+  if (issues.globalIpv6) {
+    checks.push({
+      name: "global_ipv6",
+      status: "info",
+      message: "A global IPv6 address is announced",
+      detail:
+        "That is normal in many homes, if your devices work there is nothing to do. If they show No Response, turn on mdns_strip_global_ipv6 (add-on) or --mdns-strip-global-ipv6 (container).",
     });
   }
 

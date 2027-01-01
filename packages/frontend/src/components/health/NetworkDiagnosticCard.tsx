@@ -25,7 +25,7 @@ interface NetworkInterfaceInfo {
 
 interface NetworkDiagnosticCheck {
   name: string;
-  status: "pass" | "warn" | "fail";
+  status: "pass" | "info" | "warn" | "fail";
   message: string;
   detail?: string;
 }
@@ -41,9 +41,10 @@ interface NetworkDiagnosticResult {
 }
 
 const statusColor = (
-  status: "pass" | "warn" | "fail",
-): "success" | "warning" | "error" => {
+  status: NetworkDiagnosticCheck["status"],
+): "success" | "info" | "warning" | "error" => {
   if (status === "pass") return "success";
+  if (status === "info") return "info";
   if (status === "warn") return "warning";
   return "error";
 };

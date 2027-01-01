@@ -61,6 +61,7 @@ export interface WebApiProps {
   };
   readonly mdnsInterface?: string;
   readonly mdnsIpv4?: boolean;
+  readonly mdnsStripGlobalIpv6?: boolean;
 }
 
 export class WebApi extends Service {
@@ -210,6 +211,7 @@ export class WebApi extends Service {
           this.props.mdnsInterface,
           this.props.mdnsIpv4 ?? true,
           this.mappingStorage,
+          this.props.mdnsStripGlobalIpv6,
         ),
       )
       .use(
@@ -237,6 +239,7 @@ export class WebApi extends Service {
         networkDiagnosticApi(
           this.props.mdnsInterface,
           this.props.mdnsIpv4 ?? true,
+          this.props.mdnsStripGlobalIpv6,
         ),
       )
       // otherwise the web UI answers an unknown path with 200 and its page

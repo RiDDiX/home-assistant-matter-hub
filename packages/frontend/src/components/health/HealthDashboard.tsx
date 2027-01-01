@@ -43,6 +43,7 @@ import {
 } from "../../api/settings.ts";
 import { timeAgo } from "../../time.ts";
 import { bridgeStatusMessage } from "../bridge/bridge-status-message.ts";
+import { PairingRefusedAlert } from "../bridge/PairingRefusedAlert.tsx";
 import { EntityContext, entityLabel } from "../endpoints/EndpointName.tsx";
 import { FabricIcon } from "../fabric/FabricIcon.tsx";
 import { getVendorName } from "../fabric/vendor-names.ts";
@@ -53,6 +54,7 @@ import {
   type FabricController,
   type IgnoredPeerInput,
   isLastWorkingController,
+  type LastCommandInput,
   summarizeFabricControllers,
 } from "./fabric-health.ts";
 
@@ -77,6 +79,7 @@ interface BridgeHealthInfo {
     rootVendorId: number;
   }>;
   failedEntityCount: number;
+  pairingRefusedAt?: string;
   controllerWarnings?: Array<
     EntityNames & {
       entityId: string;
@@ -123,6 +126,7 @@ interface BridgeHealthInfo {
       subscriptions: number;
     }>;
     ignoredPeers?: IgnoredPeerInput[];
+    lastCommands?: LastCommandInput[];
   };
 }
 
@@ -803,6 +807,7 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
                         fabrics={bridge.fabrics}
                         sessions={bridge.connectivity.sessions}
                         ignoredPeers={bridge.connectivity.ignoredPeers}
+                        lastCommands={bridge.connectivity.lastCommands}
                         ignoreList={ignoreList}
                         onIgnore={askIgnore}
                         busy={ignoreSaving || ignoreListFailed}
@@ -814,6 +819,11 @@ export function HealthDashboard(props: HealthDashboardProps = {}) {
                       />
                     </Box>
                   )}
+
+                  <PairingRefusedAlert
+                    at={bridge.pairingRefusedAt}
+                    sx={{ mt: 1, flexShrink: 0, py: 0 }}
+                  />
 
                   {(() => {
                     const failed = (bridge.entityDiagnostics ?? []).filter(

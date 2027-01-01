@@ -40,6 +40,7 @@ describe("BridgeStorage.add", () => {
       statusReason: "ok",
       commissioning: { passcode: 20202021, qrPairingCode: "MT:X" },
       deviceCount: 3,
+      pairingRefusedAt: "2027-01-01T00:00:00.000Z",
     } as unknown as BridgeData);
 
     const stored = (await appStorage

@@ -56,6 +56,23 @@ describe("PreflightPanel", { timeout: 20_000 }, () => {
     ).toBeInTheDocument();
   });
 
+  it("shows no problem for an info check", async () => {
+    stubFetch({
+      ...payload,
+      checks: [
+        { name: "external_interface", status: "pass", message: "ok" },
+        { name: "global_ipv6", status: "info", message: "global IPv6" },
+      ],
+    });
+    renderInTheme(<PreflightPanel port={5540} />);
+
+    expect(
+      await screen.findByText(/All network checks passed/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("global IPv6")).not.toBeInTheDocument();
+    expect(screen.queryByText(/warning/)).not.toBeInTheDocument();
+  });
+
   it.each([
     "alexa",
     "multi_controller",

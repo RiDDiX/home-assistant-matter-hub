@@ -10,13 +10,17 @@ The easiest way to create bridges is using the **Bridge Wizard**:
 1. Open the web UI and go to the Bridges page
 2. Click the **Wizard** button in the top right
 3. Follow the guided steps:
-   - Enter a name for your bridge
-   - Configure entity filters (by area, label, domain, etc.)
-   - Port is automatically assigned (starting from 5540)
-4. Add multiple bridges in one session
-5. Review and confirm to create all bridges
+   - Pick a template and the controller you want to pair
+   - Enter a name for your bridge. The port is assigned automatically (starting from 5540)
+   - Choose the entities: pick areas or domains from a list, or enter a pattern or a label. The preview lists the matching entities
+   - Pick the feature flags
+4. On the review step, **Create Bridge** creates the bridge and opens its page with the QR code. **Add Another** creates it and starts the next one
 
-The wizard automatically handles port assignment and prevents conflicts.
+After several bridges the wizard lists them with a link to the pairing page of each.
+
+## A device is missing
+
+Open the **Devices** page, click **Device missing?** and pick the entity. For every bridge you see whether it exposes the entity and if not, why: a filter rule, a disabled mapping, no matching Matter device type and so on. If the bridge does expose it, look at the controller instead.
 
 ## Pair the bridge
 

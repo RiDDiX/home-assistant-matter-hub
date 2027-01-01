@@ -46,6 +46,7 @@ import { FabricList } from "../fabric/FabricList.tsx";
 import { copyText } from "../misc/copy-text.ts";
 import { useNotifications } from "../notifications/use-notifications.ts";
 import { PairingInstructions } from "./PairingInstructions.tsx";
+import { PairingRefusedAlert } from "./PairingRefusedAlert.tsx";
 
 // bigger hit area on touch screens only
 const touchTarget = { "@media (pointer: coarse)": { p: 1.25 } };
@@ -247,6 +248,8 @@ const PairingCard = ({ bridge }: { bridge: BridgeDataWithMetadata }) => {
               </Button>
             )}
           </Box>
+
+          <PairingRefusedAlert at={bridge.pairingRefusedAt} sx={{ mt: 2 }} />
 
           <PairingInstructions
             alreadyPaired={bridge.commissioning.isCommissioned}
@@ -585,6 +588,8 @@ const PairingDialog = ({
             </Tooltip>
           </Box>
         </Stack>
+
+        <PairingRefusedAlert at={bridge.pairingRefusedAt} sx={{ mt: 2 }} />
 
         <PairingInstructions alreadyPaired={false} />
 

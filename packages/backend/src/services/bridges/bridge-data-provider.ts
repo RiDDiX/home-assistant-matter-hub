@@ -98,6 +98,7 @@ export class BridgeDataProvider extends Service implements BridgeData {
     deviceCount: number,
     failedEntities: FailedEntity[] = [],
     exposedDeviceTypes: ExposedDeviceType[] = [],
+    pairingRefusedAt?: string,
   ) {
     const commissioning = serverNode.state.commissioning;
     const fabrics = commissioning ? values(commissioning.fabrics) : [];
@@ -141,6 +142,7 @@ export class BridgeDataProvider extends Service implements BridgeData {
       failedEntities: failedEntities.length > 0 ? failedEntities : undefined,
       controllerWarnings:
         controllerWarnings.length > 0 ? controllerWarnings : undefined,
+      pairingRefusedAt,
     };
   }
 }

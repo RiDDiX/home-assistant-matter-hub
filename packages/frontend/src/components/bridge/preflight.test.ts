@@ -27,6 +27,11 @@ const result: NetworkDiagnosticResult = {
       status: "warn",
       message: "No IPv6 addresses found",
     },
+    {
+      name: "global_ipv6",
+      status: "info",
+      message: "A global IPv6 address is announced",
+    },
   ],
   matterConfig: { boundInterface: "eth9", ipv4Enabled: false },
 };
@@ -56,6 +61,17 @@ describe("mapDiagnosticsToPreflightRows", () => {
     expect(ipv6?.remediation.addonOption).toBeUndefined();
     expect(ipv6?.remediation.docsUrl).toBe(connectivityDocsUrl);
   });
+});
+
+it("links missing host networking to its docs section", () => {
+  const [row] = mapDiagnosticsToPreflightRows({
+    ...result,
+    checks: [{ name: "host_networking", status: "warn", message: "m" }],
+  });
+  expect(row.remediation.docsUrl).toBe(
+    `${connectivityDocsUrl}#mdns-network-interface-binding`,
+  );
+  expect(row.remediation.addonOption).toBeUndefined();
 });
 
 describe("summarizeChecks", () => {

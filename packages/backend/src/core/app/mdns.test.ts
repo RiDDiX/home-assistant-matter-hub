@@ -106,6 +106,17 @@ describe("warnAboutAdvertising", () => {
     }
   });
 
+  // users and the docs search the log for these
+  it("keeps the wording of the log lines", () => {
+    host.routes = OTBR_ROUTE;
+    host.interfaces = { eth0: [addr("172.17.0.2"), addr("2001:db8::2")] };
+    expect(warnings(false)).toEqual([
+      "Matter mDNS is advertising a global IPv6 address that controllers may not reach on the LAN, so devices can show No Response (#361). If devices work, nothing to do; otherwise turn on mdns_strip_global_ipv6 (add-on) or --mdns-strip-global-ipv6 (container).",
+      'An OpenThread/OTBR interface (wpan/otbr) is present. OTBR adds a kernel route for fc00::/7 via wpan0 that can send replies to controllers on another ULA VLAN into the Thread mesh, so devices show offline (#388). If that matches, add a more specific route, see "OTBR route trap across ULA VLANs" in the connectivity guide.',
+      "Matter mDNS only finds Docker network addresses (eth0 (172.17.0.2)), so HAMH seems to run without host networking and controllers on the LAN cannot find it. Matter needs host networking or a macvlan address. If your LAN really uses 172.16.0.0/12, ignore this line.",
+    ]);
+  });
+
   it("warns a container that only has a Docker network address", () => {
     host.interfaces = { eth0: [addr("172.17.0.2"), addr("fe80::2")] };
     expect(warnings(false).some((l) => l.includes("host networking"))).toBe(

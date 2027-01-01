@@ -7,6 +7,7 @@ import ArrowDownwardIcon from "@mui/icons-material/ArrowDownward";
 import ArrowUpwardIcon from "@mui/icons-material/ArrowUpward";
 import CloseIcon from "@mui/icons-material/Close";
 import DevicesIcon from "@mui/icons-material/Devices";
+import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import WarningIcon from "@mui/icons-material/Warning";
 import Alert from "@mui/material/Alert";
@@ -54,6 +55,7 @@ import { safeStorage } from "../../safe-storage";
 import { loadBridges } from "../../state/bridges/bridge-actions";
 import { loadDevices } from "../../state/devices/device-actions";
 import { useAppDispatch, useAppSelector } from "../../state/hooks";
+import { EntityCheckDialog } from "./EntityCheckDialog";
 
 interface DeviceInfo {
   bridgeId: string;
@@ -99,6 +101,8 @@ export const DevicesPage = () => {
     safeStorage.set(PAGE_SIZE_KEY, size === 0 ? "all" : String(size));
     setPage(1);
   }, []);
+
+  const [checkOpen, setCheckOpen] = useState(false);
 
   // Entity Mapping Dialog state
   const [mappingDialogOpen, setMappingDialogOpen] = useState(false);
@@ -353,6 +357,14 @@ export const DevicesPage = () => {
     [dispatch, selectedMappingBridgeId, selectedEntityId, t],
   );
 
+  const handleCheckMapping = useCallback(
+    (entityId: string, bridgeId: string) => {
+      setCheckOpen(false);
+      handleEditMapping(entityId, bridgeId);
+    },
+    [handleEditMapping],
+  );
+
   if (isLoading) {
     return (
       <Box sx={{ display: "flex", justifyContent: "center", p: 4 }}>
@@ -374,6 +386,12 @@ export const DevicesPage = () => {
         <Typography variant="h5" component="h1" flexGrow={1}>
           {t("nav.devices")}
         </Typography>
+        <Button
+          startIcon={<HelpOutlineIcon />}
+          onClick={() => setCheckOpen(true)}
+        >
+          {t("entityCheck.title")}
+        </Button>
         <Button
           variant="outlined"
           startIcon={<RefreshIcon />}
@@ -717,8 +735,17 @@ export const DevicesPage = () => {
           <Typography variant="body2" color="text.secondary">
             {t("devices.noneFoundHint")}
           </Typography>
+          <Button sx={{ mt: 1 }} onClick={() => setCheckOpen(true)}>
+            {t("entityCheck.title")}
+          </Button>
         </Box>
       )}
+
+      <EntityCheckDialog
+        open={checkOpen}
+        onClose={() => setCheckOpen(false)}
+        onEditMapping={handleCheckMapping}
+      />
 
       {/* Entity Mapping Dialog */}
       <EntityMappingDialog

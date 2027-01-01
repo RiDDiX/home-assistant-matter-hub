@@ -1,8 +1,10 @@
-import type {
-  EntityMappingConfig,
-  EntityNames,
-  FailedEntity,
-  HomeAssistantDomain,
+import {
+  type EntityCheckVerdict,
+  type EntityMappingConfig,
+  type EntityNames,
+  type FailedEntity,
+  type HomeAssistantDomain,
+  MAX_SERVER_MODE_DEVICES,
 } from "@home-assistant-matter-hub/common";
 import type { Logger } from "@matter/general";
 import { Service } from "../../core/ioc/service.js";
@@ -38,16 +40,14 @@ import {
   type PendingRemoval,
   removalDue,
 } from "./bridge-endpoint-manager.js";
-import type { BridgeRegistry } from "./bridge-registry.js";
+import { type BridgeRegistry, NO_STATE_YET } from "./bridge-registry.js";
+import { explainEntity } from "./entity-check.js";
 import { EntityMappingSync, fingerprintChange } from "./entity-mapping-sync.js";
 import { IdentityResolver, identityKey } from "./identity-resolver.js";
 import {
   bumpConfigurationVersion,
   TopologyTracker,
 } from "./topology-tracker.js";
-
-// Hard cap so a wildcard matcher cannot mint dozens of root endpoints (#301).
-export const MAX_SERVER_MODE_DEVICES = 10;
 
 interface ManagedEndpoint {
   endpoint: EntityEndpoint;
@@ -114,6 +114,35 @@ export class ServerModeEndpointManager extends Service {
       entityId,
       this.getEntityMapping(entityId)?.customName,
     );
+  }
+
+  /** Whether an entity is mounted here, and if not, why. */
+  explainEntity(entityId: string): EntityCheckVerdict {
+    const verdict = explainEntity(entityId, {
+      registry: this.registry,
+      mappingOf: (id) => this.getEntityMapping(id),
+      endpoints: this.devices,
+      failedEntities: this.failedEntities,
+      claimedBy: this.claimantOf(entityId),
+      refreshDeferred: this.refreshDeferred,
+    });
+    // The node stands for the devices it has, anything else belongs on
+    // another bridge.
+    const primary = this.devices[0]?.entityId;
+    return primary && verdict.reason === "not_included"
+      ? { reason: "server_mode_occupied", device: { entityId: primary } }
+      : verdict;
+  }
+
+  // The entity that exposes this one through its mapped entities, e.g. the
+  // vacuum auto-claims its battery and mode selects.
+  private claimantOf(entityId: string): string | undefined {
+    return [...this.endpoints].find(
+      ([id, entry]) =>
+        id !== entityId &&
+        entry.doorPositionEntity !== entityId &&
+        entry.endpoint.mappedEntityIds.includes(entityId),
+    )?.[0];
   }
 
   /** All device endpoints, primary first. */
@@ -589,14 +618,7 @@ export class ServerModeEndpointManager extends Service {
 
         let existing = this.endpoints.get(entityId);
 
-        // already exposed through another endpoint's mapped entities
-        // (e.g. the vacuum auto-claims its battery and mode selects)
-        const claimedBy = [...this.endpoints.entries()].find(
-          ([id, entry]) =>
-            id !== entityId &&
-            entry.doorPositionEntity !== entityId &&
-            entry.endpoint.mappedEntityIds.includes(entityId),
-        );
+        const claimedBy = this.claimantOf(entityId);
         if (claimedBy) {
           // mounted standalone before the claim, e.g. a battery that was
           // unavailable when the vacuum was built (#498)
@@ -606,7 +628,7 @@ export class ServerModeEndpointManager extends Service {
           }
           this._failedEntities.push({
             entityId,
-            reason: `Already exposed through ${claimedBy[0]} on this node.`,
+            reason: `Already exposed through ${claimedBy} on this node.`,
           });
           continue;
         }
@@ -720,7 +742,7 @@ export class ServerModeEndpointManager extends Service {
               entityId,
               reason: hasState
                 ? "Failed to create endpoint - unsupported device type"
-                : "No state in Home Assistant yet",
+                : NO_STATE_YET,
             });
             continue;
           }

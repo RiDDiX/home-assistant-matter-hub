@@ -1,4 +1,7 @@
-import type { EntityNames } from "@home-assistant-matter-hub/common";
+import {
+  type EntityNames,
+  MAX_SERVER_MODE_DEVICES,
+} from "@home-assistant-matter-hub/common";
 import PreviewIcon from "@mui/icons-material/Preview";
 import RocketLaunchIcon from "@mui/icons-material/RocketLaunch";
 import WarningAmberIcon from "@mui/icons-material/WarningAmber";
@@ -27,6 +30,8 @@ interface FilterPreviewProps {
   // so the rows carry the names the cards show
   preferEntityAlias?: boolean;
   bridgeId?: string;
+  // swaps the hint to turn it on for its device limit
+  serverMode?: boolean;
 }
 
 interface PreviewResult {
@@ -85,6 +90,7 @@ export function FilterPreview({
   includeHiddenEntities,
   preferEntityAlias,
   bridgeId,
+  serverMode,
 }: FilterPreviewProps) {
   const { t } = useTranslation();
   const [loading, setLoading] = useState(false);
@@ -130,6 +136,7 @@ export function FilterPreview({
     } catch (e) {
       if (request === requestRef.current) {
         setError(e instanceof Error ? e.message : t("common.unknown"));
+        setResult(null);
       }
     } finally {
       if (request === requestRef.current) setLoading(false);
@@ -153,6 +160,9 @@ export function FilterPreview({
 
     const newJson = JSON.stringify({ ...filter, includeHiddenEntities });
     if (newJson === filterJsonRef.current) return;
+    // a request still running asked for the old filter
+    requestRef.current++;
+    filterJsonRef.current = "";
 
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
@@ -172,8 +182,15 @@ export function FilterPreview({
 
   const warnings: { text: string; vacuum?: boolean }[] = [];
   if (result) {
-    if (domainCounts.vacuum) {
+    if (domainCounts.vacuum && !serverMode) {
       warnings.push({ text: t("filterPreview.vacuumHint"), vacuum: true });
+    }
+    if (serverMode && result.total > MAX_SERVER_MODE_DEVICES) {
+      warnings.push({
+        text: t("filterPreview.serverModeLimit", {
+          max: MAX_SERVER_MODE_DEVICES,
+        }),
+      });
     }
     if (result.total > 50) {
       warnings.push({
@@ -228,6 +245,10 @@ export function FilterPreview({
                 />
               )}
             </Box>
+
+            <Typography variant="body2" color="text.secondary" gutterBottom>
+              {t("filterPreview.matchNote")}
+            </Typography>
 
             {warnings.length > 0 && (
               <Stack spacing={0.5} sx={{ mb: 1.5 }}>

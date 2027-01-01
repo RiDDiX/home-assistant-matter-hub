@@ -37,9 +37,12 @@ export function EntityAutocomplete({
   const [inputValue, setInputValue] = useState(value);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const initialValueRef = useRef(value);
+  const requestRef = useRef(0);
 
   const fetchEntities = useCallback(
     async (search: string) => {
+      // a slow answer for an older search must not replace the newer one
+      const request = ++requestRef.current;
       setLoading(true);
       try {
         const params = new URLSearchParams({ limit: "50" });
@@ -51,12 +54,12 @@ export function EntityAutocomplete({
         );
         if (response.ok) {
           const data = await response.json();
-          setOptions(data.entities ?? []);
+          if (request === requestRef.current) setOptions(data.entities ?? []);
         }
       } catch {
         // silently fail, user can still type manually
       } finally {
-        setLoading(false);
+        if (request === requestRef.current) setLoading(false);
       }
     },
     [domain],

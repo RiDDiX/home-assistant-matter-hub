@@ -1,6 +1,7 @@
 import type {
   BridgeFeatureFlags,
   CleanAreaRoom,
+  EntityCheckVerdict,
   EntityMappingConfig,
   EntityNames,
   HomeAssistantDeviceRegistry,
@@ -45,6 +46,8 @@ import {
   testMatchers,
   withinFilterBudget,
 } from "./matcher/matches-entity-filter.js";
+
+export const NO_STATE_YET = "No state in Home Assistant yet";
 
 // Battery marker inside a manager mapping fingerprint, a JSON tuple of
 // [mapping, batteryEntityId] so mapping text can never collide with it (#450).
@@ -1160,12 +1163,7 @@ export class BridgeRegistry {
   ) {
     // Filter first: a timeout leaves the current entity list and claims intact.
     let waitingForClass = false;
-    const filter = this.dataProvider.filter;
-    const couldDependOnClass = [...filter.include, ...filter.exclude].some(
-      ({ type }) =>
-        type === HomeAssistantMatcherType.DeviceClass ||
-        type === HomeAssistantMatcherType.AnyFieldRegex,
-    );
+    const couldDependOnClass = this.couldDependOnClass();
     const deviceClasses = new Map<string, FilterDeviceClass>();
     const grouped = new Map<string, TemperatureCompanions>();
     const claimed = new Set<string>();
@@ -1177,30 +1175,21 @@ export class BridgeRegistry {
     try {
       entities = withinFilterBudget(() => {
         const selected = pickBy(this.registry.entities, (entity) => {
-          const device = this.registry.devices[entity.device_id];
           const state = this.registry.states[entity.entity_id];
           const deviceClass = this.filterDeviceClass(entity, state);
           if (deviceClass) {
             deviceClasses.set(entity.entity_id, deviceClass);
           }
-
-          if (!this.isVisibleEntity(entity)) {
-            return false;
+          const leftOut = this.leftOutBy(
+            entity,
+            state,
+            deviceClass,
+            couldDependOnClass,
+          );
+          if (leftOut?.detail === NO_STATE_YET) {
+            waitingForClass ||= hasReservedEndpoint?.(entity) ?? false;
           }
-
-          // HA keeps device_class on unavailable states. Only a missing
-          // state leaves the class open.
-          if (couldDependOnClass && !deviceClass && !state) {
-            const matches = this.matchWithoutClass(filter, entity, device);
-            if (matches === undefined) {
-              waitingForClass ||= hasReservedEndpoint?.(entity) ?? false;
-              return false;
-            }
-            return matches;
-          }
-          return this.matchesFilter(filter, entity, device, {
-            attributes: { device_class: deviceClass?.value },
-          });
+          return leftOut === undefined;
         });
 
         const temperatures = values(selected).flatMap((entity) => {
@@ -1454,6 +1443,82 @@ export class BridgeRegistry {
     );
   }
 
+  private couldDependOnClass(): boolean {
+    const { include, exclude } = this.dataProvider.filter;
+    return [...include, ...exclude].some(
+      ({ type }) =>
+        type === HomeAssistantMatcherType.DeviceClass ||
+        type === HomeAssistantMatcherType.AnyFieldRegex,
+    );
+  }
+
+  // What keeps an entity out, undefined when the filter takes it.
+  private leftOutBy(
+    entity: HomeAssistantEntityRegistry,
+    state: HomeAssistantEntityState | undefined,
+    deviceClass: FilterDeviceClass | undefined,
+    couldDependOnClass: boolean,
+  ): EntityCheckVerdict | undefined {
+    return (
+      this.invisibleBy(entity) ??
+      this.filteredOutBy(entity, state, deviceClass, couldDependOnClass)
+    );
+  }
+
+  private invisibleBy(
+    entity: HomeAssistantEntityRegistry,
+  ): EntityCheckVerdict | undefined {
+    if (this.isVisibleEntity(entity)) return undefined;
+    return {
+      reason: entity.disabled_by != null ? "disabled_in_ha" : "hidden_in_ha",
+    };
+  }
+
+  private filteredOutBy(
+    entity: HomeAssistantEntityRegistry,
+    state: HomeAssistantEntityState | undefined,
+    deviceClass: FilterDeviceClass | undefined,
+    couldDependOnClass: boolean,
+  ): EntityCheckVerdict | undefined {
+    const filter = this.dataProvider.filter;
+    const device = this.registry.devices[entity.device_id];
+    // HA keeps device_class on unavailable states. Only a missing
+    // state leaves the class open.
+    if (couldDependOnClass && !deviceClass && !state) {
+      return this.rejectedWithoutClass(filter, entity, device);
+    }
+    return this.rejectedBy(filter, entity, device, {
+      attributes: { device_class: deviceClass?.value },
+    });
+  }
+
+  /**
+   * Why the bridge does not take an entity, from the gates refresh() runs.
+   * Undefined when it does, companions come in without a match of their own.
+   */
+  explainLeftOut(entityId: string): EntityCheckVerdict | undefined {
+    const entity = this.registry.entities[entityId];
+    if (!entity || this._entities[entityId]) return undefined;
+    const state = this.registry.states[entityId];
+    try {
+      const filtered = withinFilterBudget(() =>
+        this.filteredOutBy(
+          entity,
+          state,
+          this.filterDeviceClass(entity, state),
+          this.couldDependOnClass(),
+        ),
+      );
+      // A rule first: unhiding the entity would not bring it to this bridge.
+      return filtered && filtered.reason !== "failed"
+        ? filtered
+        : (this.invisibleBy(entity) ?? filtered);
+    } catch (e) {
+      if (!(e instanceof FilterTimeoutError)) throw e;
+      return { reason: "failed", detail: e.message };
+    }
+  }
+
   // Claim before endpoint creation, regardless of registry order.
   private preCalculateBatteryAssignments(
     mappingOf?: (entityId: string) => EntityMappingConfig | undefined,
@@ -1524,12 +1589,13 @@ export class BridgeRegistry {
     return undefined;
   }
 
-  // Undefined when the missing class could decide the outcome.
-  private matchWithoutClass(
+  // NO_STATE_YET when the missing class could decide the outcome.
+  private rejectedWithoutClass(
     filter: HomeAssistantFilter,
     entity: HomeAssistantEntityRegistry,
     device: HomeAssistantDeviceRegistry,
-  ): boolean | undefined {
+  ): EntityCheckVerdict | undefined {
+    const undecided = { reason: "failed", detail: NO_STATE_YET } as const;
     const rules = [...filter.include, ...filter.exclude].filter(
       ({ value }) => value != null,
     );
@@ -1537,28 +1603,25 @@ export class BridgeRegistry {
     if (
       rules.some(({ type }) => type === HomeAssistantMatcherType.AnyFieldRegex)
     ) {
-      return undefined;
+      return undecided;
     }
     // unlisted classes behave like no class for every exact class rule
     const classes = rules
       .filter(({ type }) => type === HomeAssistantMatcherType.DeviceClass)
       .map(({ value }) => value);
-    const outcomes = new Set(
-      [undefined, ...classes].map((device_class) =>
-        this.matchesFilter(filter, entity, device, {
-          attributes: { device_class },
-        }),
-      ),
+    const verdicts = [undefined, ...classes].map((device_class) =>
+      this.rejectedBy(filter, entity, device, { attributes: { device_class } }),
     );
-    return outcomes.size === 1 ? outcomes.has(true) : undefined;
+    const [first] = verdicts;
+    return verdicts.every((v) => !v === !first) ? first : undecided;
   }
 
-  private matchesFilter(
+  private rejectedBy(
     filter: HomeAssistantFilter,
     entity: HomeAssistantEntityRegistry,
     device: HomeAssistantDeviceRegistry,
     entityState?: Pick<HomeAssistantEntityState, "attributes">,
-  ) {
+  ): EntityCheckVerdict | undefined {
     const labels = this.registry.labels;
     if (
       filter.include.length > 0 &&
@@ -1571,15 +1634,12 @@ export class BridgeRegistry {
         labels,
       )
     ) {
-      return false;
+      return { reason: "not_included" };
     }
-    if (
-      filter.exclude.length > 0 &&
-      testMatchers(filter.exclude, device, entity, "any", entityState, labels)
-    ) {
-      return false;
-    }
-    return true;
+    const rule = filter.exclude.find((matcher) =>
+      testMatchers([matcher], device, entity, "any", entityState, labels),
+    );
+    return rule && { reason: "excluded", rule };
   }
 }
 

@@ -190,6 +190,12 @@ export class SessionSupervisor {
   // V2 shadow signals (#365): last command-class request per session, plus
   // rings of subscribe and delivery give-up times (newest WEDGE_RING_SIZE).
   private lastCommandImAt = new WeakMap<object, number>();
+  // Last invoke or write to a device per peer, for the health view. stop()
+  // keeps it, a bridge restart is no HAMH restart.
+  private peerCommands = new Map<
+    string,
+    { fabricIndex: number; peerNodeId: string; at: number }
+  >();
   private subscribeTimesMs = new WeakMap<object, number[]>();
   private giveUpTimesMs = new WeakMap<object, number[]>();
   private subscriptionStartedAt = new WeakMap<object, number>();
@@ -342,6 +348,11 @@ export class SessionSupervisor {
       peerAddress: string | null;
       lastSeenMsAgo: number;
     }>;
+    lastCommands: Array<{
+      fabricIndex: number;
+      peerNodeId: string;
+      lastCommandMsAgo: number;
+    }>;
   } {
     try {
       const sessionManager = this.server.env.get(SessionManager);
@@ -437,6 +448,7 @@ export class SessionSupervisor {
         totalSubscriptions,
         fabrics,
         ignoredPeers: this.ignoredPeerInfo(),
+        lastCommands: this.lastCommandInfo(),
       };
     } catch {
       return {
@@ -445,6 +457,7 @@ export class SessionSupervisor {
         totalSubscriptions: 0,
         fabrics: [],
         ignoredPeers: this.ignoredPeerInfo(),
+        lastCommands: this.lastCommandInfo(),
       };
     }
   }
@@ -459,6 +472,28 @@ export class SessionSupervisor {
       compressedFabricId: p.compressedFabricId,
       peerAddress: p.peerAddress,
       lastSeenMsAgo: now - p.lastSeenAt,
+    }));
+  }
+
+  // A removed fabric drops out here, a factory reset clears the fabric table
+  // without an event.
+  private lastCommandInfo() {
+    try {
+      const fabrics = this.server.env.maybeGet(FabricManager)?.fabrics;
+      if (fabrics) {
+        const live = new Set<number>(fabrics.map((f) => f.fabricIndex));
+        for (const [key, { fabricIndex }] of this.peerCommands) {
+          if (!live.has(fabricIndex)) this.peerCommands.delete(key);
+        }
+      }
+    } catch {
+      // FabricManager not yet available
+    }
+    const now = Time.nowUs;
+    return [...this.peerCommands.values()].map((c) => ({
+      fabricIndex: c.fabricIndex,
+      peerNodeId: c.peerNodeId,
+      lastCommandMsAgo: Math.round(now - c.at),
     }));
   }
 
@@ -779,7 +814,45 @@ export class SessionSupervisor {
       }
       return original(exchange, message);
     };
+    // onNewExchange has no decoded request yet, these two do
+    const { handleInvokeRequest, handleWriteRequest } = is;
+    is.handleInvokeRequest = (exchange, request, ...rest) => {
+      this.trackPeerCommand(exchange.session, () =>
+        request.invokeRequests.map((r) => r.commandPath.endpointId),
+      );
+      return handleInvokeRequest.call(is, exchange, request, ...rest);
+    };
+    is.handleWriteRequest = (exchange, request, ...rest) => {
+      this.trackPeerCommand(exchange.session, () =>
+        request.writeRequests.map((r) => r.path.endpointId),
+      );
+      return handleWriteRequest.call(is, exchange, request, ...rest);
+    };
     marked[imWrapMarker] = true;
+  }
+
+  // Pairing, fabric labels, ACLs and the rest of the administration address
+  // the root endpoint, devices never do. A group command names no endpoint.
+  private trackPeerCommand(
+    session: PeerSession & { peerNodeId: unknown },
+    endpoints: () => (number | undefined)[],
+  ) {
+    try {
+      const fabricIndex = session.fabric?.fabricIndex;
+      if (
+        typeof fabricIndex !== "number" ||
+        endpoints().every((endpoint) => endpoint === 0)
+      ) {
+        return;
+      }
+      this.peerCommands.set(peerKey(session), {
+        fabricIndex,
+        peerNodeId: String(session.peerNodeId),
+        at: Time.nowUs,
+      });
+    } catch (e) {
+      this.log.debug(`Command tracking failed: ${e}`);
+    }
   }
 
   // Apply the ignore list now and on every change (#565): close the sessions
@@ -1273,7 +1346,14 @@ export class SessionSupervisor {
     this.unwireFabricWarnings();
     try {
       const fabrics = this.server.env.get(FabricManager);
-      const onAdded = (fabric: { rootVendorId: number }) => {
+      const onAdded = (fabric: {
+        fabricIndex: number;
+        rootVendorId: number;
+      }) => {
+        // a new fabric can get the index of a removed one
+        for (const [key, { fabricIndex }] of this.peerCommands) {
+          if (fabricIndex === fabric.fabricIndex) this.peerCommands.delete(key);
+        }
         const port = this.dataProvider.port;
         if (alexaPairingPortProblem(fabric.rootVendorId, port)) {
           this.log.warn(

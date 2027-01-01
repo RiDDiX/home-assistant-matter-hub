@@ -1,5 +1,8 @@
 import {
   BridgeStatus,
+  type EntityCheckReason,
+  type EntityCheckRow,
+  type EntityCheckVerdict,
   type EntityNames,
   type ExposedDeviceType,
   type FailedEntity,
@@ -16,6 +19,7 @@ import {
   SessionManager,
 } from "@matter/main/protocol";
 import type { BetterLogger } from "../../core/app/logger.js";
+import type { PairingObserver } from "../../matter/attestation-warning.js";
 import { HomeAssistantEntityBehavior } from "../../matter/behaviors/home-assistant-entity-behavior.js";
 import { updateEntityState } from "../../matter/endpoints/update-entity-state.js";
 import {
@@ -64,8 +68,18 @@ let haWaitGaveUpBound = 0;
 // anyone, so a running bridge checks for that and reopens it
 export const COMMISSIONING_CHECK_MS = 10 * 60_000;
 
+// left over from the last run on a stopped bridge, the other answers of an
+// entity check come from the settings and hold either way
+const RUNNING_ONLY: readonly EntityCheckReason[] = [
+  "exposed",
+  "grouped",
+  "failed",
+  "unknown",
+];
+
 interface LifecycleEndpointManager {
   entityNames(entityId: string): EntityNames;
+  explainEntity(entityId: string): EntityCheckVerdict;
   readonly failedEntities: FailedEntity[];
   readonly refreshDeferred: boolean;
   readonly waitingForAllocatedEndpointState: boolean;
@@ -80,10 +94,11 @@ interface LifecycleEndpointManager {
  * guards added to one cannot be missing from the other again.
  */
 export abstract class BridgeBase<
-  S extends ServerNode & {
-    factoryReset(): Promise<void>;
-    eraseOnline?: () => Promise<void>;
-  },
+  S extends ServerNode &
+    PairingObserver & {
+      factoryReset(): Promise<void>;
+      eraseOnline?: () => Promise<void>;
+    },
   M extends LifecycleEndpointManager,
 > {
   protected readonly sessions: SessionSupervisor;
@@ -111,6 +126,8 @@ export abstract class BridgeBase<
   private startedFor?: symbol;
   private resetInFlight?: Promise<void>;
   private wakeHaWait?: () => void;
+  private pairingRefusedAt?: string;
+  private pairingClearedAt = 0;
 
   // Tracks the last synced state JSON per entity to avoid pushing unchanged states.
   // Key: entity_id, Value: JSON.stringify of entity.state
@@ -131,6 +148,12 @@ export abstract class BridgeBase<
       sessionMaxAgeHours,
     );
     server.eraseOnline = () => this.resetAfterLastFabric();
+    server.pairingRefused = (startedAt) => {
+      // reported late, a stop, reset or another pairing since then outdates it
+      if (startedAt <= this.pairingClearedAt) return;
+      this.setPairingRefused(new Date(startedAt).toISOString());
+    };
+    server.pairingCompleted = () => this.clearPairingRefused();
   }
 
   /** "Bridge" or "Server mode bridge", for status reasons and events. */
@@ -159,6 +182,7 @@ export abstract class BridgeBase<
       this.topLevelEndpoints().length,
       this.endpointManager.failedEntities,
       this.getExposedDeviceTypes(),
+      this.pairingRefusedAt,
     );
     return {
       ...data,
@@ -172,6 +196,25 @@ export abstract class BridgeBase<
   /** UI, device and area name of an entity (#589, #580), never for Matter. */
   entityNames(entityId: string): EntityNames {
     return this.endpointManager.entityNames(entityId);
+  }
+
+  /** Whether this bridge exposes an entity, and if not, why. */
+  checkEntity(entityId: string): EntityCheckRow {
+    const verdict = this.endpointManager.explainEntity(entityId);
+    const { device } = verdict;
+    return {
+      bridgeId: this.id,
+      bridgeName: this.dataProvider.name,
+      ...(this.status.code !== BridgeStatus.Running &&
+      RUNNING_ONLY.includes(verdict.reason)
+        ? { reason: "bridge_not_running" }
+        : {
+            ...verdict,
+            ...(device && {
+              device: { ...device, ...this.entityNames(device.entityId) },
+            }),
+          }),
+    };
   }
 
   /**
@@ -253,6 +296,21 @@ export abstract class BridgeBase<
   private setStatus(status: BridgeServerStatus) {
     this.status = status;
     this.onStatusChange?.();
+  }
+
+  private clearPairingRefused() {
+    this.pairingClearedAt = Date.now();
+    if (this.pairingRefusedAt) this.setPairingRefused(undefined);
+  }
+
+  private setPairingRefused(at: string | undefined) {
+    this.pairingRefusedAt = at;
+    // runs inside a pairing command or a timer, a throw would break those
+    try {
+      this.onStatusChange?.();
+    } catch (e) {
+      this.log.warn("Publishing the pairing notice failed:", e);
+    }
   }
 
   private get stopRequested() {
@@ -475,6 +533,8 @@ export abstract class BridgeBase<
   ): Promise<void> {
     this.stopRequest = Symbol();
     this.wakeHaWait?.();
+    // a pairing it cuts off was not refused by the controller
+    this.pairingClearedAt = Date.now();
     if (this.stopInFlight) {
       return this.stopInFlight;
     }
@@ -660,6 +720,7 @@ export abstract class BridgeBase<
     await stopping;
     try {
       await this.server.factoryReset();
+      this.clearPairingRefused();
       await beforeReset?.();
     } catch (e) {
       this.log.error(`${this.id}: factory reset failed:`, e);

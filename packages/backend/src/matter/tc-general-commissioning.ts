@@ -1,10 +1,12 @@
 import type { BridgeFeatureFlags } from "@home-assistant-matter-hub/common";
+import type { Endpoint } from "@matter/main";
 import { GeneralCommissioningServer } from "@matter/main/behaviors";
 import { GeneralCommissioning } from "@matter/main/clusters";
 import { ServerNode } from "@matter/main/node";
 import {
   AttestationWarningServer,
   commissioningAbandoned,
+  type PairingObserver,
   watchKey,
 } from "./attestation-warning.js";
 
@@ -16,6 +18,15 @@ export class FailsafeWatchCommissioningServer extends GeneralCommissioningServer
       commissioningAbandoned(watchKey(this));
     }
     return super.armFailSafe(request);
+  }
+
+  override async commissioningComplete() {
+    const response = await super.commissioningComplete();
+    if (response.errorCode === GeneralCommissioning.CommissioningError.Ok) {
+      const node: Endpoint & PairingObserver = this.endpoint;
+      node.pairingCompleted?.();
+    }
+    return response;
   }
 }
 

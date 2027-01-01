@@ -1,4 +1,7 @@
-import type { VacuumRoom } from "@home-assistant-matter-hub/common";
+import {
+  MAX_SERVER_MODE_DEVICES,
+  type VacuumRoom,
+} from "@home-assistant-matter-hub/common";
 import type { Logger } from "@matter/general";
 import {
   afterEach,
@@ -34,10 +37,7 @@ import { EntityIdentityStorage } from "../storage/entity-identity-storage.js";
 import type { EntityMappingStorage } from "../storage/entity-mapping-storage.js";
 import type { BridgeDataProvider } from "./bridge-data-provider.js";
 import type { BridgeRegistry } from "./bridge-registry.js";
-import {
-  MAX_SERVER_MODE_DEVICES,
-  ServerModeEndpointManager,
-} from "./server-mode-endpoint-manager.js";
+import { ServerModeEndpointManager } from "./server-mode-endpoint-manager.js";
 
 function fakeEndpoint(
   entityId: string,

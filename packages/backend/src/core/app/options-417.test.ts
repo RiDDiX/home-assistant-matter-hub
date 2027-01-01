@@ -31,6 +31,16 @@ describe("Options mDNS IPv4", () => {
   });
 });
 
+describe("Options mDNS global IPv6", () => {
+  it("mirrors mdns.stripGlobalIpv6 in the web API props", () => {
+    for (const mdnsStripGlobalIpv6 of [true, false]) {
+      const options = buildOptions({ mdnsStripGlobalIpv6 });
+      expect(options.mdns.stripGlobalIpv6).toBe(mdnsStripGlobalIpv6);
+      expect(options.webApi.mdnsStripGlobalIpv6).toBe(mdnsStripGlobalIpv6);
+    }
+  });
+});
+
 describe("Options HA message timeout", () => {
   it("falls back to the default for a timeout below one second or not a number", () => {
     for (const haMessageTimeout of [0, -5, Number.NaN, 999]) {

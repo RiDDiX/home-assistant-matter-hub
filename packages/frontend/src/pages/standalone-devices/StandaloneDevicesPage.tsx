@@ -3,6 +3,7 @@ import {
   type CreateBridgeRequest,
   HomeAssistantMatcherType,
   isServerModeBridge,
+  MAX_SERVER_MODE_DEVICES,
 } from "@home-assistant-matter-hub/common";
 import Add from "@mui/icons-material/Add";
 import DeleteOutline from "@mui/icons-material/DeleteOutline";
@@ -57,9 +58,6 @@ function deviceEntityLabel(bridge: BridgeDataWithMetadata): string | undefined {
 
 // exact entity ids only, so no wildcards and a strict shape per row
 const ENTITY_ID_SHAPE = /^[a-z0-9_]+\.[a-z0-9_]+$/;
-
-// keep in sync with MAX_SERVER_MODE_DEVICES in server-mode-endpoint-manager
-const MAX_DEVICES_PER_NODE = 10;
 
 interface EntityRow {
   key: number;
@@ -368,7 +366,7 @@ export const StandaloneDevicesPage = () => {
           <Button
             size="small"
             startIcon={<Add />}
-            disabled={entityRows.length >= MAX_DEVICES_PER_NODE}
+            disabled={entityRows.length >= MAX_SERVER_MODE_DEVICES}
             onClick={() => {
               rowKeyRef.current += 1;
               setEntityRows((rows) => [

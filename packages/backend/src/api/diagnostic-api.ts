@@ -298,6 +298,7 @@ export function diagnosticApi(
   mdnsInterface: string | undefined,
   mdnsIpv4: boolean,
   mappingStorage: Pick<EntityMappingStorage, "getMappingsForBridge">,
+  stripGlobalIpv6 = false,
 ): express.Router {
   const router = express.Router();
 
@@ -314,7 +315,11 @@ export function diagnosticApi(
     const memUsage = process.memoryUsage();
     const bridges = bridgeService.bridges;
     const haConnected = haClient.connection?.connected ?? false;
-    const network = await runDiagnostics(mdnsInterface, mdnsIpv4);
+    const network = await runDiagnostics(
+      mdnsInterface,
+      mdnsIpv4,
+      stripGlobalIpv6,
+    );
 
     const bridgeData = bridges.map((b) => b.data);
     const masks = new Map<string, string>();

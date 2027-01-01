@@ -1,4 +1,5 @@
 import {
+  type BridgeDataWithMetadata,
   type BridgeFeatureFlags,
   type BridgeIconType,
   type BridgeTemplate,
@@ -6,9 +7,9 @@ import {
   type ControllerProfile,
   type CreateBridgeRequest,
   controllerProfiles,
-  type HomeAssistantMatcher,
   HomeAssistantMatcherType,
   isServerModeBridge,
+  MAX_SERVER_MODE_DEVICES,
 } from "@home-assistant-matter-hub/common";
 import AddIcon from "@mui/icons-material/Add";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
@@ -16,6 +17,7 @@ import ArrowForwardIcon from "@mui/icons-material/ArrowForward";
 import CheckIcon from "@mui/icons-material/Check";
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
 import DevicesIcon from "@mui/icons-material/Devices";
+import QrCode2Icon from "@mui/icons-material/QrCode2";
 import SettingsIcon from "@mui/icons-material/Settings";
 import SmartToyIcon from "@mui/icons-material/SmartToy";
 import Alert from "@mui/material/Alert";
@@ -33,6 +35,10 @@ import DialogContent from "@mui/material/DialogContent";
 import DialogTitle from "@mui/material/DialogTitle";
 import FormControlLabel from "@mui/material/FormControlLabel";
 import Grid from "@mui/material/Grid";
+import List from "@mui/material/List";
+import ListItemButton from "@mui/material/ListItemButton";
+import ListItemIcon from "@mui/material/ListItemIcon";
+import ListItemText from "@mui/material/ListItemText";
 import Step from "@mui/material/Step";
 import StepLabel from "@mui/material/StepLabel";
 import Stepper from "@mui/material/Stepper";
@@ -45,16 +51,21 @@ import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import useMediaQuery from "@mui/material/useMediaQuery";
 import type { JSONSchema7 } from "json-schema";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
+import { Link, useNavigate } from "react-router";
 import { createBridge as apiCreateBridge } from "../../api/bridges.js";
 import { fetchLabels, type HomeAssistantLabel } from "../../api/labels.js";
+import { navigation } from "../../routes.tsx";
 import { BridgeTemplateSelector } from "./BridgeTemplateSelector.js";
 import { ControllerIcon } from "./ControllerIcon.tsx";
+import { FilterPreview } from "./FilterPreview.tsx";
+import { FilterValuePicker } from "./FilterValuePicker.tsx";
 import { LabelFilterField } from "./LabelFilterField.js";
 import { PreflightPanel } from "./PreflightPanel.js";
 import {
-  buildIncludeMatchers,
+  buildWizardFilter,
+  type PickedValues,
   type WizardFilterType,
 } from "./wizard-filter.js";
 
@@ -69,11 +80,9 @@ interface WizardBridge {
   port: number;
   serverMode: boolean;
   icon?: BridgeIconType;
-  filter: {
-    include: HomeAssistantMatcher[];
-    exclude: HomeAssistantMatcher[];
-  };
 }
+
+const nothingPicked: PickedValues = { domain: [], area: [], label: [] };
 
 const stepKeys = [
   "bridgeWizard.stepTemplate",
@@ -130,13 +139,15 @@ function useFlagLabel() {
 
 export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const flagLabel = useFlagLabel();
   const fullScreen = useMediaQuery((theme: Theme) =>
     theme.breakpoints.down("sm"),
   );
   const [activeStep, setActiveStep] = useState(0);
   const [loading, setLoading] = useState(false);
-  const [bridges, setBridges] = useState<WizardBridge[]>([]);
+  const [bridges, setBridges] = useState<BridgeDataWithMetadata[]>([]);
+  const [finished, setFinished] = useState(false);
   const [selectedTemplate, setSelectedTemplate] = useState<
     BridgeTemplate | undefined
   >();
@@ -144,7 +155,6 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
     name: "",
     port: 5540,
     serverMode: false,
-    filter: { include: [], exclude: [] },
   });
   const [useWildcard, setUseWildcard] = useState(true);
   const [entityPattern, setEntityPattern] = useState("*");
@@ -171,10 +181,32 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
     currentBridge.port >= 1 &&
     currentBridge.port <= 65535;
   const [filterType, setFilterType] = useState<WizardFilterType>("pattern");
-  const [labelValues, setLabelValues] = useState<string[]>([]);
+  const [picked, setPicked] = useState(nothingPicked);
   const [labels, setLabels] = useState<HomeAssistantLabel[]>([]);
   const [labelsLoading, setLabelsLoading] = useState(false);
   const [labelsLoaded, setLabelsLoaded] = useState(false);
+  // memoized, the preview asks again when it changes
+  const filter = useMemo(
+    () =>
+      buildWizardFilter({
+        template: selectedTemplate,
+        serverMode: serverModeActive,
+        filterType,
+        useWildcard,
+        entityPattern,
+        picked,
+        excludePattern,
+      }),
+    [
+      selectedTemplate,
+      serverModeActive,
+      filterType,
+      useWildcard,
+      entityPattern,
+      picked,
+      excludePattern,
+    ],
+  );
 
   const loadLabels = useCallback(async () => {
     setLabelsLoading(true);
@@ -190,14 +222,9 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
 
   const handleFilterTypeChange = (next: WizardFilterType) => {
     setFilterType(next);
-    if (next === "pattern") {
-      setUseWildcard(true);
-      if (!entityPattern) setEntityPattern("*");
-    } else {
-      setUseWildcard(false);
-      // leftover pattern text would leak into the domain/area matcher
-      setEntityPattern("");
-    }
+    // server mode filters by pattern, a leftover * would expose everything
+    setUseWildcard(next === "pattern");
+    setEntityPattern(next === "pattern" ? entityPattern || "*" : "");
     if (next === "label" && !labelsLoaded && !labelsLoading) {
       loadLabels();
     }
@@ -220,12 +247,12 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
       fetchNextPort();
       setActiveStep(0);
       setBridges([]);
+      setFinished(false);
       setSelectedTemplate(undefined);
       setCurrentBridge((prev) => ({
         name: "",
         port: Number.isNaN(prev.port) ? 5540 : prev.port,
         serverMode: false,
-        filter: { include: [], exclude: [] },
       }));
       setUseWildcard(true);
       setEntityPattern("*");
@@ -234,7 +261,7 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
       setSelectedController(undefined);
       setUserFlags({});
       setFilterType("pattern");
-      setLabelValues([]);
+      setPicked(nothingPicked);
       setLabels([]);
       setLabelsLoaded(false);
       setLabelsLoading(false);
@@ -250,7 +277,6 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
         name: template.name,
         serverMode: template.featureFlags?.serverMode ?? false,
         icon: template.icon,
-        filter: { ...template.filter },
       }));
       // Pre-fill entity pattern from template filter
       const includes = template.filter.include;
@@ -275,13 +301,12 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
         name: "",
         serverMode: false,
         icon: undefined,
-        filter: { include: [], exclude: [] },
       }));
       setUseWildcard(true);
       setEntityPattern("*");
       setExcludePattern("");
       setFilterType("pattern");
-      setLabelValues([]);
+      setPicked(nothingPicked);
     }
   }, []);
 
@@ -307,48 +332,17 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
       if (!portValid) return;
     }
     if (activeStep === 3) {
-      let includeMatchers: HomeAssistantMatcher[];
-      let excludeMatchers: HomeAssistantMatcher[];
-
-      if (selectedTemplate && !serverModeActive) {
-        // Use template filters directly
-        includeMatchers = [...selectedTemplate.filter.include];
-        excludeMatchers = [...selectedTemplate.filter.exclude];
-      } else {
-        // Server mode always filters by entity id, so it stays on pattern.
-        includeMatchers = buildIncludeMatchers({
-          filterType: serverModeActive ? "pattern" : filterType,
-          useWildcard,
-          entityPattern,
-          labelValues,
-        });
-        const excludePatterns = excludePattern
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean);
-        excludeMatchers = excludePatterns.map((pattern) => ({
-          type: HomeAssistantMatcherType.Pattern,
-          value: pattern,
-        }));
-        // an empty include list means include everything on the backend,
-        // never let that happen by accident
-        if (includeMatchers.length === 0) {
-          setError(
-            filterType === "label"
-              ? t("bridgeWizard.labelRequired")
-              : t("bridgeWizard.filterRequired"),
-          );
-          return;
-        }
+      // an empty include list means include everything on the backend,
+      // never let that happen by accident
+      if (filter.include.length === 0) {
+        setError(
+          filterType === "label" && !serverModeActive
+            ? t("bridgeWizard.labelRequired")
+            : t("bridgeWizard.filterRequired"),
+        );
+        return;
       }
-
-      setCurrentBridge((prev) => ({
-        ...prev,
-        filter: {
-          include: includeMatchers,
-          exclude: excludeMatchers,
-        },
-      }));
+      setError(null);
     }
     setActiveStep((prev) => prev + 1);
   };
@@ -360,10 +354,11 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
 
   const handleAddAnother = async () => {
     // stay on the review step so the error stays visible
-    if (!(await createBridgeAsync())) {
+    const created = await createBridgeAsync();
+    if (!created) {
       return;
     }
-    setBridges((prev) => [...prev, currentBridge]);
+    setBridges((prev) => [...prev, created]);
     setSelectedTemplate(undefined);
     setSelectedController(undefined);
     setUserFlags({});
@@ -371,7 +366,6 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
       name: "",
       port: prev.port,
       serverMode: false,
-      filter: { include: [], exclude: [] },
     }));
     fetchNextPort();
     setActiveStep(0);
@@ -379,7 +373,7 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
     setEntityPattern("*");
     setExcludePattern("");
     setFilterType("pattern");
-    setLabelValues([]);
+    setPicked(nothingPicked);
   };
 
   const createBridgeAsync = async () => {
@@ -394,26 +388,40 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
       const request: CreateBridgeRequest = {
         name: currentBridge.name,
         port: currentBridge.port,
-        filter: currentBridge.filter,
+        filter,
         featureFlags: hasFlags ? flags : undefined,
         icon: currentBridge.icon,
       };
-      await apiCreateBridge(request);
-      return true;
+      return await apiCreateBridge(request);
     } catch (e) {
       setError(e instanceof Error ? e.message : t("bridgeWizard.createFailed"));
-      return false;
+      return undefined;
     } finally {
       setLoading(false);
     }
   };
 
   const handleComplete = async () => {
-    const success = await createBridgeAsync();
-    if (success) {
-      onComplete();
+    const created = await createBridgeAsync();
+    if (!created) return;
+    onComplete();
+    if (bridges.length === 0) {
       onClose();
+      navigate(navigation.bridge(created.id));
+      return;
     }
+    setBridges((prev) => [...prev, created]);
+    setFinished(true);
+  };
+
+  const handleCancel = () => {
+    if (bridges.length === 0) {
+      onClose();
+      return;
+    }
+    // the bridges from "Add another" exist already and still need pairing
+    onComplete();
+    setFinished(true);
   };
 
   const renderTemplateStep = () => (
@@ -525,6 +533,7 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
         }
         margin="normal"
         placeholder={t("bridgeWizard.namePlaceholder")}
+        slotProps={{ htmlInput: { maxLength: 32 } }}
         error={!!error}
         helperText={error}
       />
@@ -573,15 +582,11 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
       {bridges.length > 0 && (
         <Box sx={{ mt: 2 }}>
           <Typography variant="subtitle2" color="text.secondary">
-            {t("bridgeWizard.bridgesToCreate", { count: bridges.length })}:
+            {t("bridgeWizard.bridgesCreated", { count: bridges.length })}:
           </Typography>
           <Box display="flex" gap={1} flexWrap="wrap" mt={1}>
             {bridges.map((b) => (
-              <Chip
-                key={b.port}
-                label={`${b.name} (:${b.port})`}
-                size="small"
-              />
+              <Chip key={b.id} label={`${b.name} (:${b.port})`} size="small" />
             ))}
           </Box>
         </Box>
@@ -602,6 +607,7 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
         <Alert severity="warning" sx={{ mt: 1, mb: 1 }}>
           <Trans
             i18nKey="bridgeWizard.serverModeFilterWarning"
+            values={{ max: MAX_SERVER_MODE_DEVICES }}
             components={{ code: <code /> }}
           />
         </Alert>
@@ -644,9 +650,20 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
         <LabelFilterField
           labels={labels}
           loading={labelsLoading}
-          value={labelValues}
-          onChange={setLabelValues}
+          value={picked.label}
+          onChange={(label) => setPicked((prev) => ({ ...prev, label }))}
           onSwitchType={handleFilterTypeChange}
+        />
+      ) : !selectedTemplate &&
+        !serverModeActive &&
+        (filterType === "area" || filterType === "domain") ? (
+        <FilterValuePicker
+          key={filterType}
+          type={filterType}
+          value={picked[filterType]}
+          onChange={(ids) =>
+            setPicked((prev) => ({ ...prev, [filterType]: ids }))
+          }
         />
       ) : (
         <TextField
@@ -654,13 +671,9 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
           label={
             serverModeActive
               ? t("bridgeWizard.entityId")
-              : filterType === "domain"
-                ? t("labels.domains")
-                : filterType === "area"
-                  ? t("labels.areasSection")
-                  : useWildcard && !selectedTemplate
-                    ? t("bridgeWizard.includePattern")
-                    : t("bridgeWizard.entityFilters")
+              : useWildcard && !selectedTemplate
+                ? t("bridgeWizard.includePattern")
+                : t("bridgeWizard.entityFilters")
           }
           value={
             selectedTemplate && !serverModeActive
@@ -672,26 +685,18 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
           onChange={(e) => setEntityPattern(e.target.value)}
           margin="normal"
           placeholder={
-            filterType === "domain"
-              ? "light, switch, sensor"
-              : filterType === "area"
-                ? "living_room, kitchen"
-                : useWildcard
-                  ? "* or light.*, switch.*"
-                  : "light.living_room, switch.kitchen"
+            useWildcard
+              ? "* or light.*, switch.*"
+              : "light.living_room, switch.kitchen"
           }
           helperText={
             serverModeActive
               ? t("bridgeWizard.serverModeEntityHint")
               : selectedTemplate
                 ? t("bridgeWizard.templatePreConfigured")
-                : filterType === "domain"
-                  ? t("bridgeWizard.domainHint")
-                  : filterType === "area"
-                    ? t("bridgeWizard.areaHint")
-                    : useWildcard
-                      ? t("bridgeWizard.wildcardHint")
-                      : t("bridgeWizard.commaHint")
+                : useWildcard
+                  ? t("bridgeWizard.wildcardHint")
+                  : t("bridgeWizard.commaHint")
           }
           disabled={!!selectedTemplate && !serverModeActive}
         />
@@ -706,6 +711,11 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
           placeholder="sensor.*, binary_sensor.*"
           helperText={t("bridgeWizard.excludeHelperText")}
         />
+      )}
+      {error && filter.include.length === 0 && (
+        <Alert severity="error" sx={{ mt: 1 }}>
+          {error}
+        </Alert>
       )}
     </Box>
   );
@@ -801,12 +811,9 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
             )}
             <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
               {t("bridgeWizard.reviewInclude", {
-                value:
-                  currentBridge.filter.include.length > 0
-                    ? currentBridge.filter.include
-                        .map((m) => `${m.type}:${m.value}`)
-                        .join(", ")
-                    : entityPattern || "*",
+                value: filter.include
+                  .map((m) => `${m.type}:${m.value}`)
+                  .join(", "),
               })}
             </Typography>
             {error && (
@@ -814,15 +821,10 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
                 {error}
               </Typography>
             )}
-            {(excludePattern || currentBridge.filter.exclude.length > 0) && (
+            {filter.exclude.length > 0 && (
               <Typography variant="body2" color="text.secondary">
                 {t("bridgeWizard.reviewExclude", {
-                  value:
-                    currentBridge.filter.exclude.length > 0
-                      ? currentBridge.filter.exclude
-                          .map((m) => m.value)
-                          .join(", ")
-                      : excludePattern,
+                  value: filter.exclude.map((m) => m.value).join(", "),
                 })}
               </Typography>
             )}
@@ -843,12 +845,54 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
     );
   };
 
+  if (finished) {
+    return (
+      <Dialog
+        open={open}
+        onClose={(_, reason) => {
+          if (reason !== "backdropClick") onClose();
+        }}
+        maxWidth="md"
+        fullWidth
+        fullScreen={fullScreen}
+      >
+        <DialogTitle>
+          {t("bridgeWizard.bridgesCreated", { count: bridges.length })}
+        </DialogTitle>
+        <DialogContent>
+          <Typography variant="body1">{t("bridgeWizard.pairEach")}</Typography>
+          <List component="div">
+            {bridges.map((b) => (
+              <ListItemButton
+                key={b.id}
+                component={Link}
+                to={navigation.bridge(b.id)}
+                onClick={onClose}
+              >
+                <ListItemIcon>
+                  <QrCode2Icon />
+                </ListItemIcon>
+                <ListItemText
+                  primary={b.name}
+                  secondary={t("bridgeWizard.openPairing")}
+                />
+              </ListItemButton>
+            ))}
+          </List>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={onClose}>{t("common.close")}</Button>
+        </DialogActions>
+      </Dialog>
+    );
+  }
+
   return (
     <Dialog
       open={open}
       onClose={(_, reason) => {
         // a stray click outside must not throw away the entered setup
-        if (reason !== "backdropClick" && !loading) onClose();
+        if (reason !== "backdropClick" && !loading) handleCancel();
       }}
       maxWidth="md"
       fullWidth
@@ -883,12 +927,23 @@ export function BridgeWizard({ open, onClose, onComplete }: BridgeWizardProps) {
         {activeStep === 3 && renderStep1()}
         {activeStep === 4 && renderFeatureFlagsStep()}
         {activeStep === 5 && renderStep2()}
+        {/* stays mounted from the filter to the review step, so the review
+            does not ask for the same list again */}
+        {activeStep >= 3 && filter.include.length > 0 && (
+          <Box sx={{ display: activeStep === 4 ? "none" : "block" }}>
+            <FilterPreview
+              filter={filter}
+              includeHiddenEntities={featureFlags.includeHiddenEntities}
+              serverMode={serverModeActive}
+            />
+          </Box>
+        )}
       </DialogContent>
       <DialogActions
         disableSpacing
         sx={{ px: 3, pb: 2, flexWrap: "wrap", gap: 1 }}
       >
-        <Button onClick={onClose} disabled={loading}>
+        <Button onClick={handleCancel} disabled={loading}>
           {t("common.cancel")}
         </Button>
         <Box sx={{ flex: 1 }} />

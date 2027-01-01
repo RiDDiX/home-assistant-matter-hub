@@ -1,5 +1,5 @@
 import { Logger } from "@matter/general";
-import type { Behavior } from "@matter/main";
+import type { Behavior, Endpoint } from "@matter/main";
 import { OperationalCredentialsServer } from "@matter/main/behaviors";
 import type { OperationalCredentials } from "@matter/main/clusters";
 
@@ -39,6 +39,13 @@ export function commissioningAbandoned(key: string) {
   csrArrived(key)?.onMissing();
 }
 
+/** Set by the bridge on its node, like eraseOnline. */
+export interface PairingObserver {
+  /** startedAt is the attestation step, the report comes up to CSR_GRACE_MS later. */
+  pairingRefused?: (startedAt: number) => void;
+  pairingCompleted?: () => void;
+}
+
 // One watch per commissioning attempt, not per bridge: two controllers can
 // sit in the failsafe at once and would otherwise share a timer.
 export function watchKey({ endpoint, context }: Behavior): string {
@@ -57,13 +64,15 @@ export class AttestationWarningServer extends OperationalCredentialsServer {
     request: OperationalCredentials.AttestationRequest,
   ) {
     const response = await super.attestationRequest(request);
-    // the timer outlives this transaction, so keep only the id
-    const bridgeId = this.endpoint.id;
-    watchForCsr(watchKey(this), () =>
+    // the timer outlives this transaction, so keep only the node
+    const node: Endpoint & PairingObserver = this.endpoint;
+    const startedAt = Date.now();
+    watchForCsr(watchKey(this), () => {
       logger.warn(
-        `Bridge ${bridgeId}: The controller stopped after the attestation step and never sent a CSRRequest. A controller that refuses the device attestation stops exactly here, this bridge serves the matter.js development attestation (test vendor 0xFFF1, Matter Test PAA, certification type "test") and controllers that only pair with CSA certified products reject it. A cancelled pairing looks the same in the log. See https://riddix.github.io/home-assistant-matter-hub/guides/connectivity-issues#controllers-that-only-pair-with-csa-certified-products`,
-      ),
-    );
+        `Bridge ${node.id}: The controller stopped after the attestation step and never sent a CSRRequest. A controller that refuses the device attestation stops exactly here, this bridge serves the matter.js development attestation (test vendor 0xFFF1, Matter Test PAA, certification type "test") and controllers that only pair with CSA certified products reject it. A cancelled pairing looks the same in the log. See https://riddix.github.io/home-assistant-matter-hub/guides/connectivity-issues#controllers-that-only-pair-with-csa-certified-products`,
+      );
+      node.pairingRefused?.(startedAt);
+    });
     return response;
   }
 

@@ -1,7 +1,7 @@
 // Pure helpers for the wizard network preflight. Kept free of React so the
 // diagnostics -> rows mapping stays easy to unit test.
 
-export type CheckStatus = "pass" | "warn" | "fail";
+export type CheckStatus = "pass" | "info" | "warn" | "fail";
 
 export interface NetworkDiagnosticCheck {
   name: string;
@@ -64,6 +64,11 @@ const optionByCheck: Record<
   },
 };
 
+// Section of the connectivity guide, for checks no start option can fix.
+const docsSectionByCheck: Record<string, string> = {
+  host_networking: "#mdns-network-interface-binding",
+};
+
 export interface PreflightSummary {
   pass: number;
   warn: number;
@@ -75,7 +80,7 @@ export function summarizeChecks(
 ): PreflightSummary {
   const summary: PreflightSummary = { pass: 0, warn: 0, fail: 0 };
   for (const check of result.checks) {
-    summary[check.status] += 1;
+    if (check.status !== "info") summary[check.status] += 1;
   }
   return summary;
 }
@@ -86,7 +91,7 @@ export function mapDiagnosticsToPreflightRows(
   result: NetworkDiagnosticResult,
 ): PreflightRow[] {
   return result.checks
-    .filter((check) => check.status !== "pass")
+    .filter((check) => check.status === "warn" || check.status === "fail")
     .map((check) => {
       const option = optionByCheck[check.name];
       return {
@@ -97,7 +102,7 @@ export function mapDiagnosticsToPreflightRows(
         remediation: {
           addonOption: option?.addonOption,
           containerFlag: option?.containerFlag,
-          docsUrl: connectivityDocsUrl,
+          docsUrl: `${connectivityDocsUrl}${docsSectionByCheck[check.name] ?? ""}`,
         },
       };
     });

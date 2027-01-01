@@ -11,20 +11,31 @@ import Stack from "@mui/material/Stack";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { useTranslation } from "react-i18next";
+import { ageParts } from "../../time.ts";
 import { getVendorName } from "../fabric/vendor-names.ts";
 import {
   type ControllerSessionInput,
   type FabricController,
   type FabricInput,
   type IgnoredPeerInput,
+  type LastCommandInput,
+  newestCommandMsAgo,
   summarizeFabricControllers,
   summarizeFabricHealth,
 } from "./fabric-health.ts";
+
+const lastCommandKeys = {
+  s: "health.lastCommandSeconds",
+  m: "health.lastCommandMinutes",
+  h: "health.lastCommandHours",
+  d: "health.lastCommandDays",
+};
 
 export function FabricHealthCard({
   fabrics,
   sessions,
   ignoredPeers = [],
+  lastCommands = [],
   ignoreList,
   onIgnore,
   onUnignore,
@@ -33,6 +44,7 @@ export function FabricHealthCard({
   fabrics: FabricInput[];
   sessions: ControllerSessionInput[];
   ignoredPeers?: IgnoredPeerInput[];
+  lastCommands?: LastCommandInput[];
   // the controller list (#565) shows once the ignore list is known
   ignoreList?: IgnoredController[];
   onIgnore?: (controller: FabricController) => void;
@@ -45,6 +57,11 @@ export function FabricHealthCard({
   if (rows.length === 0) {
     return null;
   }
+  const commandText = (msAgo: number | null) => {
+    if (msAgo === null) return t("health.noCommand");
+    const { unit, count } = ageParts(msAgo);
+    return t(lastCommandKeys[unit], { count });
+  };
   return (
     <Card variant="outlined">
       <CardContent>
@@ -77,6 +94,14 @@ export function FabricHealthCard({
                   ignoreList,
                 )
               : [];
+            const commandMsAgo = newestCommandMsAgo(
+              lastCommands,
+              f.fabricIndex,
+            );
+            // what an ignored controller sends does reach HAMH
+            const turnsAway = ignoredPeers.some(
+              (p) => p.fabricIndex === f.fabricIndex,
+            );
             return (
               <Box key={f.fabricIndex}>
                 <Box display="flex" alignItems="center" flexWrap="wrap" gap={1}>
@@ -100,6 +125,18 @@ export function FabricHealthCard({
                     {scopeText ? ` | ${scopeText}` : ""}
                   </Typography>
                 </Box>
+                <Typography variant="body2" sx={{ mt: 0.5 }}>
+                  {commandText(commandMsAgo)}
+                </Typography>
+                {commandMsAgo === null && !turnsAway && (
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    display="block"
+                  >
+                    {t("health.noCommandHint")}
+                  </Typography>
+                )}
                 {controllers.length > 0 && (
                   <Stack spacing={0.25} sx={{ pl: 1, mt: 0.5 }}>
                     {controllers.map((c) => (
@@ -116,7 +153,13 @@ export function FabricHealthCard({
                           {c.peerAddress ? ` | ${c.peerAddress}` : ""}
                           {c.ignored
                             ? ""
-                            : ` | ${t("health.subscriptions")}: ${c.subscriptions}`}
+                            : ` | ${t("health.subscriptions")}: ${c.subscriptions} | ${commandText(
+                                newestCommandMsAgo(
+                                  lastCommands,
+                                  f.fabricIndex,
+                                  c.nodeId,
+                                ),
+                              )}`}
                         </Typography>
                         {c.ignored ? (
                           <>

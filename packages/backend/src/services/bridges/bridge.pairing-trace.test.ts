@@ -111,6 +111,8 @@ it("logs commissioning Reads at debug and restores the level after", async () =>
   });
 
   expect(lines.some((l) => l.includes("Read «"))).toBe(true);
+  // the pairing and the fabric label write after it are no device commands
+  expect(bridge.getSessionInfo().lastCommands).toEqual([]);
   await vi.waitFor(() =>
     expect("InteractionServer" in Logger.facilityLevels).toBe(false),
   );

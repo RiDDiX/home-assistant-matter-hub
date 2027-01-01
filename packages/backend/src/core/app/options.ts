@@ -113,6 +113,7 @@ export class Options {
       auth,
       mdnsInterface: notEmpty(this.startOptions.mdnsNetworkInterface),
       mdnsIpv4: !this.startOptions.mdnsDisableIpv4,
+      mdnsStripGlobalIpv6: this.startOptions.mdnsStripGlobalIpv6 ?? false,
     };
   }
 

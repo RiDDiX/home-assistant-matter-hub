@@ -1,17 +1,29 @@
 import * as net from "node:net";
 import type * as os from "node:os";
+import express from "express";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type NetworkDiagnosticCheck,
+  networkDiagnosticApi,
   runDiagnostics,
 } from "./network-diagnostic-api.js";
 
 let fakeInterfaces: ReturnType<typeof os.networkInterfaces> | undefined;
+let fakeRoutes = "";
 
 vi.mock("node:os", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:os")>();
   const networkInterfaces = () => fakeInterfaces ?? real.networkInterfaces();
   return { ...real, networkInterfaces };
+});
+
+vi.mock("node:fs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs")>();
+  const readFileSync = (...args: Parameters<typeof real.readFileSync>) =>
+    args[0] === "/proc/net/ipv6_route"
+      ? fakeRoutes
+      : real.readFileSync(...args);
+  return { ...real, readFileSync };
 });
 
 function addr(address: string): os.NetworkInterfaceInfo {
@@ -33,6 +45,7 @@ let listener: net.Server | undefined;
 
 afterEach(async () => {
   fakeInterfaces = undefined;
+  fakeRoutes = "";
   if (listener) {
     await new Promise<void>((resolve) => listener?.close(() => resolve()));
     listener = undefined;
@@ -152,5 +165,68 @@ describe("network diagnostics interfaces", () => {
         (c) => c.status !== "pass" && c.name !== "port_80_in_use",
       ),
     ).toEqual([]);
+  });
+});
+
+describe("network diagnostics checks shared with the startup log", () => {
+  const find = async (
+    name: string,
+    mdnsInterface?: string,
+    stripGlobalIpv6?: boolean,
+  ) =>
+    (await runDiagnostics(mdnsInterface, true, stripGlobalIpv6)).checks.find(
+      (c) => c.name === name,
+    );
+
+  it("reports a global IPv6 as information, not as a warning", async () => {
+    fakeInterfaces = { eth0: [addr("127.0.0.1"), addr("2001:db8::10")] };
+    expect((await find("global_ipv6"))?.status).toBe("info");
+    expect(await find("global_ipv6", undefined, true)).toBeUndefined();
+
+    fakeInterfaces = { eth0: [addr("127.0.0.1"), addr("fd10::10")] };
+    expect(await find("global_ipv6")).toBeUndefined();
+  });
+
+  it("names the OTBR route only when the kernel has it", async () => {
+    fakeInterfaces = { eth0: [addr("127.0.0.1"), addr("fd10::10")] };
+    expect(await find("otbr_route")).toBeUndefined();
+
+    fakeRoutes =
+      "fc000000000000000000000000000000 07 00000000000000000000000000000000 00 00000000000000000000000000000000 00000400 00000001 00000000 00000001    wpan0";
+    expect((await find("otbr_route"))?.status).toBe("info");
+  });
+
+  it("warns a container without host networking", async () => {
+    fakeInterfaces = { eth0: [addr("172.17.0.2"), addr("fe80::2")] };
+    const check = await find("host_networking");
+    expect(check?.status).toBe("warn");
+    expect(check?.detail).toContain("eth0 (172.17.0.2)");
+    expect(await find("host_networking", "eth0")).toBeUndefined();
+
+    fakeInterfaces = {
+      eth0: [addr("127.0.0.1")],
+      docker0: [addr("172.17.0.1")],
+    };
+    expect(await find("host_networking")).toBeUndefined();
+  });
+
+  it("hands the strip option through the router", async () => {
+    fakeInterfaces = { eth0: [addr("127.0.0.1"), addr("2001:db8::10")] };
+    const names = async (stripGlobalIpv6: boolean) => {
+      const server = express()
+        .use(networkDiagnosticApi(undefined, true, stripGlobalIpv6))
+        .listen(0, "127.0.0.1");
+      await new Promise<void>((r) => server.once("listening", r));
+      try {
+        const { port } = server.address() as net.AddressInfo;
+        const res = await fetch(`http://127.0.0.1:${port}/`);
+        const body = (await res.json()) as { checks: NetworkDiagnosticCheck[] };
+        return body.checks.map((c) => c.name);
+      } finally {
+        await new Promise<void>((r) => server.close(() => r()));
+      }
+    };
+    expect(await names(false)).toContain("global_ipv6");
+    expect(await names(true)).not.toContain("global_ipv6");
   });
 });
