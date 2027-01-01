@@ -61,6 +61,8 @@ Returns basic health status.
 
 Returns detailed health including per-bridge info, fabric details, failed-entity diagnostics, and recovery status with recent attempts.
 
+Since v2.3.0-alpha.1068, `connectivity.lastCommands` of a bridge lists when each controller last sent a command to a device (`fabricIndex`, `peerNodeId`, `lastCommandMsAgo`), reads and pairing do not count. `pairingRefusedAt` is the time of the last pairing that stopped after the certificate check, a completed pairing or a factory reset clears it. Both are empty again after a restart of HAMH.
+
 ### GET /api/health/live
 
 Kubernetes liveness probe. Returns `200 OK`.
@@ -202,6 +204,10 @@ Get the next available port for a new bridge.
 ### POST /api/matter/filter-preview
 
 Preview which entities match a filter.
+
+### GET /api/matter/entity-check/:entityId
+
+Since v2.3.0-alpha.1068. Tells for every bridge whether it exposes an entity, and if not, why. `bridges` has one row per bridge with a `reason`: `exposed`, `bridge_not_running`, `disabled_in_ha`, `hidden_in_ha`, `not_included`, `excluded` (with the `rule`), `mapping_disabled`, `grouped` or `server_mode_occupied` (with the other `device` if known), `failed` (with a `detail` text), `unsupported` or `unknown`. Returns `404` if Home Assistant has no such entity.
 
 ### GET /api/matter/labels
 
@@ -729,7 +735,7 @@ Base path: `/api/network`
 
 ### GET /api/network
 
-Returns the network interfaces, the mDNS settings (`matterConfig`) and `checks` with a `status` of `pass`, `warn` or `fail`. The checks cover the interfaces, IPv6 and IPv4, the mDNS settings and whether port 80 is in use.
+Returns the network interfaces, the mDNS settings (`matterConfig`) and `checks` with a `status` of `pass`, `info`, `warn` or `fail`. `info` exists since v2.3.0-alpha.1068 and is no problem, for example a global IPv6 address that is announced. The checks cover the interfaces, IPv6 and IPv4, the mDNS settings, whether port 80 is in use, missing host networking and an OpenThread border router route.
 
 ---
 
