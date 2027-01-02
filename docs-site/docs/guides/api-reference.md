@@ -439,7 +439,9 @@ Download a backup ZIP with bridge configurations and entity mappings.
 
 ### POST /api/backup/restore/preview
 
-Preview a backup restore. Upload as `multipart/form-data` with `file` field.
+Preview a backup restore. Upload as `multipart/form-data` with `file` field. Nothing is changed.
+
+Since v2.3.0-alpha.1069 each bridge of a full backup has `savedDevices`, which compares its devices with the entities of this Home Assistant: `total` is the number of saved devices whose entity has a unique ID, `missing` lists the entity IDs of those without a matching entity here. The field is left out if the backup has no such device for the bridge, cannot be read there or lists more than 100 bridges, and while no entities are loaded from Home Assistant.
 
 ### POST /api/backup/restore
 

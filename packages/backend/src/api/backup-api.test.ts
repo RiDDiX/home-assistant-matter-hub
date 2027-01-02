@@ -22,6 +22,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { FilePluginStorage } from "../plugins/plugin-storage.js";
 import type { BackupService } from "../services/backup/backup-service.js";
 import type { BridgeService } from "../services/bridges/bridge-service.js";
+import type { HomeAssistantRegistry } from "../services/home-assistant/home-assistant-registry.js";
 import type { AppSettingsStorage } from "../services/storage/app-settings-storage.js";
 import { AppStorage } from "../services/storage/app-storage.js";
 import type { BridgeStorage } from "../services/storage/bridge-storage.js";
@@ -70,6 +71,7 @@ const mappingStorage = {
 const noIdentities = {
   flush: async () => {},
 } as unknown as EntityIdentityStorage;
+const noEntities = { entities: {} } as unknown as HomeAssistantRegistry;
 
 async function withRouter(
   fn: (base: string) => Promise<void>,
@@ -78,6 +80,7 @@ async function withRouter(
   storage = bridgeStorage,
   storageLocation = dir,
   identityStorage = noIdentities,
+  haRegistry = noEntities,
 ): Promise<void> {
   const app = express();
   app.use(express.json());
@@ -91,6 +94,7 @@ async function withRouter(
       settingsStorage,
       bridgeService,
       identityStorage,
+      haRegistry,
     ),
   );
   const server = app.listen(0);
@@ -257,6 +261,7 @@ describe("mapping restore keeps every field", () => {
         {} as unknown as AppSettingsStorage,
         noBridges,
         noIdentities,
+        noEntities,
       ),
     );
     const server = app.listen(0);
@@ -1152,6 +1157,82 @@ describe("identity records in a restore", () => {
     );
     expect(result.body).toMatchObject({ identitiesRestored: 1, errors: [] });
     expect(result.stored).toEqual({ [ID]: saved[ID], [OTHER]: live[OTHER] });
+  });
+
+  it("previews which saved devices have no match here", async () => {
+    const haRegistry = {
+      entities: {
+        "light.saved": {
+          entity_id: "light.saved",
+          device_id: "d",
+          platform: "hue",
+          unique_id: "replacement",
+        },
+      },
+    } as unknown as HomeAssistantRegistry;
+    const records = Object.fromEntries(
+      ["saved", "gone", "off", "sensor"].map((name) => [
+        `hue\u0000light\u0000${name}`,
+        record(name)[key],
+      ]),
+    );
+    const preview = async (includesIdentity: boolean, more = 0) => {
+      const zip = await zipOf({
+        "backup.json": JSON.stringify({
+          version: 2,
+          bridges: [
+            testBridge,
+            { ...testBridge, id: "constructor" },
+            ...Array(more).fill({ id: "other" }),
+          ],
+          entityMappings: {
+            [ID]: [{ bridgeId: ID, entityId: "light.off", disabled: true }],
+          },
+          includesIdentity,
+        }),
+        [RECORDS]: file({ [ID]: records }),
+        // the sensor never had a device of its own
+        ...Object.fromEntries(
+          ["saved", "gone", "off"].map((name) => [
+            `identity/${ID}/root.parts.aggregator.parts.light_${name}.__number__`,
+            "2",
+          ]),
+        ),
+      });
+      let result: unknown[] = [];
+      await withRouter(
+        async (base) => {
+          const res = await fetch(
+            `${base}/backup/restore/preview`,
+            restoreForm(zip),
+          );
+          const { bridges } = await res.json();
+          result = bridges.map((b: Record<string, unknown>) => [
+            b.mappingCount,
+            b.savedDevices,
+          ]);
+        },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        haRegistry,
+      );
+      return result;
+    };
+
+    expect(await preview(true)).toEqual([
+      [1, { total: 2, missing: ["light.gone"] }],
+      [0, undefined],
+    ]);
+    expect(await preview(false)).toEqual([
+      [1, undefined],
+      [0, undefined],
+    ]);
+    // a made-up file with thousands of bridges would block for long
+    expect((await preview(true, 98))[0]).not.toEqual([1, undefined]);
+    expect((await preview(true, 99))[0]).toEqual([1, undefined]);
   });
 });
 

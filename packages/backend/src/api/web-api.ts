@@ -194,6 +194,7 @@ export class WebApi extends Service {
           this.settingsStorage,
           this.bridgeService,
           this.identityStorage,
+          this.haRegistry,
         ),
       )
       .use("/home-assistant", homeAssistantApi(this.haRegistry, this.haClient))

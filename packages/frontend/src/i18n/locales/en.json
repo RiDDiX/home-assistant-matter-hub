@@ -899,6 +899,9 @@
     "identityIncluded": "This backup includes Matter identity data (keypairs, fabric credentials). Restoring identities allows bridges to reconnect without re-commissioning.",
     "mappingCount_one": "{{count}} entity mapping",
     "mappingCount_other": "{{count}} entity mappings",
+    "savedDevices_one": "{{found}} of {{count}} saved device with a unique ID found here",
+    "savedDevices_other": "{{found}} of {{count}} saved devices with a unique ID found here",
+    "missingDevices": "{{bridge}}: this Home Assistant has no match for {{entities}}. Controllers that still have these devices lose them with the restore. To keep a device, enable or unhide its entity before you restore. An entity that replaces it needs the same entity ID and a unique ID.",
     "bridgeExists": "exists"
   },
   "networkMap": {

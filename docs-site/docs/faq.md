@@ -362,10 +362,23 @@ The unique ID is the one that the integration gives the entity. The registry ID 
 
 **Preparation**
 
-1. Turn on **Stable Device Identity** for the bridges on the main instance and download a **Full Backup (with Identity)** under **Settings → Backup & Restore**. Download a new one whenever you added devices, paired another controller or changed a lock PIN. An older backup brings the old PINs back.
-2. Keep HAMH stopped on the standby, with **Start on boot** and **Watchdog** turned off. Stopping only the bridge is not enough, it starts again with the next start of HAMH.
-3. Give standby entities with a different unique ID the entity ID that the main instance uses. If another entity already has this ID, for example a mirror of the main instance, rename or remove that one first. Do all this before the restore. If you do it later, restore the same backup again.
-4. If a bridge filters by area, label or device name, give the standby the same areas, labels and device names before the restore.
+1. Turn on **Stable Device Identity** for the bridges on the main instance and download a **Full Backup (with Identity)** under **Settings → Backup & Restore**. Keep the file private, it holds the pairing keys and can hold passwords and lock PINs. Download a new one whenever you added devices, paired another controller or changed a lock PIN. An older backup brings the old PINs back.
+2. Compare the devices. If the standby already has the bridges, stop HAMH on the main instance first, because they come online as soon as HAMH starts. Then start HAMH on the standby and upload the backup there. Since v2.3.0-alpha.1069 the restore dialog shows for each bridge how many of its saved devices have a matching entity here, and lists the entity IDs of the others. For a bridge that already exists, the list only shows with **Overwrite existing bridges** turned on. Choose **Cancel** afterward, nothing has been changed. Stop HAMH on the standby again before you start the main instance.
+3. Give standby entities with a different unique ID the entity ID that the main instance uses. These are the entity IDs in the list from step 2. If another entity already has this ID, for example a mirror of the main instance, rename or remove that one first. Do all this before the restore. If you do it later, restore the same backup again.
+4. If a bridge filters by area, label, device name or entity ID, give the standby the same ones before the restore.
+5. Keep HAMH stopped on the standby until you need it, with **Start on boot** and **Watchdog** turned off. Stopping only the bridge is not enough, it starts again with the next start of HAMH.
+
+The check in step 2 follows the table above. Some things to know about it:
+
+- It expects that the entity mappings are restored too.
+- It only counts devices of entities with a unique ID. All others need the same entity ID on both sides.
+- It does not look at the filter of the bridge. A mirror of the main instance with the same entity ID can count as a match, so look for mirrors yourself.
+- An entity that is disabled or hidden on the standby is no match. Enable it or show it again before the restore. A hidden one counts if the bridge has **Include Hidden Entities** turned on.
+- If an enabled and visible entity on the standby already has an ID from the list, it has no unique ID, or it belongs to another device of the backup.
+- If the right entity is there, enabled and visible, but with another entity ID, **Stable Device Identity** was off when you made the backup, or the backup has an entity mapping with **Disable this entity** for that other ID. Give the entity the ID from the list.
+- The list can also name a device that was no longer in the bridge when you made the backup, for example because its entity is disabled or the filter leaves it out.
+- HAMH reads the entities about once a minute, so wait a moment after a change before you upload the backup again.
+- If a bridge shows no number at all, HAMH has not read the entities yet, or the backup has no devices to compare for it.
 
 **Failover**
 
@@ -389,7 +402,7 @@ The unique ID is the one that the integration gives the entity. The registry ID 
 
 **Going back to a version before v2.3.0-alpha.1069**
 
-Download a new full backup first, and restore that one in the older version. Since v2.3.0-alpha.1069 the event numbers of a bridge are much higher than before. With older HAMH data, from a backup or an old data folder, the older version starts far below them, and Apple Home ignores its button, doorbell and lock events for good.
+Download a new full backup first, and restore that one in the older version, with the three options from the failover turned on. Since v2.3.0-alpha.1069 the event numbers of a bridge are much higher than before. With older HAMH data, from a backup or an old data folder, the older version starts far below them, and Apple Home ignores its button, doorbell and lock events for good.
 
 ## I switched from Alpha to Stable (or vice versa) and lost all my devices / custom names
 

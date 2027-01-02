@@ -162,6 +162,73 @@ describe("BackupRestore identity warnings", { timeout: 20_000 }, () => {
     );
   });
 
+  it("names the saved devices that have no match here", async () => {
+    const bridge = { port: 5540, hasMappings: false, mappingCount: 0 };
+    const missing = ["light.desk", "light.sofa"];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          version: 2,
+          createdAt: "2026-12-01T00:00:00Z",
+          includesIdentity: true,
+          includesAppData: false,
+          bridges: [
+            {
+              ...bridge,
+              id: "b1",
+              name: "Living Room",
+              exists: false,
+              savedDevices: { total: 3, missing },
+            },
+            {
+              ...bridge,
+              id: "b2",
+              name: "Garage",
+              exists: false,
+              savedDevices: { total: 1, missing: [] },
+            },
+            {
+              ...bridge,
+              id: "b3",
+              name: "Attic",
+              exists: true,
+              savedDevices: { total: 2, missing },
+            },
+          ],
+        }),
+      })),
+    );
+    const { container } = renderWithProviders(<BackupRestore />);
+    const input = container.querySelector('input[type="file"]');
+    if (!input) throw new Error("no file input");
+    fireEvent.change(input, {
+      target: { files: [new File(["zip"], "backup.zip")] },
+    });
+
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText(/1 of 3 saved devices with a/)).toBeVisible();
+    expect(dialog.getByText(/1 of 1 saved device with a/)).toBeVisible();
+    expect(dialog.queryByText(/^Garage: /)).toBeNull();
+    const warning = /^Living Room: .+ light\.desk, light\.sofa\./;
+    for (const option of [
+      dialog.getByText("Living Room"),
+      dialog.getByLabelText(/^Restore Matter identities/),
+    ]) {
+      const alert = dialog.getByText(warning);
+      expect(alert.closest(".MuiAlert-standardWarning")).not.toBeNull();
+      fireEvent.click(option);
+      expect(dialog.queryByText(warning)).toBeNull();
+      fireEvent.click(option);
+    }
+
+    // the restore skips an existing bridge, so it loses nothing
+    expect(dialog.queryByText(/^Attic: /)).toBeNull();
+    fireEvent.click(dialog.getByLabelText("Overwrite existing bridges"));
+    expect(dialog.getByText(/^Attic: /)).toBeVisible();
+  });
+
   it("drops the old warning when the next restore fails", async () => {
     vi.mocked(backupApi.restoreBackupSnapshot)
       .mockResolvedValueOnce({

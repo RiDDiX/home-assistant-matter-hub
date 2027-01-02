@@ -61,7 +61,8 @@ type Owners = Map<string, { key: string | null; entityId: string }>;
 
 const isLive = (r: IdentityRecord) => r.missingSince == null;
 
-const lastEntityId = (r: IdentityRecord) => r.lastEntityId ?? r.anchorEntityId;
+export const lastEntityId = (r: IdentityRecord) =>
+  r.lastEntityId ?? r.anchorEntityId;
 
 const createdAt = (r: IdentityRecord) => r.createdAt ?? "";
 
@@ -75,6 +76,27 @@ function freeAnchor(
   // no entity_id has a #, light.a_2 could be another device
   for (let n = 2; held.has(free); n++) free = `${entityId}#${n}`;
   return free;
+}
+
+/**
+ * The mappings that go with a rename. One stays when the new entity_id has a
+ * mapping already, unless that one moves away in the same batch.
+ */
+export function mappingMoves(
+  renames: [string, string][],
+  getMapping: (entityId: string) => EntityMappingConfig | undefined,
+) {
+  let moves = renames.flatMap(([from, to]) => {
+    const old = from === to ? undefined : getMapping(from);
+    return old ? [{ from, to, old }] : [];
+  });
+  for (let changed = true; changed; ) {
+    const freed = new Set(moves.map((m) => m.from));
+    const kept = moves.filter((m) => freed.has(m.to) || !getMapping(m.to));
+    changed = kept.length !== moves.length;
+    moves = kept;
+  }
+  return moves;
 }
 
 /**
@@ -485,30 +507,16 @@ export class IdentityResolver {
   }
 
   // Carry mappings from the old entity_ids to the new ones on rename. anchorEntityId
-  // never changes, only the mapping key. Skips when no old mapping exists or a new
-  // one already does, so a manual mapping under the new id is never clobbered,
-  // unless that mapping itself moves away in the same batch. All old mappings are
-  // read before any write, so two entities swapping entity_ids keep their own.
+  // never changes, only the mapping key. A manual mapping under the new id is never
+  // clobbered. All old mappings are read before any write, so two entities swapping
+  // entity_ids keep their own.
   private async rekeyMappings(
     bridgeId: string,
     renames: [string, string][],
   ): Promise<void> {
-    let moves = renames.flatMap(([from, to]) => {
-      const old =
-        from === to
-          ? undefined
-          : this.mappingStorage.getMapping(bridgeId, from);
-      return old ? [{ from, to, old }] : [];
-    });
-    for (let changed = true; changed; ) {
-      const freed = new Set(moves.map((m) => m.from));
-      const kept = moves.filter(
-        (m) =>
-          freed.has(m.to) || !this.mappingStorage.getMapping(bridgeId, m.to),
-      );
-      changed = kept.length !== moves.length;
-      moves = kept;
-    }
+    const moves = mappingMoves(renames, (entityId) =>
+      this.mappingStorage.getMapping(bridgeId, entityId),
+    );
     const written = new Set(moves.map((m) => m.to));
     const before = [...new Set(moves.flatMap((m) => [m.from, m.to]))].map(
       (entityId) =>

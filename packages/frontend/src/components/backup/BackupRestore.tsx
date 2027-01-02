@@ -62,6 +62,7 @@ interface BackupPreview {
     exists: boolean;
     hasMappings: boolean;
     mappingCount: number;
+    savedDevices?: { total: number; missing: string[] };
   }>;
 }
 
@@ -823,6 +824,13 @@ export function BackupRestore() {
                             {t("common.port")} {bridge.port}
                             {bridge.hasMappings &&
                               ` • ${t("backup.mappingCount", { count: bridge.mappingCount })}`}
+                            {bridge.savedDevices &&
+                              ` • ${t("backup.savedDevices", {
+                                count: bridge.savedDevices.total,
+                                found:
+                                  bridge.savedDevices.total -
+                                  bridge.savedDevices.missing.length,
+                              })}`}
                             {bridge.exists && (
                               <Typography
                                 component="span"
@@ -855,6 +863,29 @@ export function BackupRestore() {
                     {hint}
                   </Alert>
                 ))}
+                {restoreIdentity &&
+                  preview.bridges.map(
+                    ({ id, name, exists, savedDevices }) =>
+                      selectedBridges.has(id) &&
+                      (overwriteExisting || !exists) &&
+                      !!savedDevices?.missing.length && (
+                        <Alert
+                          key={id}
+                          severity="warning"
+                          sx={{
+                            my: 1,
+                            maxHeight: 240,
+                            overflow: "auto",
+                            overflowWrap: "anywhere",
+                          }}
+                        >
+                          {t("backup.missingDevices", {
+                            bridge: name,
+                            entities: savedDevices.missing.join(", "),
+                          })}
+                        </Alert>
+                      ),
+                  )}
                 <FormControlLabel
                   control={
                     <Checkbox

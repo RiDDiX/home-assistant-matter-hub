@@ -740,6 +740,9 @@
     "identityIncluded": "Dieses Backup enthält Matter-Identitätsdaten (Schlüsselpaare, Fabric-Anmeldedaten). Werden die Identitäten wiederhergestellt, können sich Bridges ohne erneute Kopplung wieder verbinden.",
     "mappingCount_one": "{{count}} Entitäts-Zuordnung",
     "mappingCount_other": "{{count}} Entitäts-Zuordnungen",
+    "savedDevices_one": "{{found}} von {{count}} gespeicherten Geräten mit eindeutiger ID hier gefunden",
+    "savedDevices_other": "{{found}} von {{count}} gespeicherten Geräten mit eindeutiger ID hier gefunden",
+    "missingDevices": "{{bridge}}: In diesem Home Assistant gibt es kein Gegenstück zu {{entities}}. Controller, die diese Geräte noch haben, verlieren sie mit der Wiederherstellung. Um ein Gerät zu behalten, aktiviere vor der Wiederherstellung seine Entität oder blende sie ein. Eine Entität, die es ersetzt, braucht dieselbe Entitäts-ID und eine eindeutige ID.",
     "bridgeExists": "vorhanden"
   },
   "notFound": {

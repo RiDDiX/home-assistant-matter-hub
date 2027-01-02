@@ -28,8 +28,10 @@ import {
   PLUGIN_CONFIGS_ENTRY,
   skipMatterRuntimeFiles,
 } from "../services/backup/backup-service.js";
+import { checkSavedDevices } from "../services/backup/restore-check.js";
 import type { Bridge } from "../services/bridges/bridge.js";
 import type { BridgeService } from "../services/bridges/bridge-service.js";
+import type { HomeAssistantRegistry } from "../services/home-assistant/home-assistant-registry.js";
 import type {
   AppSettingsStorage,
   BackupSettings,
@@ -41,7 +43,10 @@ import {
   RESERVED_BRIDGE_IDS,
   validateBridgeConfig,
 } from "../services/storage/bridge-storage.js";
-import type { EntityIdentityStorage } from "../services/storage/entity-identity-storage.js";
+import type {
+  EntityIdentityStorage,
+  IdentityRecord,
+} from "../services/storage/entity-identity-storage.js";
 import type { EntityMappingStorage } from "../services/storage/entity-mapping-storage.js";
 
 const upload = multer({
@@ -52,6 +57,9 @@ const upload = multer({
 const MAX_ENTRY_BYTES = 50 * 1024 * 1024;
 // All entries of one archive together.
 const MAX_TOTAL_BYTES = 200 * 1024 * 1024;
+// The preview compares the devices of each bridge, and a made-up file could list
+// thousands of them.
+const MAX_COMPARED_BRIDGES = 100;
 // Every entry of an archive points at the same running total.
 const archiveTotals = new WeakMap<unzipper.File, { bytes: number }>();
 // Bridge ids become directory names below the storage location on restore.
@@ -94,6 +102,7 @@ export function backupApi(
   settingsStorage: AppSettingsStorage,
   bridgeService: BridgeService,
   identityStorage: EntityIdentityStorage,
+  haRegistry: HomeAssistantRegistry,
 ): express.Router {
   const router = express.Router();
   // A kill in the middle of a restore leaves staged keys and passwords behind.
@@ -504,6 +513,12 @@ export function backupApi(
           req.file.buffer,
         );
         const existingIds = new Set(bridgeStorage.bridges.map((b) => b.id));
+        const identityRecords =
+          backupData.includesIdentity &&
+          backupData.bridges.length <= MAX_COMPARED_BRIDGES
+            ? await readIdentityRecords(zipDirectory)
+            : {};
+        const files = zipDirectory.files.map((f) => f.path);
 
         const preview = {
           version: backupData.version,
@@ -513,14 +528,27 @@ export function backupApi(
             !!backupData.includesIdentity &&
             appEntries(zipDirectory).length > 0,
           bridges: backupData.bridges.map((bridge: BridgeData) => {
-            const mappings = ownMappings(backupData, bridge.id);
+            const own = ownMappings(backupData, bridge.id);
+            const mappings = Array.isArray(own) ? own : undefined;
             return {
               id: bridge.id,
               name: bridge.name,
               port: bridge.port,
               exists: existingIds.has(bridge.id),
-              hasMappings: Array.isArray(mappings),
-              mappingCount: Array.isArray(mappings) ? mappings.length : 0,
+              hasMappings: !!mappings,
+              mappingCount: mappings?.length ?? 0,
+              savedDevices: Object.hasOwn(identityRecords, bridge.id)
+                ? checkSavedDevices(
+                    bridge,
+                    identityRecords[bridge.id] as Record<
+                      string,
+                      IdentityRecord
+                    >,
+                    mappings,
+                    files,
+                    haRegistry.entities,
+                  )
+                : undefined,
             };
           }),
         };
@@ -1018,10 +1046,7 @@ async function readIdentityRecords(
     if (!identities) throw new Error("No identities in the file");
     return identities;
   } catch (e) {
-    log.warn(
-      "Could not read the entity identities of the backup, keeping the current ones:",
-      e,
-    );
+    log.warn("Could not read the entity identities of the backup:", e);
     return {};
   }
 }
