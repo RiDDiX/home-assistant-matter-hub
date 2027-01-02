@@ -1145,14 +1145,14 @@ Migrating from the original `t0bst4r/home-assistant-matter-hub` is easy. **Your 
 
 1. **Backup your data:**
    ```bash
-   cp -r /addon_configs/*_hamh /config/hamh-backup
+   cp -r /app_configs/*_hamh /config/hamh-backup
    # Verify the backup was copied correctly
    ls /config/hamh-backup
    ```
 
 2. **Uninstall the old add-on** (Settings → Add-ons → Uninstall) and make sure the old folder is removed:
    ```bash
-   rm -rf /addon_configs/*_hamh
+   rm -rf /app_configs/*_hamh
    ```
 
 3. **Add the new repository:**
@@ -1164,8 +1164,8 @@ Migrating from the original `t0bst4r/home-assistant-matter-hub` is easy. **Your 
 
 5. **Clear the new folder and restore your backup:**
    ```bash
-   rm -rf /addon_configs/*_hamh/*
-   cp -r /config/hamh-backup/* /addon_configs/*_hamh/
+   rm -rf /app_configs/*_hamh/*
+   cp -r /config/hamh-backup/* /app_configs/*_hamh/
    ```
 
 6. **Start the add-on again** - your devices should reconnect automatically
