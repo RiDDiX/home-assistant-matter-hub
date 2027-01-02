@@ -63,6 +63,16 @@ Locking is always allowed without a PIN. Only the unlock action requires PIN ent
 
 Only enabled PINs count. Disabling the last enabled PIN, on the Lock Credentials page or, since v2.2.0, from a controller, also turns off the PIN check for remote unlock.
 
+### Renaming a lock
+
+Since v2.3.0-alpha.1069 the PINs follow a lock when you rename its entity in Home Assistant. HAMH recognizes the lock by the unique ID that its integration gave it. This also works when you restore app-wide data into another Home Assistant, if the backup comes from this version or a later one.
+
+The entry of the old entity ID stays on the **Lock Credentials** page, so a new lock that takes over this entity ID still asks for the PIN. To get rid of the PIN for good, delete this entry too.
+
+Earlier versions keep the PINs only under the old entity ID, and the renamed lock then unlocks remotely **without a PIN**. If you renamed a lock before the update, open the **Lock Credentials** page and set the PIN again for the new entity ID. A lock without a unique ID needs this on every version.
+
+If you remove a lock from Home Assistant and add it again, it can get a new unique ID and a new entity ID. Check its PIN on the **Lock Credentials** page afterward.
+
 ### Apple Home access code prompt
 
 After commissioning a lock with PIN support, Apple Home may show a one-time "Set Up an Access Code" prompt the first time you open the lock's details. Enter the same PIN you configured for this entity in HAMH so Apple Home and the bridge agree on the credential.

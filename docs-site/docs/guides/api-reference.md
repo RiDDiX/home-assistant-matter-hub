@@ -439,7 +439,9 @@ Download a backup ZIP with bridge configurations and entity mappings.
 
 ### POST /api/backup/restore/preview
 
-Preview a backup restore. Upload as `multipart/form-data` with `file` field.
+Preview a backup restore. Upload as `multipart/form-data` with `file` field. Nothing is changed.
+
+Since v2.3.0-alpha.1069 each bridge of a full backup has `savedDevices`, which compares its devices with the entities of this Home Assistant: `total` is the number of saved devices whose entity has a unique ID, `missing` lists the entity IDs of those without a matching entity here. The field is left out if the backup has no such device for the bridge, cannot be read there or lists more than 100 bridges, and while no entities are loaded from Home Assistant.
 
 ### POST /api/backup/restore
 
@@ -449,11 +451,11 @@ Restore from a backup. Upload as `multipart/form-data` with `file` and `options`
 |--------|------|---------|-------------|
 | `bridgeIds` | string[] | all | Bridges to restore |
 | `overwriteExisting` | boolean | `false` | Replace bridges that already exist. Otherwise they are skipped. |
-| `restoreIdentity` | boolean | `true` | Restore the Matter pairing files and plugin configuration if the backup has them. The app restarts when pairing files were restored. |
+| `restoreIdentity` | boolean | `true` | Restore the Matter pairing files and plugin configuration if the backup has them, and since v2.3.0-alpha.1069 the saved device identities of these bridges. The app exits when pairing files were restored. The add-on **Watchdog** or the restart policy of the Docker container starts it again. |
 | `includeMappings` | boolean | `true` | Restore entity mappings |
 | `restoreAppData` | boolean | `false` | Restore app-wide data, see below |
 
-Since v2.1.0-alpha.1002, set `restoreAppData: true` in the JSON options to restore the app-wide web login, settings, lock credentials, and saved device identities. Older versions restore this data with every restore that brings back Matter identities. This can restart the app and affect bridges outside the chosen selection. The option defaults to `false` for both uploads and stored backup restores.
+Since v2.1.0-alpha.1002, set `restoreAppData: true` in the JSON options to restore the app-wide web login, settings, and lock credentials. Up to v2.3.0-alpha.1068 this also replaces the saved device identities of all bridges. Versions before v2.1.0-alpha.1002 restore this data with every restore that brings back Matter identities. This can restart the app and affect bridges outside the chosen selection. The option defaults to `false` for both uploads and stored backup restores.
 
 Since v2.2.0, `includeMappings` replaces the mappings of each restored bridge, including when its backup has no mappings. Earlier versions merge them into the existing ones. Set `includeMappings` to `false` to keep existing mappings. Full backups also include external plugin settings. With `restoreAppData` enabled, HAMH applies them only to packages already installed on the destination.
 
@@ -461,7 +463,7 @@ Answers `207` when no bridge was restored and there were errors, see `errors` in
 
 ### POST /api/backup/restart
 
-Restart the application after a restore.
+Restart the application after a restore. The app only exits, the add-on **Watchdog** or the restart policy of the Docker container starts it again.
 
 ### GET /api/backup/snapshots
 

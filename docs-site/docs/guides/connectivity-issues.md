@@ -151,6 +151,30 @@ ip -6 route get fd30::30:xxxx:xxxx:xxxx:xxxx
 
 See [Discussion #388](https://github.com/RiDDiX/home-assistant-matter-hub/discussions/388) for the full trace.
 
+### A controller reconnects but never confirms the answer
+
+The voice assistant says that the devices do not respond, the Health Dashboard shows the bridge without a session, and every attempt of the controller ends like this in the log. The two lines in the middle only show with **Protocol Log Level** set to `debug` (`HAMH_PROTOCOL_LOG_LEVEL` in Docker):
+
+```text
+CaseServer      Pairing request « udp://192.168.1.50:5541
+MessageChannel  Message » for: SC/Sigma2Resume ... retrans#: 1
+MessageExchange Message « for: SC/Sigma1 ... dup
+CaseServer      Error establishing CASE session: [peer-ack-missing] Peer did not acknowledge our message (timed out after 46.6s)
+```
+
+The request of the controller reaches HAMH. HAMH answers with `Sigma2Resume` (or `Sigma2`) and repeats the answer four times, but nothing comes back. The `Sigma1 ... dup` lines are the controller repeating its request, so it has not processed any of the answers. The log cannot tell whether they got lost on the way or inside the controller. A controller that gets the answer and refuses it looks different: the attempt ends right away and the log names a status, for example `InvalidParam`.
+
+The port in the `Pairing request` line is the one of the controller, not the one of the bridge. **Fast Session Recovery**, **Wedge Watchdog** and **Auto Force Sync** do not help here, they only work on connected controllers.
+
+Check this while it happens:
+
+1. **Is the same controller connected to another bridge?** If you have more than one bridge, compare the IP address in the `Pairing request` line with the controllers on the Health Dashboard. If another bridge lists this address with subscriptions, answers from this host do reach the controller, and only the connection to this one bridge is stuck. If no bridge lists it, probably nothing from this host gets through to the controller. An Echo can use its IPv4 address for one bridge and its IPv6 address for another.
+2. **Change the port of the bridge** in the bridge settings to a free one, for example `5550`. The pairing stays. If the controller is back a few minutes later and a plain restart did not help before, the traffic of the old port was blocked somewhere. This is for a bridge that is already paired. To pair with Alexa, use [port 5540](#alexa).
+3. **Check what sits between the host and the controller**: the firewall of the host and the router, client isolation on the access point, and with a Thread Border Router on the same host the [OTBR route](#otbr-route-trap-across-ula-vlans). Restart the controller and the access point once.
+4. **Capture on the access point or the router**, close to the controller. A capture on the HAMH host only shows that the answers leave the host.
+
+Until it is solved, leave **Session Rotation Max Age** empty on this bridge. Every rotation makes the controller connect again. Pairing the bridge again can help for a while, but it does not remove the cause ([#609](https://github.com/RiDDiX/home-assistant-matter-hub/issues/609)).
+
 ### Network Topology Best Practices
 
 - **Keep the path simple**: Avoid placing access points or managed switches between your Matter bridge (Home Assistant) and your Home Hub (HomePod/Apple TV)
@@ -173,6 +197,7 @@ See [Discussion #388](https://github.com/RiDDiX/home-assistant-matter-hub/discus
 - **Port 5540**: Alexa reliably completes pairing only with a bridge on port `5540`. On another port the pairing usually rolls back about 20 seconds after AddNOC, see [#401](https://github.com/RiDDiX/home-assistant-matter-hub/issues/401); a few setups paired on `5541` or `5542` anyway, so treat the port as the first thing to check, not a guarantee. Keep the bridge Alexa pairs with on `5540`.
 - **Alexa finds the bridge but never connects**: the Alexa app sits at "Looking for your device" while the bridge log shows no pairing attempt at all. In [#478](https://github.com/RiDDiX/home-assistant-matter-hub/issues/478) one setup had a firewall rule blocking UDP `5540`. Check the firewall for UDP `5540` first, then try the 11-digit manual code shown on the bridge page. If the bridge log never shows `PaseServer Received pairing request` while the app is at "Looking for your device", the Echo did not reach the bridge. Accept the "not Matter certified" prompt when it appears. Some Echo models stop about 80 seconds after that prompt, see [Controllers that only pair with CSA certified products](#controllers-that-only-pair-with-csa-certified-products).
 - **The bridge answers but the controller never connects**: the controller's mDNS queries for `_matterc._udp` arrive at the host and the bridge answers them, yet no pairing follows. The bridge sends its answers as multicast. A capture on the bridge host shows the queries coming in and the answers leaving, so it only proves the direction from the controller to the host, not that the answers arrive at the controller. To check the other direction, open the pairing window and run an mDNS browser on a phone or laptop on the same Wi-Fi network (SSID/VLAN) as the controller. The bridge's `_matterc._udp` entry must show up there. If it does not, look at what sits between the host and that Wi-Fi: client or guest isolation on the access point, multicast or broadcast filtering on the access point or switch, and the virtual bridge of the hypervisor when HAMH runs in a VM. If the entry shows up on Wi-Fi and the controller still never connects, the bridge side is done, and the `PaseServer Received pairing request` check above still applies.
+- **Devices stop responding and the log shows `peer-ack-missing`**: the Echo connects to the bridge again but never confirms the answer, see [A controller reconnects but never confirms the answer](#a-controller-reconnects-but-never-confirms-the-answer).
 - **Something else on port 80**: two users could only pair Alexa after freeing port 80 on the Home Assistant host, one had moved the HA UI to `80`, the other had Emulated Hue on it ([#449](https://github.com/RiDDiX/home-assistant-matter-hub/issues/449), [#478](https://github.com/RiDDiX/home-assistant-matter-hub/issues/478)). Nobody knows why yet, so it's something to try, not a rule. Check with `ss -tlnp | grep ':80 '`, the Health Dashboard's network check shows it too. Stop whatever holds port 80 while pairing, then turn it back on.
 - **Stale device records**: Alexa keys its records on the Matter unique ID, so a device can keep an old name, room or type after you rebuilt the bridge. Delete it in the Alexa app, set **Unique ID Suffix** in the bridge settings (any short text), restart the whole app (add-on), a bridge restart is not enough, and run discovery again; every bridged device on that bridge then gets a fresh identity (standard bridge mode only, a standalone device in server mode keeps its id) ([#385](https://github.com/RiDDiX/home-assistant-matter-hub/issues/385)). For many stale entries use the [bulk delete guide](./alexa-bulk-delete-devices.md).
 - **GS014 after switching off server mode**: in server mode Alexa knows the bridge node itself as the device, and the suffix never touches the bridge node's id. After a switch to standard bridge mode Alexa can refuse every re-pair with GS014 right after commissioning, the Echo never reads or subscribes. Delete the device in the Alexa app, factory-reset the bridge in HAMH and pair again; since v2.0.60 (v2.1.0-alpha.949) a factory reset gives the bridge node a new id. On older versions delete the bridge and create a new one ([#530](https://github.com/RiDDiX/home-assistant-matter-hub/issues/530)).

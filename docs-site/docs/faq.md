@@ -6,7 +6,7 @@ Please follow the [troubleshooting guide](./guides/connectivity-issues.md).
 
 ## Why do I see IPv4 addresses in the logs if Matter requires IPv6?
 
-Seeing an IPv4 address like `udp://[10.0.40.151]:5541` in the pairing log is **normal and expected**. Controllers like Amazon Echo run in a dual-stack environment and may open sessions over IPv4 while still using IPv6 for discovery and fabric communication.
+Seeing an IPv4 address like `udp://10.0.40.151:5541` in the pairing log is **normal and expected**. Controllers like Amazon Echo run in a dual-stack environment and may open sessions over IPv4 while still using IPv6 for discovery and fabric communication.
 
 If pairing works and devices remain reachable, everything is functioning correctly. There is no "IPv6 only" indicator in the logs.
 
@@ -180,11 +180,15 @@ With local access on, every process on the Home Assistant host can reach the API
 
 ## Alexa loses connection after a few hours
 
-This is typically caused by stale sessions, Alexa goes offline but the bridge keeps the old session alive, blocking new subscriptions. The bridge includes an automatic force-sync mechanism that periodically pushes state updates to all connected controllers. If you still experience this:
+Update to the latest version first. HAMH closes sessions without a subscription and without traffic on its own. If the devices still stop responding, open the Health Dashboard while Alexa fails and compare it with the log:
 
-1. Update to the latest version
-2. Remove and re-pair the bridge in the Alexa app
-3. Check your network for multicast/mDNS issues (see [Connectivity Issues](./guides/connectivity-issues.md))
+- **The bridge has no session, and the log shows `peer-ack-missing`**: the Echo asks for a connection but never confirms the answer, see [A controller reconnects but never confirms the answer](./guides/connectivity-issues.md#a-controller-reconnects-but-never-confirms-the-answer).
+- **The bridge has no session, and the log shows no `Pairing request` line from the Echo**: the Echo does not ask for a connection. Check your network for multicast and mDNS problems, see [Connectivity Issues](./guides/connectivity-issues.md#2-network-equipment-blocking-mdnsmulticast).
+- **The sessions come and go about every 30 minutes**: this can be one old Echo, see "One Echo keeps causing trouble" in the [Alexa section](./guides/connectivity-issues.md#alexa).
+
+Removing the bridge in the Alexa app and pairing it again is the last resort. It can help for a while, but it does not remove the cause.
+
+**Auto Force Sync** does not bring a lost connection back. It only pushes changed states to controllers that are connected.
 
 See [#105](https://github.com/RiDDiX/home-assistant-matter-hub/issues/105) for details.
 
@@ -325,6 +329,8 @@ HAMH identifies a device by its `entity_id`: the Matter unique id is a hash of i
 
 Keep the custom names and entity mappings too: they are keyed by `entity_id`, and a `customName` also feeds the stored endpoint identity, so changing it counts as a new device.
 
+With **Stable Device Identity** turned on, this also works if you renamed the entity or gave it a custom name after pairing. Versions before v2.3.0-alpha.1069 add such a device again.
+
 ## What's the difference between Stable and Alpha?
 
 - **Stable** (v2.2.0): Production-ready, recommended for daily use
@@ -340,6 +346,66 @@ To keep your mappings, upload the ZIP under **Settings → Backup & Restore** an
 
 If a restore is interrupted, check the startup log for a `.restore-failed-` directory in the HAMH data folder. Its `previous` subdirectory may contain your only copy of the original pairing keys. Keep these files private and retain them until you have verified your pairings.
 
+## How do I restore onto another Home Assistant or a standby instance?
+
+A full backup holds the pairings, the node ID and the endpoint numbers of a bridge. Restored into another HAMH it is the same bridge, and controllers can use it without a new pairing.
+
+Whether a single device stays the same depends on the entities of the other Home Assistant. With **Stable Device Identity** turned on in the bridge settings:
+
+| Entity on the other Home Assistant | Device in the controller |
+|------------------------------------|--------------------------|
+| Same integration, same entity type and same unique ID, any entity ID | Stays the same |
+| Different unique ID, same entity ID | Stays the same |
+| Different unique ID and different entity ID | Is a new device, the old one is gone |
+
+The unique ID is the one that the integration gives the entity. The registry ID of the entity and the device ID in Home Assistant do not matter. Give template and other YAML entities the same `unique_id` on both sides. Without Stable Device Identity only the entity ID counts.
+
+**Preparation**
+
+1. Turn on **Stable Device Identity** for the bridges on the main instance and download a **Full Backup (with Identity)** under **Settings → Backup & Restore**. Keep the file private, it holds the pairing keys and can hold passwords and lock PINs. Download a new one whenever you added devices, paired another controller or changed a lock PIN. An older backup brings the old PINs back.
+2. Compare the devices. This needs HAMH on the standby without these bridges. If it still has them from an earlier failover, [clear its old data](#clearing-old-data-via-ssh--cli) first. Otherwise the old copies come online as soon as HAMH starts, and your controllers can lose or mix up the devices that you added since. Then start HAMH on the standby, the main instance can keep running, and upload the backup there. Since v2.3.0-alpha.1069 the restore dialog shows for each bridge how many of its saved devices have a matching entity here, and lists the entity IDs of the others. Choose **Cancel** afterward, nothing has been changed, and stop HAMH on the standby again.
+3. Give standby entities with a different unique ID the entity ID that the main instance uses. These are the entity IDs in the list from step 2. If another entity already has this ID, for example a mirror of the main instance, rename or remove that one first. Do all this before the restore. If you do it later, restore the same backup again.
+4. If a bridge filters by area, label, device name or entity ID, give the standby the same ones before the restore.
+5. Keep HAMH stopped on the standby until you need it, with **Start on boot** and **Watchdog** turned off. Stopping only the bridge is not enough, it starts again with the next start of HAMH.
+
+The check in step 2 follows the table above. Some things to know about it:
+
+- It expects that the entity mappings are restored too.
+- For a bridge that already exists, it only shows with **Overwrite existing bridges** turned on.
+- It only counts devices of entities with a unique ID. All others need the same entity ID on both sides.
+- It does not look at the filter of the bridge. A mirror of the main instance with the same entity ID can count as a match, so look for mirrors yourself.
+- An entity that is disabled or hidden on the standby is no match. Enable it or show it again before the restore. A hidden one counts if the bridge has **Include Hidden Entities** turned on.
+- If an enabled and visible entity on the standby already has an ID from the list, it has no unique ID, it belongs to another device of the backup, or the entity with the unique ID from the main instance is there under another ID, but disabled, hidden or turned off by an entity mapping.
+- If the entity with the unique ID from the main instance is there, enabled and visible, but with another entity ID, **Stable Device Identity** was off when you made the backup, or the backup has an entity mapping with **Disable this entity** for that other ID. Give the entity the ID from the list.
+- The list can also name a device that was no longer in the bridge when you made the backup, for example because its entity is disabled or the filter leaves it out.
+- HAMH reads the entities about once a minute, so wait a moment after a change before you upload the backup again.
+- If a bridge shows no number at all, HAMH has not read the entities yet, or the backup has no devices to compare for it.
+
+**Failover**
+
+1. Make sure that HAMH on the main instance is stopped and cannot come back on its own. The same bridge must never run twice at the same time.
+2. If the standby still has the bridges from an earlier failover, clear its old data first, as in step 2 of the preparation. Start HAMH on the standby, upload the backup and turn on **Overwrite existing bridges**, **Restore Matter identities** and **Restore app-wide data**. The last one brings the lock PINs. It also replaces the web login and the settings on the standby.
+3. HAMH stops after the restore. If it does not start again on its own, start it by hand. That is the case for an add-on with **Watchdog** turned off and for a Docker container without a restart policy. The bridges go online right away.
+4. Check what still refers to the main instance: bridges that filter by area, label or device name, or by a pattern or regular expression on the entity ID, and Entity Mappings that use another entity, for example a battery sensor. Since v2.3.0-alpha.1069 the log names each mapped entity that does not exist.
+
+**Failback**
+
+1. If you added or renamed devices, paired a controller or changed a lock PIN while the standby was in use, download a full backup there first.
+2. Stop HAMH on the standby.
+3. Start HAMH on the main instance. If you made a backup in step 1, restore it there right away, with the same three options. Until then your controllers see the older device list.
+4. When everything works again, [clear the HAMH data](#clearing-old-data-via-ssh--cli) on the standby while it is stopped, so that the old copies of the bridges cannot come online at its next start.
+
+**Versions before v2.3.0-alpha.1069, including Stable v2.2.0**
+
+- The saved device identities only come back with **Restore app-wide data**. Without it, every entity with a different entity ID becomes a new device.
+- An entity with a different unique ID becomes a new device even with the same entity ID, if it was renamed or got a custom name on the main instance after the controller had added it.
+- A lock PIN belongs to the entity ID only. After the restore, check that a remote unlock still asks for the PIN.
+- The bridge continues with the older event numbers from the backup. Apple Home can then ignore button, doorbell and lock events for a while.
+
+**Going back to a version before v2.3.0-alpha.1069**
+
+Download a new full backup first, and restore that one in the older version, with the three options from the failover turned on. Since v2.3.0-alpha.1069 the event numbers of a bridge are much higher than before. With older HAMH data, from a backup or an old data folder, the older version starts far below them, and Apple Home ignores its button, doorbell and lock events for good.
+
 ## I switched from Alpha to Stable (or vice versa) and lost all my devices / custom names
 
 The Alpha and Stable add-ons use **different add-on slugs** (`hamh-alpha` vs `hamh`), which means they have separate data directories. A Home Assistant system backup only restores data to the same add-on slug it came from, it does **not** transfer data between Alpha and Stable.
@@ -348,14 +414,14 @@ To migrate your configuration (bridges, entity mappings, custom names, and Matte
 
 1. **Before switching:** Open HAMH → Settings → Backup → **Download** a full backup (with identity included)
 2. **Before starting the other version:** Clear its old data directory so the add-on starts fresh (see below)
-3. **After switching:** Open HAMH → Settings → Backup → **Upload** the backup file and restore it
-4. **Restart** the add-on after restoring
+3. **After switching:** Open HAMH → Settings → Backup → **Upload** the backup file and restore it. Turn on **Restore app-wide data** if you also want the login, settings and lock PINs. Always turn it on if the version you switch to is older than v2.3.0-alpha.1069, such as Stable v2.2.0. Otherwise a renamed device can come back as a new one
+4. HAMH stops after the restore. If the add-on does not start again on its own because **Watchdog** is turned off, press **Start**. The bridges go online right away
 
 The built-in backup includes Matter identity data (keypairs, fabric credentials), so your controllers (Google Home, Apple Home, Alexa) will recognize the devices without re-commissioning. Without this step, all devices will appear as new and need to be set up again.
 
 Never run both add-ons with the same Matter identity at the same time: stop the old one before the restored one starts. If a bridge already exists in the target add-on, turn on **Overwrite existing bridges**, otherwise it keeps its own identity and HAMH shows a warning after the restore.
 
-A full backup can contain lock credentials, the web login, saved device identities and [plugin settings](./guides/plugin-system.md#backing-up-plugin-settings). Choose **Restore app-wide data** to restore the login, settings, lock credentials and saved device identities. HAMH stops all running bridges before restoring app-wide data and restarts automatically afterward.
+A full backup can contain lock credentials, the web login, saved device identities and [plugin settings](./guides/plugin-system.md#backing-up-plugin-settings). Choose **Restore app-wide data** to restore the login, settings and lock credentials. HAMH stops all running bridges before restoring app-wide data and has to start again afterward, see step 4. Since v2.3.0-alpha.1069 the saved device identities of a bridge come back with **Restore Matter identities**. Earlier versions restore them only with the app-wide data, and then for all bridges.
 
 ### Why clearing old data matters
 
@@ -377,7 +443,7 @@ ls -d /addon_configs/*_hamh*
 
 The folder that ends in `_hamh` belongs to Stable, the one that ends in `_hamh-alpha` to Alpha. If two folders end in `_hamh`, one of them belongs to another repository, for example the original t0bst4r add-on. Then use the full folder name instead of `*_hamh`.
 
-Stop the target add-on and remove its data directory. If your folders are in `/addon_configs`, change the path first. `rm -rf` prints no error for a wrong path:
+Stop the target add-on and remove its data directory. This deletes everything HAMH has stored there, also the stored backups, the external plugins and bridges that exist only there, so download what you still need first. If your folders are in `/addon_configs`, change the path first. `rm -rf` prints no error for a wrong path:
 
 ```bash
 # When switching from Alpha → Stable, clear the Stable data:
@@ -387,7 +453,9 @@ rm -rf /app_configs/*_hamh/data
 rm -rf /app_configs/*_hamh-alpha/data
 ```
 
-Then start the add-on, restore the backup via the WebUI, and restart.
+With Docker, stop the container and empty the folder that is mounted as `/data`.
+
+Then start the add-on or the container and restore the backup via the WebUI.
 
 See [#280](https://github.com/RiDDiX/home-assistant-matter-hub/issues/280) for details.
 

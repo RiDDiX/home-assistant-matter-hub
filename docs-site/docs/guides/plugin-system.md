@@ -44,7 +44,7 @@ Use **Full Backup (with Identity)** or a stored backup in **Settings → Backup 
 Since v2.2.0, HAMH writes pending plugin changes before creating a full backup. When restoring, choose the options that match what you want to recover.
 
 - **Restore Matter identities** restores the selected bridges' plugin files, including built-in settings such as the camera configuration.
-- **Restore app-wide data** restores the saved web login, app settings, lock credentials and device identities when present, and can restart all bridges. Since v2.2.0, full backups also contain external plugin settings, and this option restores them for matching package names. Install the packages you need on the destination first. HAMH leaves the installed package list and each package's automatic startup setting unchanged. Earlier versions, including Stable up to v2.1.2, do not back up these settings.
+- **Restore app-wide data** restores the saved web login, app settings and lock credentials when present, and can restart all bridges. Up to v2.3.0-alpha.1068 it also restores the saved device identities, later versions do that with **Restore Matter identities**. Since v2.2.0, full backups also contain external plugin settings, and this option restores them for matching package names. Install the packages you need on the destination first. HAMH leaves the installed package list and each package's automatic startup setting unchanged. Earlier versions, including Stable up to v2.1.2, do not back up these settings.
 
 ## Writing a Plugin
 
