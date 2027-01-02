@@ -39,7 +39,7 @@ of port forwarding etc.
 | Channel | Branch | Current Version | Description |
 |---------|--------|-----------------|-------------|
 | **Stable** | `main` | v2.2.0 | Production-ready, recommended for most users |
-| **Alpha** | `alpha` | v2.3.0-alpha.1068 | Ahead of Stable, carries the additions listed under Alpha Features |
+| **Alpha** | `alpha` | v2.3.0-alpha.1069 | Ahead of Stable, carries the additions listed under Alpha Features |
 | **Testing** | `testing` | v4.1.0-testing.x | ⚠️ **Highly unstable!** Experimental features, may break |
 
 ### Which version should I use?
@@ -780,6 +780,16 @@ Re-assign the affected devices to their rooms after they reconnect. See the [doc
 
 <details>
 <summary><strong>🧪 Alpha Features (v2.3.0-alpha.x)</strong> - Click to expand</summary>
+
+**v2.3.0-alpha.1069:**
+- **Restore onto another Home Assistant** ([#610](https://github.com/RiDDiX/home-assistant-matter-hub/issues/610)): **Restore Matter identities** now also brings back the saved device identities, and only those of the restored bridges. Before, they came only with **Restore app-wide data**, and then for all bridges. The FAQ has the steps for a standby instance and for the way back, see [How do I restore onto another Home Assistant](https://riddix.github.io/home-assistant-matter-hub/faq#how-do-i-restore-onto-another-home-assistant-or-a-standby-instance).
+- **Check before you restore** ([#610](https://github.com/RiDDiX/home-assistant-matter-hub/issues/610)): the restore dialog shows for each bridge how many of its saved devices have a matching entity in this Home Assistant, and lists the entity IDs of the others. Nothing changes until you choose **Restore**. See the preparation steps in the [FAQ](https://riddix.github.io/home-assistant-matter-hub/faq#how-do-i-restore-onto-another-home-assistant-or-a-standby-instance).
+- **Stable Device Identity**: a device that you set up again in Home Assistant under the same entity ID stays the same in your controllers, also if it was renamed or got a custom name earlier. Before, it became a new device in that case. A device that you rename to the entity ID of one you just removed keeps its own place in your controllers, before it took the place of the removed one until the next restart. If a removed device comes back later, it gets its own serial number, and the custom name and device type stay with the device that has its entity ID now.
+- **Lock PINs follow a renamed lock**: when you rename a lock in Home Assistant, its PINs go with it. Before, they stayed on the old entity ID, and the renamed lock could be unlocked remotely **without a PIN**. If you renamed a lock earlier, set its PIN again on the Lock Credentials page. See [Renaming a lock](https://riddix.github.io/home-assistant-matter-hub/devices/lock#renaming-a-lock).
+- **Events after a restore**: button, doorbell and lock events still arrive in Apple Home after you restore an older backup. Apple Home ignores an event with a lower number than it has seen before, so the numbers now always go up. Before you go back to an older version, download a new full backup and restore that one there, see the [FAQ](https://riddix.github.io/home-assistant-matter-hub/faq#how-do-i-restore-onto-another-home-assistant-or-a-standby-instance).
+- **Missing mapped entities**: the log names each entity of a mapping that Home Assistant does not have, for example a battery sensor or a room button.
+- **Anonymized export**: controller IDs stay readable, so a log line can be matched to a session. Short IPv6 addresses, the addresses of the host in the hex dumps of the debug log and the IDs of entities that are gone from Home Assistant are now masked too.
+- **A controller reconnects but never confirms the answer** ([#609](https://github.com/RiDDiX/home-assistant-matter-hub/issues/609)): the connectivity guide explains the `peer-ack-missing` error that comes with an Echo whose devices stop responding, and what to check. See [the guide](https://riddix.github.io/home-assistant-matter-hub/guides/connectivity-issues#a-controller-reconnects-but-never-confirms-the-answer).
 
 **v2.3.0-alpha.1068:**
 - **Device missing?**: a new button on the **Devices** page. Pick an entity and HAMH tells you for every bridge whether it exposes the entity, and if not, why. See [A device is missing](https://riddix.github.io/home-assistant-matter-hub/getting-started/bridge-configuration#a-device-is-missing).
