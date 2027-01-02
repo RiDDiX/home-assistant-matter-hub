@@ -9,6 +9,7 @@ import {
   type PairingObserver,
   watchKey,
 } from "./attestation-warning.js";
+import { RisingEventsServer } from "./rising-events-server.js";
 
 // #575: a controller that refuses the attestation disarms the failsafe within
 // milliseconds, so the warning goes out then instead of after the CSR grace.
@@ -70,9 +71,11 @@ export function rootEndpointType(flags?: BridgeFeatureFlags) {
     ? ServerNode.RootEndpoint.with(
         TcGeneralCommissioningServer,
         AttestationWarningServer,
+        RisingEventsServer,
       )
     : ServerNode.RootEndpoint.with(
         FailsafeWatchCommissioningServer,
         AttestationWarningServer,
+        RisingEventsServer,
       );
 }
