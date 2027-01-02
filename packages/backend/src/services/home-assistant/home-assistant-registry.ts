@@ -74,6 +74,8 @@ export class HomeAssistantRegistry extends Service {
   // reloads overlap (tick, API, bridges), an older one must not commit last
   private reloadsStarted = 0;
   private lastCommittedReload = 0;
+  // onEntities of the last commit, a reload that overlaps it waits for it too
+  private entitiesHandled = Promise.resolve();
 
   // Bumped on every successful reload, even an unchanged one. Endpoint
   // removal requires a bump between stamp and delete, so a stale cached
@@ -97,6 +99,9 @@ export class HomeAssistantRegistry extends Service {
     return this._entities;
   }
 
+  // Every id since the start, the log still names the ones gone since.
+  readonly seenEntityIds = new Set<string>();
+
   private _states: HomeAssistantStates = {};
   get states() {
     return this._states;
@@ -117,6 +122,10 @@ export class HomeAssistantRegistry extends Service {
     private readonly options: HomeAssistantClientProps,
     // aliases cost an extra query, only fetched while a bridge uses them
     private readonly wantsAliases: () => boolean = () => false,
+    // gets the entities of every structural change, reload() waits for it
+    private readonly onEntities: (
+      entities: HomeAssistantEntities,
+    ) => Promise<void> = async () => {},
   ) {
     super("HomeAssistantRegistry");
   }
@@ -283,7 +292,7 @@ export class HomeAssistantRegistry extends Service {
   async reload(): Promise<boolean> {
     const seq = ++this.reloadsStarted;
     let attempt = 0;
-    return await withRetry(
+    const changed = await withRetry(
       () => this.fetchRegistries(seq, ++attempt <= STRICT_LIST_ATTEMPTS),
       {
         maxAttempts: 10,
@@ -297,6 +306,16 @@ export class HomeAssistantRegistry extends Service {
         },
       },
     );
+    await this.entitiesHandled;
+    return changed;
+  }
+
+  private async handleEntities(): Promise<void> {
+    try {
+      await this.onEntities(this._entities);
+    } catch (e) {
+      logger.error("Handling the changed entities failed:", e);
+    }
   }
 
   private async fetchRegistries(
@@ -488,6 +507,7 @@ export class HomeAssistantRegistry extends Service {
     // Use allEntities to include state-only entities (e.g., YAML scripts)
     // that don't have entity registry entries but still need to be filterable
     this._entities = allEntities;
+    for (const id of entityIds) this.seenEntityIds.add(id);
 
     logger.debug(
       `Loaded HA registry: ${keys(allEntities).length} entities, ${keys(realDevices).length} devices, ${keys(this._states).length} states`,
@@ -499,6 +519,7 @@ export class HomeAssistantRegistry extends Service {
     // only now: a rebuild that threw must not read as unchanged next time
     this.lastRegistryFingerprint = fingerprint;
     this.registryChanged = true;
+    this.entitiesHandled = this.handleEntities();
 
     return true;
   }

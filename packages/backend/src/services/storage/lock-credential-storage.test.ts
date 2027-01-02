@@ -309,6 +309,321 @@ describe("LockCredentialStorage.deleteCredential", () => {
   });
 });
 
+describe("LockCredentialStorage.followRenames", () => {
+  const registry = (...locks: [entityId: string, key: string][]) =>
+    new Map(locks);
+  const record = (entityId: string, name: string, registryKey?: string) => ({
+    ...hashed,
+    entityId,
+    name,
+    registryKey,
+  });
+  const places = (storage: LockCredentialStorage) =>
+    storage
+      .getAllCredentials()
+      .map((c) => `${c.entityId}:${c.slot ?? 1} ${c.name}`)
+      .sort();
+  const changesOf = (storage: LockCredentialStorage) => {
+    const seen: string[] = [];
+    storage.changed.on((entityId) => {
+      seen.push(entityId);
+    });
+    return seen;
+  };
+
+  it("gives a renamed lock every PIN", async () => {
+    const { storage, written } = await load({ version: 3, credentials: [] });
+    await storage.followRenames(registry(["lock.front", "a"]));
+    await storage.setCredential({ entityId: "lock.front", pinCode: "1111" });
+    await storage.setCredential({ entityId: "lock.front", pinCode: "2222" }, 2);
+    const seen = changesOf(storage);
+
+    await storage.followRenames(registry(["lock.front_door", "a"]));
+
+    const reloaded = await load(written.at(-1));
+    for (const current of [storage, reloaded.storage]) {
+      expect(current.hasCredential("lock.front_door")).toBe(true);
+      expect(await current.verifyPin("lock.front_door", "1111")).toBe(1);
+      expect(await current.verifyPin("lock.front_door", "2222")).toBe(2);
+    }
+    expect(seen).toEqual(["lock.front", "lock.front_door"]);
+  });
+
+  it.each([
+    ["in the same reload", []],
+    ["later", [registry(["lock.old", "a"])]],
+  ])("still asks for a PIN when a new lock takes the entity_id %s", async (_, before) => {
+    const { storage } = await load({
+      version: 3,
+      credentials: [record("lock.front", "a1", "a")],
+    });
+    for (const keys of before) await storage.followRenames(keys);
+    await storage.followRenames(
+      registry(["lock.old", "a"], ["lock.front", "new"]),
+    );
+    expect(places(storage)).toEqual(["lock.front:1 a1", "lock.old:1 a1"]);
+
+    // from here on each lock has its own
+    await storage.followRenames(
+      registry(["lock.old", "a"], ["lock.back", "new"]),
+    );
+    await storage.toggleEnabled("lock.back", false);
+    expect(storage.hasCredential("lock.back")).toBe(false);
+    expect(storage.hasCredential("lock.old")).toBe(true);
+  });
+
+  it("does not bring back what was changed after the rename", async () => {
+    const { storage } = await load({
+      version: 3,
+      credentials: [
+        record("lock.front", "a1", "a"),
+        { ...record("lock.front", "a2", "a"), slot: 2 },
+      ],
+    });
+    const renamed = registry(["lock.front_door", "a"]);
+    await storage.followRenames(renamed);
+    await storage.deleteCredential("lock.front_door", 2);
+    await storage.followRenames(renamed);
+    expect(storage.getSlots("lock.front_door")).toEqual([1]);
+
+    await storage.followRenames(registry(["lock.front", "a"]));
+    expect(storage.getSlots("lock.front")).toEqual([1]);
+  });
+
+  it("follows a record of an older version once it knows its lock", async () => {
+    const old = await load({
+      version: 3,
+      credentials: [hashed, { ...hashed, slot: 2 }],
+    });
+    const seen = changesOf(old.storage);
+    await old.storage.followRenames(registry(["lock.front", "a"]));
+    expect(seen).toEqual([]);
+
+    const { storage } = await load(old.written.at(-1));
+    await storage.followRenames(registry(["lock.front_door", "a"]));
+    expect(storage.getSlots("lock.front_door")).toEqual([1, 2]);
+  });
+
+  it("keeps the key of a lock whose PIN changes before the registry loaded", async () => {
+    const { storage } = await load({
+      version: 3,
+      credentials: [{ ...hashed, registryKey: "a" }],
+    });
+    await storage.setCredential({ entityId: "lock.front", pinCode: "2222" }, 2);
+    await storage.setCredential({ entityId: "lock.front", pinCode: "1111" });
+    await storage.deleteCredential("lock.front");
+    await storage.followRenames(registry(["lock.front_door", "a"]));
+    expect(storage.getSlots("lock.front_door")).toEqual([2]);
+  });
+
+  it("swaps the PINs of two locks that swapped entity_ids", async () => {
+    const { storage } = await load({
+      version: 3,
+      credentials: [
+        record("lock.front", "a1", "a"),
+        { ...record("lock.front", "a2", "a"), slot: 2 },
+        record("lock.back", "b1", "b"),
+      ],
+    });
+    const seen = changesOf(storage);
+    await storage.followRenames(
+      registry(["lock.front", "b"], ["lock.back", "a"]),
+    );
+    expect(places(storage)).toEqual([
+      "lock.back:1 a1",
+      "lock.back:2 a2",
+      "lock.front:1 b1",
+    ]);
+    expect(seen.sort()).toEqual(["lock.back", "lock.front"]);
+  });
+
+  it("takes along a change that was still waiting to be stored", async () => {
+    const { storage } = await load({
+      version: 3,
+      credentials: [
+        record("lock.front", "a1", "a"),
+        record("lock.back", "b1", "b"),
+      ],
+    });
+    await Promise.all([
+      storage.toggleEnabled("lock.front", false),
+      storage.followRenames(registry(["lock.front", "b"], ["lock.back", "a"])),
+    ]);
+    expect(places(storage)).toEqual(["lock.back:1 a1", "lock.front:1 b1"]);
+    expect(storage.hasCredential("lock.back")).toBe(false);
+  });
+
+  it.each([
+    ["of an earlier rename", ""],
+    ["of a removed lock", "old"],
+  ])("replaces leftover PINs %s at the new entity_id", async (_, key) => {
+    const { storage } = await load({
+      version: 3,
+      credentials: [
+        record("lock.front", "a1", "a"),
+        record("lock.back", "old1", key),
+        { ...record("lock.back", "old2", key), slot: 2 },
+      ],
+    });
+    await storage.followRenames(registry(["lock.back", "a"]));
+    expect(places(storage)).toEqual(["lock.back:1 a1", "lock.front:1 a1"]);
+  });
+
+  it.each([
+    ["a PIN", {}],
+    ["a switched off PIN", { enabled: false, disabled: true }],
+    ["a user without a PIN", { pinCodeHash: "", enabled: false }],
+  ])("keeps a PIN that was set for the new entity_id before the rename was seen, not %s", async (_, old) => {
+    const { storage, written } = await load({
+      version: 3,
+      credentials: [
+        { ...record("lock.front", "a1", "a"), ...old },
+        { ...record("lock.front", "a2", "a"), slot: 2 },
+      ],
+    });
+    await storage.followRenames(registry(["lock.front", "a"]));
+    await storage.setCredential({
+      entityId: "lock.back",
+      pinCode: "2222",
+      name: "new",
+    });
+
+    const restarted = await load(written.at(-1));
+    for (const current of [storage, restarted.storage]) {
+      await current.followRenames(registry(["lock.back", "a"]));
+      expect(await current.verifyPin("lock.back", "2222")).toBe(1);
+      expect(places(current).slice(0, 2)).toEqual([
+        "lock.back:1 new",
+        "lock.back:2 a2",
+      ]);
+    }
+  });
+
+  it("does not trade the PIN of a leftover for a user without a PIN", async () => {
+    const { storage } = await load({
+      version: 3,
+      credentials: [
+        record("lock.front", "a1", ""),
+        { ...record("lock.new", "b1", "b"), pinCodeHash: "", enabled: false },
+      ],
+    });
+    await storage.followRenames(registry(["lock.front", "b"]));
+    expect(storage.hasCredential("lock.front")).toBe(true);
+  });
+
+  it("does not trade the PIN of a lock for a user without a PIN at its new entity_id", async () => {
+    const { storage } = await load({
+      version: 3,
+      credentials: [record("lock.front", "a1", "a")],
+    });
+    await storage.followRenames(registry(["lock.front", "a"]));
+    await storage.setUser({ entityId: "lock.back", userName: "Guest" });
+    await storage.setUser({ entityId: "lock.back", userName: "Kid" }, 2);
+    await storage.followRenames(registry(["lock.back", "a"]));
+    expect(storage.hasCredential("lock.back")).toBe(true);
+    expect(storage.getCredential("lock.back", 2)?.userName).toBe("Kid");
+  });
+
+  it.each([
+    [
+      "switched off",
+      (storage: LockCredentialStorage) =>
+        storage.toggleEnabled("lock.front", false),
+    ],
+    [
+      "renamed",
+      (storage: LockCredentialStorage) =>
+        storage.renameCredential("lock.front", 1, "old", 1),
+    ],
+    [
+      "switched off by a controller",
+      (storage: LockCredentialStorage) =>
+        storage.setUser({ entityId: "lock.front", enabled: false }),
+    ],
+  ])("takes the PINs of the lock back to an entity_id whose old entry was %s", async (_, edit) => {
+    const { storage } = await load({
+      version: 3,
+      credentials: [record("lock.front", "a1", "a")],
+    });
+    await storage.followRenames(registry(["lock.back", "a"]));
+    await storage.setCredential({ entityId: "lock.back", pinCode: "2222" });
+    expect(await edit(storage)).toMatchObject({ entityId: "lock.front" });
+    await storage.followRenames(registry(["lock.front", "a"]));
+    expect(await storage.verifyPin("lock.front", "2222")).toBe(1);
+  });
+
+  it("leaves the key with the renamed lock when a change of the old entry lands late", async () => {
+    const { storage } = await load({
+      version: 3,
+      credentials: [record("lock.front", "a1", "a")],
+    });
+    await Promise.all([
+      storage.followRenames(registry(["lock.back", "a"])),
+      storage.toggleEnabled("lock.front", false),
+    ]);
+    await storage.followRenames(registry(["lock.side", "a"]));
+    expect(storage.hasCredential("lock.side")).toBe(true);
+  });
+
+  it("keeps the PINs a lock already has at its new entity_id", async () => {
+    const { storage } = await load({
+      version: 3,
+      credentials: [
+        { ...record("lock.front", "stray", "a"), slot: 2 },
+        record("lock.back", "a1", "a"),
+      ],
+    });
+    await storage.followRenames(registry(["lock.back", "a"]));
+    expect(places(storage)).toEqual(["lock.back:1 a1", "lock.front:2 stray"]);
+  });
+
+  it("leaves the PINs of a removed lock to the one on its entity_id", async () => {
+    const { storage } = await load({
+      version: 3,
+      credentials: [record("lock.front", "a1", "a")],
+    });
+    await storage.followRenames(registry(["lock.front", "new"]));
+    expect(places(storage)).toEqual(["lock.front:1 a1"]);
+    await storage.followRenames(registry(["lock.back", "new"]));
+    expect(storage.hasCredential("lock.back")).toBe(true);
+  });
+
+  it("writes nothing while every lock stays where it is", async () => {
+    const { storage, written } = await load({
+      version: 3,
+      credentials: [
+        record("lock.front", "a1", "a"),
+        record("lock.gone", "b1", "b"),
+        record("lock.yaml", "c1", ""),
+      ],
+    });
+    const seen = changesOf(storage);
+    await storage.followRenames(registry(["lock.front", "a"]));
+    await storage.followRenames(registry());
+    expect(written).toEqual([]);
+    expect(seen).toEqual([]);
+  });
+
+  it("has the PINs in memory when the write fails", async () => {
+    const storage = new LockCredentialStorage({
+      createContext: () => ({
+        get: async () => ({
+          version: 3,
+          credentials: [record("lock.front", "a1", "a")],
+        }),
+        set: async () => {
+          throw new Error("disk full");
+        },
+      }),
+    } as unknown as AppStorage);
+    await storage.construction;
+    const seen = changesOf(storage);
+    await storage.followRenames(registry(["lock.back", "a"]));
+    expect(storage.hasCredential("lock.back")).toBe(true);
+    expect(seen).toEqual(["lock.front", "lock.back"]);
+  });
+});
+
 it("renames only the selected slot when two slots share a Matter user ID", async () => {
   const record = { ...hashed, userUniqueId: 42 };
   const { storage, written } = await load({

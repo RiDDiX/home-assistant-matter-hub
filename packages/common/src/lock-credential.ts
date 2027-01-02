@@ -6,6 +6,12 @@ import type { EntityNames } from "./bridge-data.js";
 export interface LockCredential {
   /** The entity ID of the lock (e.g., lock.front_door) */
   entityId: string;
+  /**
+   * Home Assistant registry entry of the lock, it stays when the entity ID
+   * changes and when the lock is removed. Empty when the PIN belongs to no known
+   * registry entry.
+   */
+  registryKey?: string;
   /** Matter user slot of this record, omitted means slot 1 */
   slot?: number;
   /** Matter PIN credential index, omitted means the same as the slot */

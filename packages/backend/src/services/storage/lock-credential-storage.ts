@@ -7,6 +7,7 @@ import type {
 } from "@home-assistant-matter-hub/common";
 import { Logger, Observable } from "@matter/general";
 import type { StorageContext, SupportedStorageTypes } from "@matter/main";
+import { groupBy, orderBy, uniqBy } from "lodash-es";
 import { Service } from "../../core/ioc/service.js";
 import type { AppStorage } from "./app-storage.js";
 
@@ -23,6 +24,11 @@ interface StoredCredentials {
 const CURRENT_VERSION = 3;
 
 export const MAX_PIN_SLOTS = 10;
+
+// registryKey of PINs that belong to no known lock: the copy that a rename leaves
+// behind, or an entity_id that was never in the registry. A PIN without any was
+// stored since the last registry load.
+const LEFTOVER = "";
 
 // PBKDF2 configuration for PIN hashing
 const HASH_ITERATIONS = 100000;
@@ -70,6 +76,7 @@ export class LockCredentialStorage extends Service {
   private credentials = new Map<string, LockCredential>();
   private tails = new Map<string, Promise<unknown>>();
   private writes: Promise<unknown> = Promise.resolve();
+  private registryKeys: ReadonlyMap<string, string> = new Map();
 
   private key(entityId: string, slot = 1): string {
     return slot === 1 ? entityId : `${entityId}:${slot}`;
@@ -202,11 +209,101 @@ export class LockCredentialStorage extends Service {
     const run = this.writes.then(async () => {
       const next = new Map(this.credentials);
       const key = this.key(entityId, slot);
-      if (credential) next.set(key, credential);
-      else if (!next.delete(key)) return;
+      if (credential) {
+        // Not the one in credential, the lock may have moved since it was read.
+        // A leftover stays one when it is edited, only a new PIN has no key.
+        const registryKey =
+          this.registryKeys.get(entityId) ??
+          this.storedRegistryKey(entityId) ??
+          (credential.registryKey === undefined ? undefined : LEFTOVER);
+        next.set(key, { ...credential, registryKey });
+      } else if (!next.delete(key)) return;
       await this.write(next);
       this.credentials = next;
       this.changed.emit(entityId);
+    });
+    this.writes = run.catch(() => {});
+    return run;
+  }
+
+  // A slot an older version wrote has no key, another slot of the lock may.
+  private storedRegistryKey(entityId: string): string | undefined {
+    return this.getAllCredentials().find(
+      (credential) =>
+        credential.entityId === entityId && credential.registryKey,
+    )?.registryKey;
+  }
+
+  /**
+   * Gives renamed locks their PINs, they would unlock without one otherwise.
+   * keys maps the entity_id of every lock in the Home Assistant registry to its
+   * stable key.
+   */
+  followRenames(keys: ReadonlyMap<string, string>): Promise<void> {
+    const run = this.writes.then(async () => {
+      // Not earlier, a save queued before this still means the old entity_ids.
+      this.registryKeys = keys;
+      const entityIds = new Map(
+        Array.from(keys, ([entityId, key]) => [key, entityId]),
+      );
+      const locks = new Map(
+        Object.entries(groupBy(this.getAllCredentials(), "entityId")),
+      );
+      const moves = [...locks].flatMap(([from, slots]) => {
+        const key = slots.find((slot) => slot.registryKey)?.registryKey;
+        const to =
+          key && key !== keys.get(from) ? entityIds.get(key) : undefined;
+        return to ? [{ from, to, key, slots }] : [];
+      });
+      // The old entity_id keeps a copy, a new lock that takes it must not open
+      // without a PIN. All copies first, locks may have swapped.
+      for (const { from, slots } of moves) {
+        locks.set(
+          from,
+          slots.map((slot) => ({ ...slot, registryKey: LEFTOVER })),
+        );
+      }
+      for (const { from, to, key, slots } of moves) {
+        const there = locks.get(to) ?? [];
+        if (there.some((slot) => slot.registryKey === key)) continue;
+        // What was stored since the last load is meant for this lock. A user
+        // without a PIN must not take a PIN away, neither its own nor a leftover.
+        const own = there.filter((slot) => slot.registryKey === undefined);
+        const hasPin = (slot: LockCredential) => !!slot.pinCodeHash;
+        const moved = uniqBy(
+          orderBy([...own, ...slots], hasPin, "desc"),
+          (slot) => slot.slot ?? 1,
+        );
+        if (!moved.some(hasPin) && there.some(hasPin)) continue;
+        locks.set(to, moved);
+        logger.info(
+          `PINs of ${from} now count for ${to}, the lock was renamed in Home Assistant`,
+        );
+      }
+
+      let changed = moves.length > 0;
+      const next = new Map<string, LockCredential>();
+      for (const [entityId, slots] of locks) {
+        for (const slot of slots) {
+          const registryKey =
+            keys.get(entityId) ?? slot.registryKey ?? LEFTOVER;
+          changed ||= registryKey !== slot.registryKey;
+          next.set(this.key(entityId, slot.slot), {
+            ...slot,
+            entityId,
+            registryKey,
+          });
+        }
+      }
+      if (!changed) return;
+      // The PIN check reads memory, a failed write must not open the lock.
+      this.credentials = next;
+      await this.write(next).catch((e) =>
+        logger.error("Failed to store the lock PINs:", e),
+      );
+      for (const entityId of new Set(moves.flatMap((m) => [m.from, m.to]))) {
+        this.changed.emit(entityId);
+      }
     });
     this.writes = run.catch(() => {});
     return run;
@@ -384,6 +481,7 @@ export class LockCredentialStorage extends Service {
     const existing = this.getCredential(params.entityId, slot);
     const credential: LockCredential = {
       entityId: params.entityId,
+      registryKey: existing?.registryKey,
       ...(slot === 1 ? {} : { slot }),
       ...(existing?.credentialIndex === undefined
         ? {}

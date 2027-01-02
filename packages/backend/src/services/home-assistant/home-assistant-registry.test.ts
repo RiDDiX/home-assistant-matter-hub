@@ -9,7 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeDataProvider } from "../bridges/bridge-data-provider.js";
 import { BridgeRegistry } from "../bridges/bridge-registry.js";
 import type { HomeAssistantClient } from "./home-assistant-client.js";
-import { HomeAssistantRegistry } from "./home-assistant-registry.js";
+import {
+  type HomeAssistantEntities,
+  HomeAssistantRegistry,
+} from "./home-assistant-registry.js";
 
 type Listener = () => void;
 
@@ -1345,6 +1348,86 @@ describe("HomeAssistantRegistry", () => {
     expect(Object.keys(registry.entities)).toEqual(["light.new"]);
     entityLists.push([{ entity_id: "light.new" }]);
     await expect(registry.reload()).resolves.toBe(false);
+  });
+
+  describe("entity callback", () => {
+    async function setup(
+      onEntities: (entities: HomeAssistantEntities) => Promise<void>,
+    ) {
+      const fake = makeConnection();
+      const lock = { entity_id: "lock.front" };
+      fake.connection.sendMessagePromise = vi.fn((message: { type: string }) =>
+        Promise.resolve(
+          message.type === "config/entity_registry/list" ? [{ ...lock }] : [],
+        ),
+      ) as unknown as Connection["sendMessagePromise"];
+      const registry = new HomeAssistantRegistry(
+        { connection: fake.connection, haRunning: true } as HomeAssistantClient,
+        defaultOptions,
+        undefined,
+        onEntities,
+      );
+      await vi.runAllTimersAsync();
+      await registry.construction;
+      return { registry, lock };
+    }
+
+    it("holds every reload until the change was handled", async () => {
+      let handling = Promise.resolve();
+      const seen: string[][] = [];
+      const { registry, lock } = await setup((entities) => {
+        seen.push(Object.keys(entities));
+        return handling;
+      });
+      expect(seen).toEqual([["lock.front"]]);
+
+      let finish!: () => void;
+      handling = new Promise((resolve) => {
+        finish = resolve;
+      });
+      lock.entity_id = "lock.front_door";
+      const done: boolean[] = [];
+      void registry.reload().then((changed) => done.push(changed));
+      await vi.advanceTimersByTimeAsync(0);
+      // finds nothing new itself
+      void registry.reload().then((changed) => done.push(changed));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(seen).toEqual([["lock.front"], ["lock.front_door"]]);
+      expect(done).toEqual([]);
+
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toEqual([true, false]);
+      expect(seen).toHaveLength(2);
+    });
+
+    it("still knows an entity_id after the rename", async () => {
+      const { registry, lock } = await setup(async () => {});
+      lock.entity_id = "lock.front_door";
+      await registry.reload();
+      expect([...registry.seenEntityIds]).toEqual([
+        "lock.front",
+        "lock.front_door",
+      ]);
+    });
+
+    it.each([
+      [
+        "throws",
+        () => {
+          throw new Error("boom");
+        },
+      ],
+      ["rejects", () => Promise.reject(new Error("boom"))],
+    ])("keeps the new entities when it %s", async (_, fail) => {
+      const onEntities = vi.fn(fail);
+      const { registry, lock } = await setup(onEntities);
+      lock.entity_id = "lock.front_door";
+      await expect(registry.reload()).resolves.toBe(true);
+      expect(onEntities).toHaveBeenCalledTimes(2);
+      expect(Object.keys(registry.entities)).toEqual(["lock.front_door"]);
+      await expect(registry.reload()).resolves.toBe(false);
+    });
   });
 
   describe("entity aliases (#555)", () => {

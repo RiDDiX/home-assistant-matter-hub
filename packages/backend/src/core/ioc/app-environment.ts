@@ -3,10 +3,14 @@ import { WebApi } from "../../api/web-api.js";
 import { BackupService } from "../../services/backup/backup-service.js";
 import { BridgeFactory } from "../../services/bridges/bridge-factory.js";
 import { BridgeService } from "../../services/bridges/bridge-service.js";
+import { identityKey } from "../../services/bridges/identity-resolver.js";
 import { HomeAssistantActions } from "../../services/home-assistant/home-assistant-actions.js";
 import { HomeAssistantClient } from "../../services/home-assistant/home-assistant-client.js";
 import { HomeAssistantConfig } from "../../services/home-assistant/home-assistant-config.js";
-import { HomeAssistantRegistry } from "../../services/home-assistant/home-assistant-registry.js";
+import {
+  type HomeAssistantEntities,
+  HomeAssistantRegistry,
+} from "../../services/home-assistant/home-assistant-registry.js";
 import { AppSettingsStorage } from "../../services/storage/app-settings-storage.js";
 import { AppStorage } from "../../services/storage/app-storage.js";
 import { BridgeStorage } from "../../services/storage/bridge-storage.js";
@@ -82,6 +86,7 @@ export class AppEnvironment extends EnvironmentBase {
         await this.load(HomeAssistantClient),
         this.options.homeAssistant,
         aliasesWanted(await this.load(BridgeStorage)),
+        followLockRenames(await this.load(LockCredentialStorage)),
       ),
     );
 
@@ -137,4 +142,19 @@ function aliasesWanted(bridgeStorage: BridgeStorage): () => boolean {
     bridgeStorage.bridges.some(
       (b) => b.featureFlags?.preferEntityAlias === true,
     );
+}
+
+// Here and not in the storage, identity-resolver imports the endpoint code.
+function followLockRenames(
+  lockCredentials: LockCredentialStorage,
+): (entities: HomeAssistantEntities) => Promise<void> {
+  return (entities) => {
+    const keys = new Map<string, string>();
+    for (const registry of Object.values(entities)) {
+      const { entity_id } = registry;
+      const key = identityKey({ entity_id, registry });
+      if (key && entity_id.startsWith("lock.")) keys.set(entity_id, key);
+    }
+    return lockCredentials.followRenames(keys);
+  };
 }
