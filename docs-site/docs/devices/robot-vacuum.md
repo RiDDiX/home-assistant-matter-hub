@@ -82,8 +82,9 @@ processing, and Siri's “Vacuum Everywhere” request was refused without movem
 or a false Vacuuming display. Wording and command availability depend on the
 controller. Base emptying may still be labelled Vacuuming by the HA integration.
 
-This guard covers native RVC commands. Direct HA actions and optional OnOff or
-per-area switch controls remain separate command paths.
+This guard covers native RVC commands and, since v2.2.0, the optional per-area
+switches. Direct HA actions and the optional OnOff control remain separate
+command paths.
 
 ## Cleaning Modes
 
@@ -689,6 +690,8 @@ ServiceArea selectAreas called with: []
 ```
 
 In Matter an empty list means all rooms. Siri did not send the room, so HAMH cannot know which one you asked for. Picking the room in the Home app still works, and for one reporter so does the same command on a HomePod.
+
+Apple names a condition in the footnotes of its [Home app page](https://www.apple.com/home-app/): choosing a room with Siri is available in English (U.S.) only. Check the Siri language on the device you speak to. Whether this is the cause in #595 is not confirmed yet.
 
 As a workaround, create a scene for each room in the Home app that starts the vacuum with only that room. Name it like the command, for example "Vacuum the Kitchen".
 

@@ -426,11 +426,12 @@ const featureFlagSchema: JSONSchema7 = {
     stableIdentity: {
       title: "Stable Device Identity",
       description:
-        "Anchor each device to its Home Assistant entity registry id instead " +
-        "of the entity id, so renaming an entity no longer re-adds it in your " +
-        "controller (Alexa, Google Home, Apple Home) and keeps groups and " +
-        "automations. Records are seeded from the start, so enabling this later " +
-        "is safe and never re-adds existing devices. Default off.",
+        "Keep a device the same in your controller (Alexa, Google Home, Apple " +
+        "Home), with its groups and automations, when its entity is renamed in " +
+        "Home Assistant. The entity is recognized by the unique ID that its " +
+        "integration gave it, not by the entity ID. Entities without a unique " +
+        "ID are not covered. Records are seeded from the start, so enabling " +
+        "this later is safe and never re-adds existing devices. Default off.",
       type: "boolean",
       default: false,
     },
