@@ -20,6 +20,14 @@ const FIXTURE: ReturnType<typeof os.networkInterfaces> = {
       internal: true,
       cidr: "127.0.0.1/8",
     },
+    {
+      address: "192.168.7.99",
+      netmask: "255.255.255.255",
+      family: "IPv4",
+      mac: "00:00:00:00:00:00",
+      internal: true,
+      cidr: "192.168.7.99/32",
+    },
   ],
   enx001122334455: [
     {
@@ -121,6 +129,7 @@ const bridgeService = { bridges: [bridge] } as unknown as BridgeService;
 const haClient = { connection: { connected: true } } as HomeAssistantClient;
 const haRegistry = {
   entities: {},
+  seenEntityIds: new Set(),
   devices: {},
   states: {},
 } as unknown as HomeAssistantRegistry;
@@ -195,6 +204,7 @@ describe("diagnosticApi", () => {
       const dump = JSON.stringify(report.network);
       for (const raw of [
         "192.168.7.20",
+        "192.168.7.99",
         "fe90::1",
         "fd12:3456:789a::20",
         "2001:db8:1::20",
@@ -222,6 +232,69 @@ describe("diagnosticApi", () => {
         expect(sessionDump).not.toContain(raw);
       }
     });
+  });
+});
+
+describe("diagnosticApi anonymized addresses", () => {
+  async function exportLogs(messages: string[]): Promise<string[]> {
+    const added = messages.map((message) => ({
+      timestamp: "2027-01-01T00:00:00.000Z",
+      level: "info",
+      message,
+    }));
+    logBuffer.entries.push(...added);
+    try {
+      let report!: { recentLogs: { message: string }[] };
+      await withRouter(async (baseUrl) => {
+        const res = await fetch(
+          `${baseUrl}/diagnostic/export?logLimit=${added.length}`,
+        );
+        report = await res.json();
+      });
+      return report.recentLogs.map((l) => l.message);
+    } finally {
+      logBuffer.entries = logBuffer.entries.filter((e) => !added.includes(e));
+    }
+  }
+
+  it("keeps peer ids, the sessions in the export name the same peers (#565)", async () => {
+    const messages = [
+      "Resumed session with @1:c37a50b21359f3bc",
+      "Subscribe successful » @1:ab8f0cf6edd178a•34ed⇵fa3c 15↔14",
+      "Deleting stored subscriptions of @254:c37a50b21359f3bc: not a list",
+      // matter.js prints the fabric index in hex, this is fabric 10
+      "@a:c37a50b21359f3bc•7e83 Session ended",
+      "Last seen 12:34:56",
+    ];
+    expect(await exportLogs(messages)).toEqual(messages);
+  });
+
+  it("masks every address, also right after an @", async () => {
+    const masked = {
+      "udp://[fe80::1%eth0]:5540": "udp://[[IPv6]%eth0]:5540",
+      "udp://[fe80::4084:1fff:fe2b:d8bf]:5540": "udp://[[IPv6]]:5540",
+      "@[fe80::1]:5540": "@[[IPv6]]:5540",
+      "@2001:db8:1::20": "@[IPv6]",
+      "@20:db8:1::20": "@[IPv6]",
+      "@1:db8::20": "@[IPv6]",
+      "@1:2:3:4:5:6:7:8": "@[IPv6]",
+      "@1:c37a50b21359f3bc: fd12:3456::20": "@1:c37a50b21359f3bc: [IPv6]",
+      // longer than a node id
+      "@1:c37a50b21359f3bc0": "@[IPv6]",
+    };
+    expect(await exportLogs(Object.keys(masked))).toEqual(
+      Object.values(masked),
+    );
+  });
+
+  it("masks the host's own addresses in the hex of a payload dump", async () => {
+    expect(
+      await exportLogs([
+        "Payload 1004c0a80714 1006001122334455 1010fe900000000000000000000000000001181810fd123456789a00000000000000000020 1004c0a80763 00000000000000ff 7f000001",
+      ]),
+    ).toEqual([
+      "Payload 1004[IP] 1006[MAC] 1010[IPv6 link-local]181810[IPv6 ULA] 1004[IP] 00000000000000ff 7f000001",
+    ]);
   });
 });
 
@@ -305,6 +378,8 @@ describe("diagnosticApi anonymized entity ids", () => {
       "light.kitchen": { entity_id: "light.kitchen" },
       "cover.attic": { entity_id: "cover.attic" },
     },
+    // light.hallway is gone by now
+    seenEntityIds: new Set(["light.kitchen", "cover.attic", "light.hallway"]),
     states: { "sensor.porch": { entity_id: "sensor.porch" } },
     devices: {},
   } as unknown as HomeAssistantRegistry;
@@ -319,6 +394,11 @@ describe("diagnosticApi anonymized entity ids", () => {
     "Plugin device plugin_alarm armed",
     "Error initializing part bridge-two.aggregator.Attic_Fan",
     "Error initializing part bridge-two.aggregator.Attic_Fan.Attic_Fan_temp",
+    "Turned light.hallway on",
+    "Ignored sensor.cellar at first",
+    "Mapped entity sensor.cellar of light.hallway does not exist in Home Assistant (removed or renamed?)",
+    "PINs of lock.shedside now count for lock.front, the lock was renamed in Home Assistant",
+    "Mapped entity change detected",
   ];
 
   async function exportReport(query: string) {
@@ -375,6 +455,9 @@ describe("diagnosticApi anonymized entity ids", () => {
       "Attic",
       "Max's",
       "porch",
+      "hallway",
+      "cellar",
+      "shedside",
       "Lamp was",
       "Garage Door Opener",
       "Shelly Garage",
@@ -429,6 +512,7 @@ describe("diagnosticApi anonymized entity ids", () => {
     // fixed plugin ids carry no user data
     expect(alarm.id).toBe("plugin_alarm");
     expect(logs).toContain("Plugin device plugin_alarm armed");
+    expect(logs).toContain("Mapped entity change detected");
     // a room switch and a composed child keep their suffix on their own
     // parent's mask, so the tree tells them apart
     const [vacuum, roomSwitch] = aggregator.parts.slice(4);

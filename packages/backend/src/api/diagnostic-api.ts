@@ -1,5 +1,6 @@
 import os from "node:os";
 import { isServerModeBridge } from "@home-assistant-matter-hub/common";
+import { Bytes, ipv4ToBytes, ipv6ToBytes } from "@matter/general";
 import type { Endpoint } from "@matter/main";
 import { AggregatorEndpoint } from "@matter/main/endpoints";
 import express from "express";
@@ -109,6 +110,9 @@ function endpointTreeNode(
 // plugin endpoints with fixed ids, nothing of the user's in them
 const STRUCTURAL_IDS = new Set(SECURITY_DEVICE_IDS.map((id) => `plugin_${id}`));
 
+// Log lines about an id that is gone: a mapped entity, a renamed lock.
+const GONE_ENTITY = /(?:Mapped entity|PINs of) (\S+) (?:of|now) /;
+
 // Composed children and room switches append these to their parent's id.
 const DERIVED_SUFFIX =
   "_(?:temp|humidity|pressure|primary|climate|fan|air_purifier|sub_\\d+|roomsw_\\d+)";
@@ -210,11 +214,19 @@ function anonymizeLogMessage(message: string): string {
     /\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g,
     "[IP]",
   );
-  // Redact IPv6 addresses
-  result = result.replace(/\b[0-9a-fA-F:]{6,}\b/g, (match) => {
-    if (match.includes(":") && match.length > 8) return "[IPv6]";
-    return match;
-  });
+  // Redact IPv6 addresses. A matter.js peer id like @1:c37a50b21359f3bc stays,
+  // it ties a log line to a session (#565). Both parts are hex, and one colon
+  // alone is never an address.
+  result = result.replace(
+    /@[0-9a-fA-F]{1,3}:[0-9a-fA-F]{1,16}(?!:?[0-9a-fA-F]|::)|\b[0-9a-fA-F:]{6,}\b/g,
+    (match) => {
+      if (match.startsWith("@")) return match;
+      // 12:34:56 is a time, only a :: makes something that short an address
+      if (match.includes("::") || (match.includes(":") && match.length > 8))
+        return "[IPv6]";
+      return match;
+    },
+  );
   // Redact MAC addresses
   result = result.replace(/\b([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b/g, "[MAC]");
   return result;
@@ -254,6 +266,29 @@ function anonymizeSessions(
   };
 }
 
+// Longest first, so a value inside another one does not cut it.
+function swapAll(text: string, labels: Array<[string, string]>): string {
+  let out = text;
+  for (const [value, label] of labels) out = out.split(value).join(label);
+  return out;
+}
+
+// The payload dumps of the debug level carry the host's own addresses as hex.
+function hexLabels(
+  interfaces: NetworkDiagnosticResult["interfaces"],
+): Array<[string, string]> {
+  const labels: Array<[string, string]> = [];
+  for (const { ipv4, ipv6, mac } of interfaces) {
+    // loopback and an all zero MAC would match the zeros of any payload
+    for (const ip of ipv4.filter((ip) => !ip.startsWith("127.")))
+      labels.push([Bytes.toHex(ipv4ToBytes(ip)), addressLabel(ip)]);
+    for (const ip of ipv6.filter((ip) => ip !== "::1"))
+      labels.push([Bytes.toHex(ipv6ToBytes(ip)), addressLabel(ip)]);
+    if (/[1-9a-f]/i.test(mac)) labels.push([mac.replaceAll(":", ""), "[MAC]"]);
+  }
+  return labels.sort((a, b) => b[0].length - a[0].length);
+}
+
 function anonymizeNetwork(
   result: NetworkDiagnosticResult,
 ): NetworkDiagnosticResult {
@@ -264,13 +299,9 @@ function anonymizeNetwork(
     // enx names carry the MAC
     if (/^enx[0-9a-f]{12}$/i.test(i.name)) labels.push([i.name, "enx[MAC]"]);
   }
-  // Exact swaps, the log regex lets short forms like fe80::1 through.
+  // Exact swaps, the log regex lets short forms like ::1 through.
   labels.sort((a, b) => b[0].length - a[0].length);
-  const scrub = (text: string) => {
-    let out = text;
-    for (const [ip, label] of labels) out = out.split(ip).join(label);
-    return anonymizeLogMessage(out);
-  };
+  const scrub = (text: string) => anonymizeLogMessage(swapAll(text, labels));
   return {
     ...result,
     interfaces: result.interfaces.map((i) => ({
@@ -324,10 +355,8 @@ export function diagnosticApi(
     const bridgeData = bridges.map((b) => b.data);
     const masks = new Map<string, string>();
     if (anonymize) {
-      // every entity HA knows, logs also name the ones no bridge exposes
-      for (const id of Object.keys(haRegistry.entities)) {
-        addEntityMask(masks, id);
-      }
+      // every entity HA knew, logs also name the ones no bridge exposes
+      for (const id of haRegistry.seenEntityIds) addEntityMask(masks, id);
       for (const id of Object.keys(haRegistry.states)) addEntityMask(masks, id);
       bridges.forEach((b, i) => {
         try {
@@ -347,10 +376,18 @@ export function diagnosticApi(
           if (!masks.has(partId)) masks.set(partId, masked);
         }
       });
+      // HA never had these, and the mapping may be corrected by now
+      for (const { message } of logBuffer.entries) {
+        const id = GONE_ENTITY.exec(message)?.[1];
+        if (id) addEntityMask(masks, id);
+      }
     }
     const maskIds = idMasker(masks);
+    const ownAddresses = hexLabels(network.interfaces);
     const scrub = (text: string) =>
-      anonymize ? anonymizeLogMessage(maskIds(text)) : text;
+      anonymize
+        ? anonymizeLogMessage(swapAll(maskIds(text), ownAddresses))
+        : text;
 
     const bridgeDetails = bridges.map((b, i) => {
       const data = bridgeData[i];
