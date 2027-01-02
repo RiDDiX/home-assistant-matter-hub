@@ -319,6 +319,46 @@ describe("IdentityResolver", () => {
     expect(id.getIdentity("b", key)?.lastEntityId).toBe("light.new");
   });
 
+  it("a failed mapping re-key changes no record, so a new entity does not keep the mapping (#610)", async () => {
+    const id = new FakeIdentityStorage();
+    const map = new FakeMappingStorage();
+    const renamed = { entity_id: "light.b", registry: reg("U", "hue") };
+    const added = { entity_id: "light.a", registry: reg("new", "hue") };
+    id.setIdentity("b", "gone", {
+      endpointId: "light_a",
+      anchorEntityId: "light.a",
+      lastEntityId: "light.a",
+      missingSince: "2026-12-01T00:00:00Z",
+    });
+    id.setIdentity("b", identityKey(renamed)!, {
+      endpointId: "light_x",
+      anchorEntityId: "light.x",
+      lastEntityId: "light.a",
+    });
+    map.put("b", { entityId: "light.a", customName: "Lamp" });
+    vi.spyOn(map, "setMapping").mockRejectedValueOnce(new Error("disk full"));
+    const resolver = new IdentityResolver(asIdentity(id), asMapping(map));
+    const before = structuredClone(id.getBridgeIdentities("b"));
+    const pass = () =>
+      resolver.resolveIdentities(
+        "b",
+        [added, renamed],
+        (e) => map.getMapping("b", e),
+        true,
+        fakeLogger(),
+      );
+
+    await expect(pass()).rejects.toThrow("disk full");
+    expect(id.getBridgeIdentities("b")).toEqual(before);
+
+    const res = await pass();
+    expect(res.get("light.a")?.endpointId).toBe("light_a");
+    expect(res.get("light.b")?.endpointId).toBe("light_x");
+    expect(map.getMappingsForBridge("b")).toEqual([
+      { entityId: "light.b", customName: "Lamp" },
+    ]);
+  });
+
   it("two entities swapping entity_ids in one pass keep their own mappings (#543)", async () => {
     const id = new FakeIdentityStorage();
     const map = new FakeMappingStorage();
@@ -602,6 +642,458 @@ describe("IdentityResolver", () => {
     expect(id.getIdentity("b", key1)?.lastEntityId).toBe("light.a");
   });
 
+  it("re-pair recipe: of several gone entities on an entity_id the latest one hands its ids on (#610)", async () => {
+    const id = new FakeIdentityStorage();
+    const resolver = new IdentityResolver(
+      asIdentity(id),
+      asMapping(new FakeMappingStorage()),
+    );
+    const gone = (endpointId: string, missing: string, created: string) => ({
+      endpointId,
+      anchorEntityId: endpointId.replace("_", "."),
+      lastEntityId: "light.a",
+      missingSince: `2026-${missing}T00:00:00Z`,
+      createdAt: `2026-${created}T00:00:00Z`,
+    });
+    id.setIdentity("b", "first", gone("light_first", "11-01", "04-01"));
+    id.setIdentity("b", "older", gone("light_older", "12-01", "01-01"));
+    id.setIdentity("b", "last", gone("light_last", "12-01", "02-01"));
+    id.setIdentity("b", "other", {
+      ...gone("light_other", "12-31", "03-01"),
+      lastEntityId: "light.b",
+    });
+
+    const res = await resolver.resolveIdentities(
+      "b",
+      [{ entity_id: "light.a", registry: reg("U2", "hue") }],
+      () => undefined,
+      true,
+      fakeLogger(),
+    );
+    expect(res.get("light.a")).toMatchObject({
+      endpointId: "light_last",
+      anchorEntityId: "light.last",
+    });
+  });
+
+  it.each([
+    { who: "gone too", missingSince: "2026-12-01T00:00:00Z", at: "light.a" },
+    { who: "still there", missingSince: undefined, at: "light.b#2" },
+  ])("re-pair recipe: the new entity gets anchor $at when another one with the old anchor is $who (#610)", async ({
+    missingSince,
+    at,
+  }) => {
+    const id = new FakeIdentityStorage();
+    const resolver = new IdentityResolver(
+      asIdentity(id),
+      asMapping(new FakeMappingStorage()),
+    );
+    id.setIdentity("b", "gone", {
+      endpointId: "Lamp",
+      anchorEntityId: "light.a",
+      lastEntityId: "light.b",
+      missingSince: "2026-12-01T00:00:00Z",
+    });
+    id.setIdentity("b", "other", {
+      endpointId: "light_a",
+      anchorEntityId: "light.a",
+      lastEntityId: "light.a",
+      missingSince,
+    });
+    const res = await resolver.resolveIdentities(
+      "b",
+      [{ entity_id: "light.b", registry: reg("new", "hue") }],
+      () => undefined,
+      true,
+      fakeLogger(),
+    );
+    expect(res.get("light.b")).toMatchObject({
+      endpointId: "Lamp",
+      anchorEntityId: at,
+    });
+  });
+
+  it("a new entity on the first name of a gone one leaves it its anchor", async () => {
+    const id = new FakeIdentityStorage();
+    const resolver = new IdentityResolver(
+      asIdentity(id),
+      asMapping(new FakeMappingStorage()),
+    );
+    id.setIdentity("b", "gone", {
+      endpointId: "Lamp",
+      anchorEntityId: "light.a",
+      lastEntityId: "light.b",
+      missingSince: "2026-12-01T00:00:00Z",
+    });
+    const res = await resolver.resolveIdentities(
+      "b",
+      [{ entity_id: "light.a", registry: reg("new", "hue") }],
+      () => undefined,
+      true,
+      fakeLogger(),
+    );
+    expect(res.get("light.a")).toMatchObject({
+      endpointId: "light_a",
+      anchorEntityId: "light.a#2",
+    });
+  });
+
+  it.each([
+    { order: ["light.b", "light.a"], unique: true },
+    { order: ["light.a", "light.b"], unique: true },
+    { order: ["light.b", "light.a"], unique: false },
+    { order: ["light.a", "light.b"], unique: false },
+  ])("of two new entities the one on the last entity_id takes over a gone one, $order, unique_id on light.a $unique (#610)", async ({
+    order,
+    unique,
+  }) => {
+    const id = new FakeIdentityStorage();
+    const resolver = new IdentityResolver(
+      asIdentity(id),
+      asMapping(new FakeMappingStorage()),
+    );
+    // was light.a, then renamed to light.b, then removed
+    id.setIdentity("b", "gone", {
+      endpointId: "light_a",
+      anchorEntityId: "light.a",
+      lastEntityId: "light.b",
+      missingSince: "2026-12-01T00:00:00Z",
+    });
+    const entities = order.map((entity_id) => ({
+      entity_id,
+      registry:
+        unique || entity_id === "light.b"
+          ? reg(`new ${entity_id}`, "hue")
+          : undefined,
+    }));
+    const res = await resolver.resolveIdentities(
+      "b",
+      entities,
+      () => undefined,
+      true,
+      fakeLogger(),
+    );
+    expect(res.get("light.b")).toMatchObject({
+      endpointId: "light_a",
+      anchorEntityId: "light.a",
+    });
+    expect(res.get("light.a")).toMatchObject({
+      endpointId: "light_a_2",
+      anchorEntityId: "light.a#2",
+    });
+  });
+
+  it.each([
+    { at: ["light.a", "light_a"], who: "one without a unique_id" },
+    {
+      at: ["light.a", "light_a"],
+      who: "one that gets its unique_id in the same pass",
+      unique_id: "U3",
+    },
+    {
+      at: ["light.a", "Lamp"],
+      who: "one without a unique_id, other name",
+      added: ["light_a", "light.a"],
+      anchor: "light.a#2",
+    },
+    { at: ["light.b", "light_b"], who: "one that has a unique_id only now" },
+    {
+      at: ["light.b", "light_b_2"],
+      who: "one that has a unique_id only now, suffixed",
+      added: ["light_b_2", "light.b"],
+    },
+    {
+      at: ["light.b", "light_b"],
+      who: "one that has a unique_id only now, same anchor",
+      anchorEntityId: "light.b",
+    },
+  ])("a mounted entity keeps its endpoint id when a gone one is replaced, $who (#610)", async ({
+    at: [mounted, mountedAt],
+    anchorEntityId = "light.a",
+    // else the new one is a device of its own
+    added = ["light_b", "light.b"],
+    anchor = "light.a",
+    unique_id,
+  }) => {
+    const id = new FakeIdentityStorage();
+    const resolver = new IdentityResolver(
+      asIdentity(id),
+      asMapping(new FakeMappingStorage()),
+    );
+    // was light.a, then renamed to light.b, then removed
+    id.setIdentity("b", "gone", {
+      endpointId: "light_a",
+      anchorEntityId,
+      lastEntityId: "light.b",
+      missingSince: "2026-12-01T00:00:00Z",
+    });
+    const res = await resolver.resolveIdentities(
+      "b",
+      [
+        { entity_id: "light.b", registry: reg("U2", "hue") },
+        {
+          entity_id: "light.a",
+          registry: unique_id ? reg(unique_id, "hue") : undefined,
+        },
+      ],
+      (entityId) =>
+        entityId === mounted && mountedAt === "Lamp"
+          ? { entityId, customName: "Lamp" }
+          : undefined,
+      true,
+      fakeLogger(),
+      new Map([[mounted, mountedAt]]),
+    );
+    expect(res.get("light.b")).toMatchObject({
+      endpointId: added[0],
+      anchorEntityId: added[1],
+    });
+    if (mounted === "light.a") {
+      expect(res.get("light.a")).toMatchObject({
+        endpointId: mountedAt,
+        anchorEntityId: anchor,
+      });
+    }
+  });
+
+  it.each([
+    { entityId: "light.b", who: "another name" },
+    { entityId: "light.a", who: "its name" },
+  ])("a new entity on $who does not get a gone one's endpoint id that a live one has (#610)", async ({
+    entityId: added,
+  }) => {
+    const id = new FakeIdentityStorage();
+    const resolver = new IdentityResolver(
+      asIdentity(id),
+      asMapping(new FakeMappingStorage()),
+    );
+    // three devices with the same custom name, the first one is gone
+    const c = { entity_id: "light.c", registry: reg("U3", "hue") };
+    id.setIdentity("b", "gone", {
+      endpointId: "Same",
+      anchorEntityId: "light.a",
+      lastEntityId: "light.a",
+      missingSince: "2026-12-01T00:00:00Z",
+    });
+    id.setIdentity("b", identityKey(c)!, {
+      endpointId: "Same",
+      anchorEntityId: "light.c",
+      lastEntityId: "light.c",
+    });
+    const res = await resolver.resolveIdentities(
+      "b",
+      [c, { entity_id: added, registry: reg("U2", "hue") }],
+      (entityId) => ({ entityId, customName: "Same" }),
+      true,
+      fakeLogger(),
+    );
+    expect(res.get("light.c")).toMatchObject({
+      endpointId: "Same",
+      anchorEntityId: "light.c",
+    });
+    expect(res.get(added)).toMatchObject({
+      endpointId: "Same_2",
+      anchorEntityId: added,
+    });
+  });
+
+  // light.a took endpoint id and anchor over while light.c was gone
+  it.each([
+    { who: "the newer one", pass: ["light.c", "light.a"], winner: "light.a" },
+    {
+      who: "the one with a date",
+      pass: ["light.c", "light.a"],
+      undated: "light.c",
+      winner: "light.a",
+    },
+    {
+      who: "the one that is not disabled",
+      pass: ["light.a", "light.c"],
+      disabled: "light.a",
+      winner: "light.c",
+    },
+    {
+      who: "the one that was not gone, also disabled,",
+      pass: ["light.a", "light.c"],
+      returned: "light.c",
+      disabled: "light.a",
+      winner: "light.a",
+    },
+    {
+      who: "the one on the bridge",
+      pass: ["light.c"],
+      returned: "light.c",
+      winner: "light.c",
+    },
+    {
+      who: "the newer one, not a third id,",
+      pass: ["light.c", "light.a"],
+      winner: "light.a",
+      loserAt: "Lamp",
+    },
+    {
+      who: "the one that was not gone",
+      pass: ["light.a", "light.c"],
+      returned: "light.a",
+      winner: "light.c",
+    },
+  ])("$who keeps the ids that two devices share (#610)", async ({
+    pass,
+    returned,
+    disabled,
+    undated,
+    winner,
+    loserAt,
+  }) => {
+    const id = new FakeIdentityStorage();
+    const resolver = new IdentityResolver(
+      asIdentity(id),
+      asMapping(new FakeMappingStorage()),
+    );
+    const entity = (entity_id: string) => ({
+      entity_id,
+      registry: reg(`uid ${entity_id}`, "hue"),
+    });
+    const key = (entityId: string) => identityKey(entity(entityId))!;
+    for (const [entityId, createdAt] of [
+      ["light.c", "2026-01-01T00:00:00Z"],
+      ["light.a", "2026-12-01T00:00:00Z"],
+    ]) {
+      id.setIdentity("b", key(entityId), {
+        endpointId: (entityId !== winner && loserAt) || "light_c",
+        anchorEntityId: "light.c",
+        lastEntityId: entityId,
+        createdAt: entityId === undated ? undefined : createdAt,
+        missingSince:
+          entityId === returned ? "2026-06-01T00:00:00Z" : undefined,
+      });
+    }
+    await resolver.resolveIdentities(
+      "b",
+      pass.map(entity),
+      (entityId) => ({ entityId, disabled: entityId === disabled }),
+      true,
+      fakeLogger(),
+      new Map(),
+      new Set(returned && [key(returned)]),
+    );
+    expect(id.getIdentity("b", key(winner))).toMatchObject({
+      endpointId: "light_c",
+      anchorEntityId: "light.c",
+    });
+    const other = winner === "light.a" ? "light.c" : "light.a";
+    expect(id.getIdentity("b", key(other))).toMatchObject({
+      endpointId: loserAt ?? "light_c_2",
+      anchorEntityId: `${other}#2`,
+    });
+
+    // for good, also when both are on the bridge after a restart
+    for (const order of [
+      [other, winner],
+      [winner, other],
+    ]) {
+      const res = await resolver.resolveIdentities(
+        "b",
+        order.map(entity),
+        () => undefined,
+        true,
+        fakeLogger(),
+      );
+      expect(res.get(winner)?.endpointId).toBe("light_c");
+    }
+  });
+
+  it.each([
+    [["light.a", "light.b"]],
+    [["light.b", "light.a"]],
+  ])("an entity keeps its ids when it is renamed as the one it replaced returns, order %s (#610)", async (order) => {
+    const id = new FakeIdentityStorage();
+    const mapping = new FakeMappingStorage();
+    const resolver = new IdentityResolver(asIdentity(id), asMapping(mapping));
+    mapping.put("b", { entityId: "light.a", customName: "Lamp" });
+    // the old one is back on light.a, the new one is light.b now
+    const uids: Record<string, string> = { "light.a": "old", "light.b": "new" };
+    const entities = order.map((entity_id) => ({
+      entity_id,
+      registry: reg(uids[entity_id], "hue"),
+    }));
+    for (const entity of entities) {
+      id.setIdentity("b", identityKey(entity)!, {
+        endpointId: "light_a",
+        anchorEntityId: "light.a",
+        lastEntityId: "light.a",
+        createdAt:
+          entity.entity_id === "light.a"
+            ? "2026-01-01T00:00:00Z"
+            : "2026-12-01T00:00:00Z",
+      });
+    }
+    const old = identityKey({
+      entity_id: "light.a",
+      registry: reg("old", "hue"),
+    })!;
+    id.markIdentityMissing("b", old, "2026-12-01T00:00:00Z");
+    // one without a unique_id stands where the old one would go
+    const plain = { entity_id: "light.a_2" };
+    const res = await resolver.resolveIdentities(
+      "b",
+      [...entities, plain],
+      () => undefined,
+      true,
+      fakeLogger(),
+      new Map([
+        ["light.a", "light_a"],
+        ["light.a_2", "light_a_2"],
+      ]),
+      new Set([old]),
+    );
+    expect(id.getIdentity("b", old)?.missingSince).toBeUndefined();
+    expect(res.get("light.b")).toMatchObject({
+      endpointId: "light_a",
+      anchorEntityId: "light.a",
+    });
+    expect(res.get("light.a_2")?.endpointId).toBe("light_a_2");
+    expect(res.get("light.a")).toMatchObject({
+      endpointId: "light_a_3",
+      anchorEntityId: "light.a#2",
+    });
+    expect(mapping.getMapping("b", "light.b")?.customName).toBe("Lamp");
+    expect(mapping.getMapping("b", "light.a")).toBeUndefined();
+  });
+
+  it("an entity that returns does not take a shared endpoint id from the one in use (#610)", async () => {
+    const id = new FakeIdentityStorage();
+    const resolver = new IdentityResolver(
+      asIdentity(id),
+      asMapping(new FakeMappingStorage()),
+    );
+    // both have the same custom name, the second one came while the first was gone
+    const entities = ["light.a", "light.b"].map((entity_id) => ({
+      entity_id,
+      registry: reg(entity_id, "hue"),
+    }));
+    for (const entity of entities) {
+      id.setIdentity("b", identityKey(entity)!, {
+        endpointId: "Lamp",
+        anchorEntityId: entity.entity_id,
+        lastEntityId: entity.entity_id,
+      });
+    }
+    const first = identityKey(entities[0])!;
+    id.markIdentityMissing("b", first, "2026-12-01T00:00:00Z");
+    const res = await resolver.resolveIdentities(
+      "b",
+      entities,
+      () => undefined,
+      true,
+      fakeLogger(),
+      new Map(),
+      new Set([first]),
+    );
+    expect(res.get("light.b")?.endpointId).toBe("Lamp");
+    expect(res.get("light.a")?.endpointId).toBe("Lamp_2");
+  });
+
   it("a new entity on a renamed entity's old name gets its own anchor", async () => {
     const id = new FakeIdentityStorage();
     const resolver = new IdentityResolver(
@@ -631,6 +1123,10 @@ describe("IdentityResolver", () => {
     const again = await pass([renamed, added]);
     expect(again.get("light.b")?.anchorEntityId).toBe(anchorB);
     expect(again.get("light.a")?.anchorEntityId).toBe(anchorA);
+
+    // one without a unique_id too
+    const keyless = await pass([renamed, { entity_id: "light.a" }]);
+    expect(keyless.get("light.a")?.anchorEntityId).toBe("light.a#3");
   });
 });
 
@@ -1041,7 +1537,10 @@ describe("stable identity through BridgeEndpointManager (#404)", () => {
     expect(second!.id).toBe("switch_s");
   });
 
-  it("stamps missingSince when the entity leaves the full registry, clears on return, never auto-deletes (orphan cleanup)", async () => {
+  it.each([
+    true,
+    false,
+  ])("stamps missingSince when the entity leaves the full registry, clears on return, never auto-deletes (orphan cleanup), option %s", async (stableIdentity) => {
     const ha = makeHa();
     setEntity(ha, "switch.orphan", { unique_id: "U", platform: "hue" });
     // A second entity keeps the registry non-empty: a fully empty snapshot
@@ -1050,7 +1549,7 @@ describe("stable identity through BridgeEndpointManager (#404)", () => {
     const identity = new FakeIdentityStorage();
     const manager = await buildManager(
       ha,
-      makeProvider("bridge-orphan", { stableIdentity: true }),
+      makeProvider("bridge-orphan", { stableIdentity }),
       new FakeMappingStorage(),
       identity,
     );
@@ -1209,14 +1708,19 @@ describe("stable identity through BridgeEndpointManager (#404)", () => {
     });
   });
 
-  for (const later of [false, true]) {
-    it(`an entity renamed out of the filter keeps its device when a new one takes its old entity_id (${later ? "later refresh" : "same refresh"})`, async () => {
+  for (const [later, unique_id] of [
+    [false, "UB"],
+    [true, "UB"],
+    [false, undefined],
+    [true, undefined],
+  ] as const) {
+    it(`an entity renamed out of the filter keeps its device when a new one takes its old entity_id (${later ? "later refresh" : "same refresh"}, unique_id ${unique_id})`, async () => {
       const ha = makeHa();
       setEntity(ha, "switch.x_a", { unique_id: "UA", platform: "hue" });
       const manager = await buildManager(
         ha,
         makeProvider(
-          `bridge-excluded-reuse-${later}`,
+          `bridge-excluded-reuse-${later}-${unique_id}`,
           { stableIdentity: true },
           { includePattern: "switch.x*" },
         ),
@@ -1229,7 +1733,7 @@ describe("stable identity through BridgeEndpointManager (#404)", () => {
       removeEntity(ha, "switch.x_a");
       setEntity(ha, "switch.a", { unique_id: "UA", platform: "hue" });
       if (later) await manager.refreshDevices();
-      setEntity(ha, "switch.x_a", { unique_id: "UB", platform: "hue" });
+      setEntity(ha, "switch.x_a", { unique_id, platform: "hue" });
       await manager.refreshDevices();
       const b = await read(manager, "switch.x_a");
       expect(b?.id).toBe("switch_x_a_2");
@@ -1284,6 +1788,193 @@ describe("stable identity through BridgeEndpointManager (#404)", () => {
     expect(hasAllocatedEndpoint(manager.root, "switch_x_a")).toBe(true);
   });
 
+  it.each([
+    { when: "same refresh", unique_id: "UA" },
+    { when: "later refresh", unique_id: "UA" },
+    { when: "same refresh", unique_id: undefined },
+  ])("an entity renamed onto the entity_id of a removed one keeps its own number, $when, unique_id $unique_id (#610)", async ({
+    when,
+    unique_id,
+  }) => {
+    const ha = makeHa();
+    setEntity(ha, "switch.a", { unique_id, platform: "hue" });
+    setEntity(ha, "switch.b", { unique_id: "UB", platform: "hue" });
+    const manager = await buildManager(
+      ha,
+      makeProvider("bridge-onto-removed", { stableIdentity: true }),
+      new FakeMappingStorage(),
+      new FakeIdentityStorage(),
+    );
+    await manager.refreshDevices();
+    const removed = await read(manager, "switch.a");
+    const renamed = await read(manager, "switch.b");
+
+    removeEntity(ha, "switch.a");
+    if (when === "later refresh") await manager.refreshDevices();
+    removeEntity(ha, "switch.b");
+    setEntity(ha, "switch.a", { unique_id: "UB", platform: "hue" });
+    await manager.refreshDevices();
+    expect(await read(manager, "switch.a")).toEqual({
+      ...renamed,
+      nodeLabel: "switch.a",
+    });
+    expect(await read(manager, "switch.b")).toBeUndefined();
+
+    // the removed one still has its number when it returns
+    if (!unique_id) return;
+    setEntity(ha, "switch.c", { unique_id, platform: "hue" });
+    await manager.refreshDevices();
+    expect(await read(manager, "switch.c")).toEqual({
+      ...removed,
+      nodeLabel: "switch.c",
+    });
+  });
+
+  it.each([
+    { unique_id: "UB", left: "switch.a" },
+    { unique_id: undefined, left: "switch.a" },
+    { unique_id: "UB", left: undefined },
+  ])("a custom name stays with the entity that has the entity_id now, unique_id $unique_id, the first one was $left (#610)", async ({
+    unique_id,
+    left,
+  }) => {
+    const ha = makeHa();
+    setEntity(ha, "switch.x_a", { unique_id: "UA", platform: "hue" });
+    const mapping = new FakeMappingStorage();
+    const manager = await buildManager(
+      ha,
+      makeProvider(
+        "bridge-settled",
+        { stableIdentity: true },
+        { includePattern: "switch.x*" },
+      ),
+      mapping,
+      new FakeIdentityStorage(),
+    );
+    await manager.refreshDevices();
+
+    // UA leaves the bridge or HA, another one gets its entity_id and a name
+    if (left) setEntity(ha, left, { unique_id: "UA", platform: "hue" });
+    setEntity(ha, "switch.x_a", { unique_id, platform: "hue" });
+    await manager.refreshDevices();
+    mapping.put("bridge-settled", {
+      entityId: "switch.x_a",
+      customName: "Lamp",
+    });
+    await manager.refreshDevices();
+    const at = (entityId: string) =>
+      [...manager.root.parts].find(
+        (p) => (p as { entityId?: string }).entityId === entityId,
+      );
+    const before = at("switch.x_a");
+
+    // UA is on the bridge again under a new one
+    if (left) removeEntity(ha, left);
+    setEntity(ha, "switch.x_b", { unique_id: "UA", platform: "hue" });
+    await manager.refreshDevices();
+    expect(at("switch.x_a")).toBe(before);
+    expect((await read(manager, "switch.x_a"))?.nodeLabel).toBe("Lamp");
+    expect((await read(manager, "switch.x_b"))?.nodeLabel).toBe("switch.x_b");
+  });
+
+  it.each([
+    false,
+    true,
+  ])("a custom name follows its entity when the first write fails, restart before the next one %s (#610)", async (restart) => {
+    const ha = makeHa();
+    setEntity(ha, "switch.a", { unique_id: "UA", platform: "hue" });
+    const mapping = new FakeMappingStorage();
+    const identity = new FakeIdentityStorage();
+    const start = () =>
+      buildManager(
+        ha,
+        makeProvider("bridge-name-retry", { stableIdentity: true }),
+        mapping,
+        identity,
+      );
+    let manager = await start();
+    await manager.refreshDevices();
+    // UB replaces UA, the name is for UB
+    setEntity(ha, "switch.a", { unique_id: "UB", platform: "hue" });
+    await manager.refreshDevices();
+    mapping.put("bridge-name-retry", {
+      entityId: "switch.a",
+      customName: "Lamp",
+    });
+    await manager.refreshDevices();
+
+    setEntity(ha, "switch.b", { unique_id: "UB", platform: "hue" });
+    setEntity(ha, "switch.a", { unique_id: "UA", platform: "hue" });
+    vi.spyOn(mapping, "setMapping").mockRejectedValueOnce(
+      new Error("disk full"),
+    );
+    await expect(manager.refreshDevices()).rejects.toThrow("disk full");
+    if (restart) manager = await start();
+    await manager.refreshDevices();
+    expect((await read(manager, "switch.b"))?.nodeLabel).toBe("Lamp");
+    expect((await read(manager, "switch.a"))?.nodeLabel).toBe("switch.a");
+  });
+
+  it.each([
+    "UB",
+    undefined,
+  ])("an entity that returns under another entity_id gets its device back from the new one on the old entity_id, unique_id %s (#610)", async (unique_id) => {
+    const ha = makeHa();
+    setEntity(ha, "switch.a", { unique_id: "UA", platform: "hue" });
+    setEntity(ha, "switch.other", { unique_id: "UO", platform: "hue" });
+    const mapping = new FakeMappingStorage();
+    const bridgeId = `bridge-back-${unique_id}`;
+    mapping.put(bridgeId, { entityId: "switch.a", customName: "Lamp" });
+    const manager = await buildManager(
+      ha,
+      makeProvider(bridgeId, { stableIdentity: true }),
+      mapping,
+      new FakeIdentityStorage(),
+    );
+    await manager.refreshDevices();
+    const before = await read(manager, "switch.a");
+    // gone, its endpoint stays for the grace time
+    removeEntity(ha, "switch.a");
+    await manager.refreshDevices();
+
+    setEntity(ha, "switch.b", { unique_id: "UA", platform: "hue" });
+    setEntity(ha, "switch.a", { unique_id, platform: "hue" });
+    await manager.refreshDevices();
+    expect(await read(manager, "switch.b")).toEqual(before);
+    const added = await read(manager, "switch.a");
+    expect(added?.nodeLabel).toBe("switch.a");
+    expect(added?.number).not.toBe(before?.number);
+    expect(added?.uniqueId).not.toBe(before?.uniqueId);
+  });
+
+  it("an entity that returns gets its own number back, not the one of a removed entity (#610)", async () => {
+    const ha = makeHa();
+    setEntity(ha, "switch.a", { unique_id: "UA", platform: "hue" });
+    setEntity(ha, "switch.b", { unique_id: "UB", platform: "hue" });
+    const manager = await buildManager(
+      ha,
+      makeProvider("bridge-take-turns", { stableIdentity: true }),
+      new FakeMappingStorage(),
+      new FakeIdentityStorage(),
+    );
+    await manager.refreshDevices();
+    const before: Record<string, unknown> = {
+      UA: await read(manager, "switch.a"),
+      UB: {
+        ...(await read(manager, "switch.b")),
+        nodeLabel: "switch.a",
+      },
+    };
+
+    // they take turns on switch.a, only one of them is there
+    removeEntity(ha, "switch.b");
+    for (const unique_id of ["UB", "UA", "UB"]) {
+      setEntity(ha, "switch.a", { unique_id, platform: "hue" });
+      await manager.refreshDevices();
+      expect(await read(manager, "switch.a")).toEqual(before[unique_id]);
+    }
+  });
+
   it("a customName edit of a keyless entity frees its old number with the flag on", async () => {
     const ha = makeHa();
     setEntity(ha, "switch.plain");
@@ -1334,6 +2025,82 @@ describe("stable identity through BridgeEndpointManager (#404)", () => {
     expect(identity.getIdentity("bridge-repair", key)?.endpointId).toBe(
       "switch_a",
     );
+  });
+
+  it.each([
+    { was: "renamed", entityId: "switch.b", newId: "switch.b" },
+    { was: "renamed", entityId: "switch.b", newId: "switch.a" },
+    { was: "given a name", entityId: "switch.a", newId: "switch.a" },
+  ])("a re-paired device on $newId keeps the id of a switch.a that was $was (#610)", async ({
+    entityId,
+    newId,
+  }) => {
+    const ha = makeHa();
+    setEntity(ha, "switch.a", { unique_id: "U1", platform: "hue" });
+    const provider = makeProvider("bridge-moved", { stableIdentity: true });
+    const mapping = new FakeMappingStorage();
+    const identity = new FakeIdentityStorage();
+    const manager = await buildManager(ha, provider, mapping, identity);
+    await manager.refreshDevices();
+    const before = await read(manager, "switch.a");
+
+    removeEntity(ha, "switch.a");
+    setEntity(ha, entityId, { unique_id: "U1", platform: "hue" });
+    if (entityId === "switch.a") {
+      mapping.put("bridge-moved", { entityId, customName: "Kitchen" });
+    }
+    await manager.refreshDevices();
+
+    // the mounted endpoint stays anyway, a restart builds it from the record
+    removeEntity(ha, entityId);
+    setEntity(ha, newId, { unique_id: "U2", platform: "hue" });
+    await manager.refreshDevices();
+    const restarted = await buildManager(ha, provider, mapping, identity);
+    await restarted.refreshDevices();
+    const same = {
+      id: "switch_a",
+      uniqueId: before?.uniqueId,
+      serialNumber: before?.serialNumber,
+    };
+    expect(await read(restarted, newId)).toMatchObject(same);
+
+    // the old device comes back next to the one that took its place
+    setEntity(ha, "switch.back", { unique_id: "U1", platform: "hue" });
+    await restarted.refreshDevices();
+    expect(await read(restarted, newId)).toMatchObject(same);
+    const back = await read(restarted, "switch.back");
+    expect(back?.id).toBe("switch_a_2");
+    expect(back?.uniqueId).not.toBe(before?.uniqueId);
+    expect(back?.serialNumber).not.toBe(before?.serialNumber);
+  });
+
+  it.each([
+    "while it runs",
+    "while it is down",
+  ])("a device in use keeps its number when its former replacement returns %s (#610)", async (when) => {
+    const ha = makeHa();
+    const provider = makeProvider("bridge-and-back", { stableIdentity: true });
+    const mapping = new FakeMappingStorage();
+    const identity = new FakeIdentityStorage();
+    let manager = await buildManager(ha, provider, mapping, identity);
+    // U2 replaces U1 for a while
+    for (const unique_id of ["U1", "U2", "U1"]) {
+      setEntity(ha, "switch.a", { unique_id, platform: "hue" });
+      await manager.refreshDevices();
+    }
+    const before = await read(manager, "switch.a");
+
+    if (when === "while it is down") {
+      manager = await buildManager(ha, provider, mapping, identity);
+    }
+    setEntity(ha, "switch.b", { unique_id: "U2", platform: "hue" });
+    await manager.refreshDevices();
+    expect(await read(manager, "switch.a")).toMatchObject({
+      id: "switch_a",
+      uniqueId: before?.uniqueId,
+      serialNumber: before?.serialNumber,
+    });
+    expect((await read(manager, "switch.b"))?.id).toBe("switch_a_2");
   });
 
   // X was switch.a and is renamed to switch.b, a new entity Y takes switch.a.

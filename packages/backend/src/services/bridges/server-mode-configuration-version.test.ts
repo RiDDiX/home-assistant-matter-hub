@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type BridgeData,
+  type EntityMappingConfig,
   type HomeAssistantEntityState,
   HomeAssistantMatcherType,
 } from "@home-assistant-matter-hub/common";
@@ -493,8 +494,10 @@ describe("server mode ConfigurationVersion follows the device set", () => {
       heldByOtherIdentity: EntityIdentityStorage.prototype.heldByOtherIdentity,
       setIdentity: (_b: string, k: string, r: Record<string, unknown>) =>
         records.set(k, r),
-      markIdentityMissing() {},
-      clearIdentityMissing() {},
+      markIdentityMissing: (_b: string, k: string, missingSince: string) =>
+        records.set(k, { missingSince, ...records.get(k) }),
+      clearIdentityMissing: (_b: string, k: string) =>
+        delete records.get(k)?.missingSince,
     } as unknown as EntityIdentityStorage;
     return start(
       ha,
@@ -513,9 +516,12 @@ describe("server mode ConfigurationVersion follows the device set", () => {
     );
   }
 
-  it("moves a device off the id of an entity renamed out of the filter with Stable Device Identity", async () => {
+  it.each([
+    "UB",
+    undefined,
+  ])("moves a device off the id of an entity renamed out of the filter with Stable Device Identity, unique_id %s", async (unique_id) => {
     const ha = haRegistry([]);
-    const keyed = (id: string, key: string) => {
+    const keyed = (id: string, key?: string) => {
       addSwitch(ha, id);
       Object.assign(ha.entities[id], { unique_id: key, platform: "test" });
     };
@@ -529,7 +535,7 @@ describe("server mode ConfigurationVersion follows the device set", () => {
     delete ha.entities["switch.x_a"];
     delete ha.states["switch.x_a"];
     keyed("switch.a", "UA");
-    keyed("switch.x_a", "UB");
+    keyed("switch.x_a", unique_id);
     await m.refreshDevices();
     const b = { id: device(m, "switch.x_a")!.id, number: at("switch_x_a_2") };
     expect(b.id).toBe("switch_x_a_2");
@@ -543,6 +549,118 @@ describe("server mode ConfigurationVersion follows the device set", () => {
     expect(device(m, "switch.x_c")?.id).toBe("switch_x_a");
     expect(at("switch_x_a")).toBe(a.number);
     expect(at("switch_x_a_2")).toBe(b.number);
+  });
+
+  it("keeps the number of a device when another one leaves or returns (#610)", async () => {
+    const ha = haRegistry([]);
+    const keyed = (id: string, key: string) => {
+      addSwitch(ha, id);
+      Object.assign(ha.entities[id], { unique_id: key, platform: "test" });
+    };
+    const remove = (id: string) => {
+      delete ha.entities[id];
+      delete ha.states[id];
+    };
+    keyed("switch.x_a", "UA");
+    keyed("switch.x_b", "UB");
+    const m = await startKeyed(ha);
+    const at = (id: string) => device(m, id)?.number;
+    const a = at("switch.x_a");
+    const b = at("switch.x_b");
+
+    // A is removed and B gets its entity_id
+    remove("switch.x_a");
+    remove("switch.x_b");
+    keyed("switch.x_a", "UB");
+    await m.refreshDevices();
+    expect(at("switch.x_a")).toBe(b);
+
+    // they take turns on it
+    keyed("switch.x_a", "UA");
+    await m.refreshDevices();
+    expect(at("switch.x_a")).toBe(a);
+    keyed("switch.x_a", "UB");
+    await m.refreshDevices();
+    expect(at("switch.x_a")).toBe(b);
+
+    // A is back, C replaces it for a while and returns later
+    keyed("switch.x_c", "UA");
+    await m.refreshDevices();
+    for (const key of ["UC", "UA"]) {
+      expect(at("switch.x_c")).toBe(a);
+      keyed("switch.x_c", key);
+      await m.refreshDevices();
+    }
+    keyed("switch.x_d", "UC");
+    await m.refreshDevices();
+    expect(at("switch.x_c")).toBe(a);
+    expect(at("switch.x_d")).toBeDefined();
+  });
+
+  it("keeps the number of a device when another one returns while the node has none (#610)", async () => {
+    const ha = haRegistry([]);
+    const only = (...devices: [string, string][]) => {
+      for (const id of Object.keys(ha.entities)) {
+        delete ha.entities[id];
+        delete ha.states[id];
+      }
+      for (const [id, unique_id] of devices) {
+        addSwitch(ha, id);
+        Object.assign(ha.entities[id], { unique_id, platform: "test" });
+      }
+    };
+    only(["switch.x_a", "UA"]);
+    const m = await startKeyed(ha);
+    const number = device(m, "switch.x_a")?.number;
+
+    // UB replaces UA for a while, then both are in HA but not on the node
+    only(["switch.x_a", "UB"]);
+    await m.refreshDevices();
+    only(["switch.x_a", "UA"]);
+    await m.refreshDevices();
+    only(["switch.y_a", "UA"], ["switch.y_b", "UB"]);
+    await m.refreshDevices();
+    only(["switch.x_a", "UA"], ["switch.x_b", "UB"]);
+    await m.refreshDevices();
+    expect(device(m, "switch.x_a")?.number).toBe(number);
+    expect(device(m, "switch.x_b")).toBeDefined();
+  });
+
+  it("retries a device whose endpoint id is still mounted under one that has to move (#610)", async () => {
+    const ha = haRegistry([]);
+    const m = await startKeyed(ha);
+    const { mappingStorage } = m as unknown as {
+      mappingStorage: EntityMappingStorage;
+    };
+    vi.spyOn(mappingStorage, "getMapping").mockImplementation((_b, id) =>
+      id === "switch.x_b"
+        ? ({ customName: "switch_x_a" } as EntityMappingConfig)
+        : undefined,
+    );
+    const put = (id: string, unique_id?: string) => {
+      delete ha.entities[id];
+      addSwitch(ha, id);
+      Object.assign(ha.entities[id], { unique_id, platform: "test" });
+    };
+    put("switch.x_b");
+    await m.refreshDevices();
+    put("switch.x_a", "UA");
+    await m.refreshDevices();
+    const number = device(m, "switch.x_a")?.number;
+    expect(device(m, "switch.x_b")?.id).toBe("switch_x_a");
+
+    // they swap, the one without a unique_id is built first
+    put("switch.x_a");
+    put("switch.x_b", "UA");
+    await expect(m.refreshDevices()).resolves.toBe(false);
+    await expect(m.refreshDevices()).resolves.toBe(true);
+    const mounted = device(m, "switch.x_b");
+    expect(mounted?.number).toBe(number);
+    expect(device(m, "switch.x_a")?.id).toBe("switch_x_a");
+
+    // nothing has to move any more
+    await m.refreshDevices();
+    expect(device(m, "switch.x_b")).toBe(mounted);
   });
 
   it("waits again for the retries HA's return grants after deferred runs", async () => {

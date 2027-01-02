@@ -1096,7 +1096,8 @@ describe("ServerModeEndpointManager (#301)", () => {
           id: "Same_Name",
         }) as unknown as LegacyEndpoint,
     );
-    await h.manager.refreshDevices();
+    // no retry, only other names help here
+    await expect(h.manager.refreshDevices()).resolves.toBe(true);
 
     expect(h.serverNode.addDevice).toHaveBeenCalledTimes(1);
     expect(h.manager.failedEntities).toEqual([
@@ -1853,6 +1854,20 @@ describe("ServerModeEndpointManager (#301)", () => {
     passGrace(h);
     await h.manager.refreshDevices();
     expect(ep.delete).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears the tombstone of an entity that is back while the node has none (#610)", async () => {
+    const h = makeHarness([], undefined, {
+      entities: { "light.a": { unique_id: "U", platform: "hue" } },
+    });
+    const record = {
+      endpointId: "light_a",
+      anchorEntityId: "light.a",
+      missingSince: "2026-12-01T00:00:00Z",
+    };
+    h.identityStorage.setIdentity("bridge1", "hue\u0000light\u0000U", record);
+    await h.manager.refreshDevices();
+    expect(record.missingSince).toBeUndefined();
   });
 
   it("keeps the disabled and empty-filter failed-entity semantics", async () => {

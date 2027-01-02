@@ -13,6 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { BridgeData } from "@home-assistant-matter-hub/common";
+import { Environment, Logger, VariableService } from "@matter/general";
+import { StorageService } from "@matter/main";
 import archiver from "archiver";
 import express from "express";
 import unzipper from "unzipper";
@@ -21,8 +23,9 @@ import { FilePluginStorage } from "../plugins/plugin-storage.js";
 import type { BackupService } from "../services/backup/backup-service.js";
 import type { BridgeService } from "../services/bridges/bridge-service.js";
 import type { AppSettingsStorage } from "../services/storage/app-settings-storage.js";
+import { AppStorage } from "../services/storage/app-storage.js";
 import type { BridgeStorage } from "../services/storage/bridge-storage.js";
-import type { EntityIdentityStorage } from "../services/storage/entity-identity-storage.js";
+import { EntityIdentityStorage } from "../services/storage/entity-identity-storage.js";
 import type { EntityMappingStorage } from "../services/storage/entity-mapping-storage.js";
 import { backupApi } from "./backup-api.js";
 
@@ -997,6 +1000,161 @@ describe("identity that is not restored", () => {
   });
 });
 
+describe("identity records in a restore", () => {
+  const OTHER = "fedcba9876543210fedcba9876543210";
+  const RECORDS = "app/entity-identities.data";
+  const key = "hue\u0000light\u0000uid-1";
+  const record = (name: string) => ({
+    [key]: {
+      endpointId: `light_${name}`,
+      anchorEntityId: `light.${name}`,
+      lastEntityId: `light.${name}`,
+    },
+  });
+  const live = { [ID]: record("live"), [OTHER]: record("live") };
+  const saved = { [ID]: record("saved"), [OTHER]: record("saved") };
+  const file = (identities: unknown) =>
+    JSON.stringify({ version: 1, identities });
+  const newInstance = {
+    bridges: [],
+    add: async () => {},
+  } as unknown as BridgeStorage;
+
+  // The backup holds the pairing of one bridge, the other only has records.
+  async function restoreWith(
+    entries: Record<string, string>,
+    options: object = {},
+    bridges = bridgeStorage,
+  ) {
+    const storageLocation = mkdtempSync(join(dir, "records-"));
+    const env = new Environment("test", Environment.default);
+    env.get(VariableService).set("storage.path", storageLocation);
+    const appStorage = new AppStorage(env.get(StorageService));
+    await appStorage.construction;
+    const identities = new EntityIdentityStorage(appStorage);
+    await identities.construction;
+    for (const id of [OTHER, ...bridges.bridges.map((b) => b.id)]) {
+      identities.setIdentity(id, key, record("live")[key]);
+    }
+    const zip = await zipOf({
+      "backup.json": JSON.stringify({
+        version: 2,
+        bridges: [testBridge],
+        entityMappings: {},
+        includesIdentity: true,
+      }),
+      [`identity/${ID}/keys`]: "k",
+      ...entries,
+    });
+    let body: unknown;
+    await withRouter(
+      async (base) => {
+        const res = await fetch(
+          `${base}/backup/restore`,
+          restoreForm(zip, options),
+        );
+        body = await res.json();
+      },
+      undefined,
+      undefined,
+      bridges,
+      storageLocation,
+      identities,
+    );
+    const read = () =>
+      existsSync(join(storageLocation, RECORDS))
+        ? JSON.parse(readFileSync(join(storageLocation, RECORDS), "utf-8"))
+            .identities
+        : undefined;
+    const written = read();
+    // the shutdown after the restore, then what the next start reads
+    await identities.dispose();
+    await appStorage.dispose();
+    return {
+      body,
+      pairing: existsSync(join(storageLocation, ID, "keys")),
+      written,
+      stored: read(),
+    };
+  }
+
+  it.each([
+    ["a new bridge", { overwriteExisting: false }, newInstance],
+    ["an overwritten bridge", { overwriteExisting: true }, bridgeStorage],
+  ])("brings the records of %s, other bridges keep theirs", async (_, options, bridges) => {
+    const result = await restoreWith(
+      { [RECORDS]: file(saved) },
+      options,
+      bridges,
+    );
+    expect(result.body).toMatchObject({ identitiesRestored: 1, errors: [] });
+    expect(result.stored).toEqual({ [ID]: saved[ID], [OTHER]: live[OTHER] });
+    // on disk with the answer, the exit may be a hard one
+    expect(result.written).toEqual(result.stored);
+  });
+
+  it("names the bridge whose records could not be written, the exit tries again", async () => {
+    const flush = vi
+      .spyOn(EntityIdentityStorage.prototype, "flush")
+      .mockRejectedValueOnce(new Error("disk full"));
+    try {
+      const result = await restoreWith({ [RECORDS]: file(saved) });
+      expect(result.body).toMatchObject({
+        identitiesRestored: 1,
+        errors: [
+          {
+            bridgeId: ID,
+            error: expect.stringMatching(/bridge .+, restore .+ disk full$/),
+          },
+        ],
+        restarting: true,
+      });
+      expect(result.stored).toEqual({ [ID]: saved[ID], [OTHER]: live[OTHER] });
+    } finally {
+      flush.mockRestore();
+    }
+  });
+
+  it.each([
+    ["restoreIdentity is off", { restoreIdentity: false }],
+    ["the bridge is skipped", { overwriteExisting: false }],
+  ])("leaves the records alone when %s", async (_, options) => {
+    const result = await restoreWith({ [RECORDS]: file(saved) }, options);
+    expect(result.pairing).toBe(false);
+    expect(result.stored).toEqual(live);
+  });
+
+  it.each([
+    ["has no record file", {}, 0],
+    ["does not know the bridge", { [RECORDS]: file({}) }, 0],
+    ["has a broken record file", { [RECORDS]: '{"version":1,' }, 1],
+    ["has an empty record file", { [RECORDS]: "null" }, 1],
+    ["has broken records", { [RECORDS]: file({ [ID]: [] }) }, 1],
+  ])("restores the pairing and keeps the records when the backup %s", async (_, entries, warnings) => {
+    const warn = vi
+      .spyOn(Logger.prototype, "warn")
+      .mockImplementation(() => {});
+    try {
+      const result = await restoreWith(entries);
+      expect(result.body).toMatchObject({ identitiesRestored: 1, errors: [] });
+      expect(result.pairing).toBe(true);
+      expect(result.stored).toEqual(live);
+      expect(warn).toHaveBeenCalledTimes(warnings);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("keeps the records of other bridges with the app-wide data too", async () => {
+    const result = await restoreWith(
+      { [RECORDS]: file(saved), "app/settings.data": "{}" },
+      { restoreAppData: true },
+    );
+    expect(result.body).toMatchObject({ identitiesRestored: 1, errors: [] });
+    expect(result.stored).toEqual({ [ID]: saved[ID], [OTHER]: live[OTHER] });
+  });
+});
+
 describe("restore while the bridge runs", () => {
   it("leaves app-wide data alone when the selected bridge is skipped", async () => {
     const storageLocation = join(dir, "selective");
@@ -1158,11 +1316,6 @@ describe("restore while the bridge runs", () => {
     kill.mockClear();
     const storageLocation = join(dir, "running-all");
     mkdirSync(storageLocation, { recursive: true });
-    const settingsFile = join(storageLocation, "app", "settings.data");
-    // the pending identity write has to land before the restored files
-    const flush = vi.fn(async () => {
-      expect(existsSync(settingsFile)).toBe(false);
-    });
     const data = { status: "running" };
     const other = {
       data,
@@ -1198,11 +1351,11 @@ describe("restore while the bridge runs", () => {
       bridgeService,
       undefined,
       storageLocation,
-      { flush } as unknown as EntityIdentityStorage,
     );
     expect(other.stop).toHaveBeenCalledOnce();
-    expect(flush).toHaveBeenCalledOnce();
-    expect(readFileSync(settingsFile, "utf-8")).toBe("{}");
+    expect(
+      readFileSync(join(storageLocation, "app", "settings.data"), "utf-8"),
+    ).toBe("{}");
     await vi.waitFor(() =>
       expect(kill).toHaveBeenCalledWith(process.pid, "SIGTERM"),
     );

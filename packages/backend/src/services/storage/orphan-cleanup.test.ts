@@ -128,7 +128,7 @@ describe("stampIdentityPresence", () => {
     expect(candidates).toEqual([]);
   });
 
-  it("stamps once on absence and clears on return", () => {
+  it("stamps once on absence and returns the keys that are back", () => {
     const store = new FakeIdentityStore();
     const key = keyOf("light.x", "U", "hue");
     store.set("b", key, { endpointId: "e", anchorEntityId: "light.x" });
@@ -140,8 +140,17 @@ describe("stampIdentityPresence", () => {
     stampIdentityPresence(store, "b", new Set(), NOW + DAY);
     expect(store.get("b", key)?.missingSince).toBe(new Date(NOW).toISOString());
 
-    // entity returns: tombstone cleared, drops out of candidates
-    stampIdentityPresence(store, "b", new Set([key]), NOW + 2 * DAY);
+    // resolveIdentities clears the tombstone, until then it stays returned and
+    // the cleanup counts from the last time it was there
+    const back = (now: number) =>
+      stampIdentityPresence(store, "b", new Set([key]), now);
+    expect(back(NOW + 8 * DAY)).toEqual(new Set([key]));
+    expect(back(NOW + 9 * DAY)).toEqual(new Set([key]));
+    expect(store.get("b", key)?.missingSince).toBe(
+      new Date(NOW + 9 * DAY).toISOString(),
+    );
+    store.clearIdentityMissing("b", key);
+    expect(back(NOW + 9 * DAY)).toEqual(new Set());
     expect(store.get("b", key)?.missingSince).toBeUndefined();
   });
 });

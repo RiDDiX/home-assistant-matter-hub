@@ -7,6 +7,7 @@ import {
   VacuumState,
 } from "@home-assistant-matter-hub/common";
 import type { Logger } from "@matter/general";
+import { getMappedEntityIds } from "../../matter/endpoints/entity-endpoint.js";
 import { climateHasHumidity } from "../../matter/endpoints/legacy/climate/index.js";
 import { batteryFromAttribute } from "../../matter/endpoints/legacy/create-legacy-endpoint-type.js";
 import { humidifierHasHumidity } from "../../matter/endpoints/legacy/humidifier/index.js";
@@ -221,6 +222,8 @@ export class EntityMappingSync {
   private readonly nextAsk = new Map<string, number>();
   // job sensor of a vacuum -> last state it had, whatever outage came after
   private readonly jobs = new Map<string, string>();
+  // entity -> mapped entities Home Assistant did not have at the last refresh
+  private readonly missing = new Map<string, string[]>();
   // what the last batch brought, for an answer that arrives later
   private states: HomeAssistantStates = {};
   private lastRefresh = Number.NEGATIVE_INFINITY;
@@ -690,6 +693,40 @@ export class EntityMappingSync {
         continue;
       }
       this.candidates.set(deviceId, entityId);
+    }
+  }
+
+  // A mapped entity that was removed or renamed takes its part off the device
+  // and nothing else says so. Once per loss, not on every refresh.
+  warnMissing(): void {
+    for (const [entityId, parts] of this.parts) {
+      const own = parts.find(({ owner }) => owner === entityId);
+      // an endpoint in its removal grace has lost its own entity
+      if (!own || !this.registry.entity(entityId)) continue;
+      const mapping = own.mapping();
+      const ids = [
+        ...getMappedEntityIds(mapping),
+        ...(mapping?.roomEntities ?? []),
+        ...(mapping?.customServiceAreas ?? []).flatMap((a) => a.target || []),
+      ];
+      const missing = ids.filter(
+        (id) =>
+          !this.registry.fullEntities[id] &&
+          // in the states first when it has no registry entry
+          !this.registry.initialStateIncludingUnfiltered(id) &&
+          // these have a warning of their own: the humidity source of a
+          // temperature sensor and a grouped entity the build left out
+          !(entityId.startsWith("sensor.") && id === mapping?.humidityEntity) &&
+          groupedShapes(own.fingerprint)?.[id] !== null,
+      );
+      const named = this.missing.get(entityId);
+      for (const id of new Set(missing)) {
+        if (named?.includes(id)) continue;
+        this.log.warn(
+          `Mapped entity ${id} of ${entityId} does not exist in Home Assistant (removed or renamed?)`,
+        );
+      }
+      this.missing.set(entityId, missing);
     }
   }
 

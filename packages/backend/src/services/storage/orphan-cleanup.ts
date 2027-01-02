@@ -64,24 +64,29 @@ interface IdentityPresenceStore {
 }
 
 // Walk a bridge's stored identity records and reconcile each tombstone against
-// the current full registry: stamp missingSince on first absence, clear it on
-// return. Never deletes anything; ageing a tombstone into a candidate and the
-// delete both happen elsewhere, only on an explicit user action.
+// the current full registry: stamp missingSince on first absence and return the
+// keys that are back, another entity may have their place. resolveIdentities
+// clears their tombstone once it went through, until then it counts from now.
+// Never deletes anything; ageing a tombstone into a candidate and the delete
+// both happen elsewhere, only on an explicit user action.
 export function stampIdentityPresence(
   store: IdentityPresenceStore,
   bridgeId: string,
   presentKeys: ReadonlySet<string>,
   now: number = Date.now(),
-): void {
+): Set<string> {
   const nowIso = new Date(now).toISOString();
+  const returned = new Set<string>();
   // Snapshot the keys first, the mark/clear calls mutate the same records.
-  for (const key of [...store.getBridgeIdentities(bridgeId).keys()]) {
+  for (const [key, record] of [...store.getBridgeIdentities(bridgeId)]) {
     if (presentKeys.has(key)) {
+      if (record.missingSince == null) continue;
+      returned.add(key);
       store.clearIdentityMissing(bridgeId, key);
-    } else {
-      store.markIdentityMissing(bridgeId, key, nowIso);
     }
+    store.markIdentityMissing(bridgeId, key, nowIso);
   }
+  return returned;
 }
 
 interface MappingPresenceStore {

@@ -3,6 +3,7 @@ import type {
   HomeAssistantEntityRegistry,
 } from "@home-assistant-matter-hub/common";
 import type { Logger } from "@matter/general";
+import { orderBy } from "lodash-es";
 import { createEndpointId } from "../../matter/endpoints/entity-endpoint.js";
 import type {
   EntityIdentityStorage,
@@ -34,6 +35,8 @@ export interface ResolveOptions {
   // resolveIdentities re-keyed the whole pass already, a second move per
   // entity would carry a mapping on into a slot the batch just freed
   mappingsRekeyed?: boolean;
+  // the endpoint id the entity_id is mounted at now
+  mountedId?: string;
 }
 
 // NUL separates the parts so an entity_id or platform value can never forge
@@ -51,6 +54,27 @@ export function identityKey(entity: IdentityEntity): string | null {
   }
   const domain = entity.entity_id.split(".")[0];
   return platform + SEP + domain + SEP + uniqueId;
+}
+
+// endpoint id -> the entity that gets it in this pass
+type Owners = Map<string, { key: string | null; entityId: string }>;
+
+const isLive = (r: IdentityRecord) => r.missingSince == null;
+
+const lastEntityId = (r: IdentityRecord) => r.lastEntityId ?? r.anchorEntityId;
+
+const createdAt = (r: IdentityRecord) => r.createdAt ?? "";
+
+function freeAnchor(
+  anchorEntityId: string,
+  entityId: string,
+  others: IdentityRecord[],
+): string {
+  const held = new Set(others.map((r) => r.anchorEntityId));
+  let free = anchorEntityId;
+  // no entity_id has a #, light.a_2 could be another device
+  for (let n = 2; held.has(free); n++) free = `${entityId}#${n}`;
+  return free;
 }
 
 /**
@@ -97,7 +121,8 @@ export class IdentityResolver {
   // frozen for an entity of this pass is reserved up front (the entity mounted
   // at it wins, else the first record in order), then every other stored id,
   // so neither a new key nor a keyless entity takes it whatever the order.
-  // mounted maps entity_id to the endpoint id it is mounted at now.
+  // mounted maps entity_id to the endpoint id it is mounted at now, returned has
+  // the keys that were gone until this pass, they still have their tombstone.
   async resolveIdentities(
     bridgeId: string,
     entities: IdentityEntity[],
@@ -105,19 +130,60 @@ export class IdentityResolver {
     stableIdentity: boolean,
     log: Logger,
     mounted?: ReadonlyMap<string, string>,
+    returned: ReadonlySet<string> = new Set(),
   ): Promise<Map<string, ResolvedIdentity>> {
-    const owners = new Map<string, { key: string | null; entityId: string }>();
-    const frozenIds = new Map<string, string>();
-    const renames: [string, string][] = [];
+    const owners: Owners = new Map();
+    const frozenIds = new Map<string | null, string>();
+    const keys = new Map(entities.map((e) => [e.entity_id, identityKey(e)]));
+    // entity_ids that still have the entity of an earlier pass
+    const settled = new Set<string>();
+    // without a record what is mounted counts, unless a record holds the id
+    const unrecorded: Owners = new Map();
     if (stableIdentity) {
-      for (const entity of entities) {
+      const held = new Set<string>();
+      for (const [key, r] of this.identityStorage.getBridgeIdentities(
+        bridgeId,
+      )) {
+        frozenIds.set(key, r.endpointId);
+        if (isLive(r) || returned.has(key)) held.add(r.endpointId);
+      }
+      const renames: [string, string][] = [];
+      for (const [entityId, key] of keys) {
+        const existing = key && this.identityStorage.getIdentity(bridgeId, key);
+        const id = mounted?.get(entityId);
+        if (existing) {
+          const from = lastEntityId(existing);
+          if (from !== entityId) renames.push([from, entityId]);
+          else if (!returned.has(key)) settled.add(from);
+        } else if (id && !held.has(id)) {
+          unrecorded.set(id, { key, entityId });
+          settled.add(entityId);
+        }
+      }
+      // The mapping of a settled entity_id stays when the entity before it gets
+      // a new one.
+      await this.rekeyMappings(
+        bridgeId,
+        renames.filter(([from]) => !settled.has(from)),
+      );
+    }
+    // No record changes before that write went through, the next pass or the next
+    // start repeats it with the same result.
+    for (const key of returned) {
+      this.identityStorage.clearIdentityMissing(bridgeId, key);
+    }
+    if (stableIdentity) {
+      this.splitAnchors(bridgeId, entities, getMapping, returned, mounted);
+      // One that returns must not take a shared id from the one in use.
+      for (const entity of orderBy(entities, (e) =>
+        returned.has(identityKey(e) ?? ""),
+      )) {
         const key = identityKey(entity);
         const existing =
           key == null
             ? undefined
             : this.identityStorage.getIdentity(bridgeId, key);
         if (key == null || !existing) continue;
-        frozenIds.set(entity.entity_id, existing.endpointId);
         // The mounted entity keeps a shared id, else the file and the node
         // disagree and the two swap numbers on the next restart (#543).
         if (
@@ -126,8 +192,6 @@ export class IdentityResolver {
         ) {
           owners.set(existing.endpointId, { key, entityId: entity.entity_id });
         }
-        const from = existing.lastEntityId ?? existing.anchorEntityId;
-        if (from !== entity.entity_id) renames.push([from, entity.entity_id]);
       }
       // An entity still in HA but outside this pass keeps its id reserved, so
       // it gets its own number back when it returns. A gone one leaves it to a
@@ -135,14 +199,12 @@ export class IdentityResolver {
       for (const [key, r] of this.identityStorage.getBridgeIdentities(
         bridgeId,
       )) {
-        if (r.missingSince == null && !owners.has(r.endpointId)) {
-          owners.set(r.endpointId, {
-            key,
-            entityId: r.lastEntityId ?? r.anchorEntityId,
-          });
+        if (isLive(r) && !owners.has(r.endpointId)) {
+          owners.set(r.endpointId, { key, entityId: lastEntityId(r) });
         }
       }
-      await this.rekeyMappings(bridgeId, renames);
+      for (const [id, owner] of unrecorded) owners.set(id, owner);
+      this.takeOver(bridgeId, keys, owners, mounted);
     }
     const resolved = new Map<string, ResolvedIdentity>();
     for (const entity of entities) {
@@ -155,10 +217,12 @@ export class IdentityResolver {
           isEndpointIdTaken: (id, key) =>
             owners.has(id) && owners.get(id)?.key !== key,
           mappingsRekeyed: true,
+          mountedId: mounted?.get(entity.entity_id),
         },
       );
+      if (settled.has(res.renamedFrom ?? "")) res.renamedFrom = undefined;
       resolved.set(entity.entity_id, res);
-      const frozen = frozenIds.get(entity.entity_id);
+      const frozen = frozenIds.get(identityKey(entity));
       if (frozen != null && res.endpointId !== frozen) {
         log.warn(
           `${entity.entity_id} shares endpoint id ${frozen} with ${owners.get(frozen)?.entityId}, moved it to ${res.endpointId}`,
@@ -169,6 +233,15 @@ export class IdentityResolver {
           key: identityKey(entity),
           entityId: entity.entity_id,
         });
+      }
+    }
+    // Entities without a record step aside from every anchor in use, so last.
+    if (stableIdentity) {
+      const live = this.records(bridgeId).filter(isLive);
+      for (const [entityId, res] of resolved) {
+        if (!res.protected) {
+          res.anchorEntityId = freeAnchor(entityId, entityId, live);
+        }
       }
     }
     return resolved;
@@ -277,20 +350,21 @@ export class IdentityResolver {
       while (opts.isEndpointIdTaken(endpointId, key)) {
         endpointId = `${desired}_${n++}`;
       }
-      // A renamed entity keeps its old anchor; only a re-pair on this entity_id may share it.
-      // An owner still in HA was renamed while outside the bridge, not re-paired.
-      const held = new Set(
-        [...this.identityStorage.getBridgeIdentities(bridgeId).values()]
-          .filter(
-            (r) =>
-              (r.lastEntityId ?? r.anchorEntityId) !== entityId ||
-              r.missingSince == null,
-          )
-          .map((r) => r.anchorEntityId),
-      );
-      for (let a = 2; held.has(anchorEntityId); a++) {
-        anchorEntityId = `${entityId}_${a}`;
+      // It was there without a unique_id before, maybe on a suffixed id.
+      if (opts.mountedId && !opts.isEndpointIdTaken(opts.mountedId, key)) {
+        endpointId = opts.mountedId;
       }
+      // A renamed entity keeps its old anchor, a gone one may come back to it.
+      // Only with one that this entity replaces is it shared.
+      anchorEntityId = freeAnchor(
+        entityId,
+        entityId,
+        this.records(bridgeId).filter(
+          (r) =>
+            isLive(r) ||
+            (lastEntityId(r) !== entityId && r.endpointId !== endpointId),
+        ),
+      );
     }
     const record: IdentityRecord = {
       endpointId,
@@ -312,6 +386,102 @@ export class IdentityResolver {
       anchorEntityId: entityId,
       protected: false,
     };
+  }
+
+  private records(bridgeId: string): IdentityRecord[] {
+    return [...this.identityStorage.getBridgeIdentities(bridgeId).values()];
+  }
+
+  // A new entity on the entity_id of a gone one is its re-pair and takes over
+  // endpoint id and anchor, whatever a rename or custom name makes of today's
+  // derivation. Up front, so that no other new entity on an older name of the
+  // gone one gets them. Nothing that is mounted moves for it: not the entity
+  // itself, which only got its unique_id later, and no other without a record.
+  private takeOver(
+    bridgeId: string,
+    keys: ReadonlyMap<string, string | null>,
+    owners: Owners,
+    mounted?: ReadonlyMap<string, string>,
+  ): void {
+    // After a restore all of them are gone since the same moment, and one that
+    // was renamed outside the bridge still names its old entity_id. The newer
+    // record is right more often then.
+    for (const r of orderBy(
+      this.records(bridgeId).filter((r) => !isLive(r)),
+      ["missingSince", createdAt],
+      ["desc", "desc"],
+    )) {
+      const entityId = lastEntityId(r);
+      const key = keys.get(entityId);
+      const owner = owners.get(r.endpointId);
+      if (
+        key == null ||
+        this.identityStorage.getIdentity(bridgeId, key) ||
+        (owner && owner.key !== key) ||
+        (mounted?.get(entityId) ?? r.endpointId) !== r.endpointId
+      ) {
+        continue;
+      }
+      owners.set(r.endpointId, { key, entityId });
+      this.identityStorage.setIdentity(bridgeId, key, {
+        endpointId: r.endpointId,
+        anchorEntityId: freeAnchor(
+          r.anchorEntityId,
+          entityId,
+          this.records(bridgeId).filter(isLive),
+        ),
+        lastEntityId: entityId,
+        createdAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  // Two live devices on one anchor would share uniqueId and serialNumber. One of
+  // this pass keeps it, rather not one that just returned. Of two that an older
+  // version left like that one that is not disabled, then the newer one, it took
+  // the place of the other.
+  private splitAnchors(
+    bridgeId: string,
+    entities: IdentityEntity[],
+    getMapping: (entityId: string) => EntityMappingConfig | undefined,
+    returned: ReadonlySet<string>,
+    mounted?: ReadonlyMap<string, string>,
+  ): void {
+    const here = new Map(
+      entities.map((e) => [identityKey(e), getMapping(e.entity_id)?.disabled]),
+    );
+    const holders = new Map<string, IdentityRecord>();
+    for (const [key, r] of orderBy(
+      [...this.identityStorage.getBridgeIdentities(bridgeId)],
+      [
+        ([key]) => here.has(key),
+        ([key]) => !returned.has(key),
+        ([key]) => !here.get(key),
+        ([, r]) => createdAt(r),
+      ],
+      ["desc", "desc", "desc", "desc"],
+    )) {
+      if (!isLive(r)) continue;
+      const holder = holders.get(r.anchorEntityId);
+      if (!holder) {
+        holders.set(r.anchorEntityId, r);
+        continue;
+      }
+      const all = this.records(bridgeId);
+      let endpointId = r.endpointId;
+      if (endpointId === holder.endpointId) {
+        const held = new Set(all.map((o) => o.endpointId));
+        for (const id of mounted?.values() ?? []) held.add(id);
+        for (let n = 2; held.has(endpointId); n++) {
+          endpointId = `${r.endpointId}_${n}`;
+        }
+      }
+      this.identityStorage.setIdentity(bridgeId, key, {
+        ...r,
+        endpointId,
+        anchorEntityId: freeAnchor(r.anchorEntityId, lastEntityId(r), all),
+      });
+    }
   }
 
   // Carry mappings from the old entity_ids to the new ones on rename. anchorEntityId

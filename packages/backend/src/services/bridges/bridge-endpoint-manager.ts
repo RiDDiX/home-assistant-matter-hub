@@ -54,7 +54,7 @@ import { type BridgeRegistry, NO_STATE_YET } from "./bridge-registry.js";
 import { explainEntity } from "./entity-check.js";
 import { EntityIsolationService } from "./entity-isolation-service.js";
 import { EntityMappingSync, fingerprintChange } from "./entity-mapping-sync.js";
-import { IdentityResolver, identityKey } from "./identity-resolver.js";
+import { IdentityResolver } from "./identity-resolver.js";
 import { TopologyTracker } from "./topology-tracker.js";
 
 const MAX_ENTITY_ID_LENGTH = 150;
@@ -1143,7 +1143,7 @@ export class BridgeEndpointManager extends Service {
     // rename-stable identity key, so a rename, a filter change, or a scope
     // narrowing never reads as a removal). Stamp/clear only, never delete.
     // Before the resolve, it tells an entity outside the bridge from a gone one.
-    stampIdentityPresence(
+    const returned = stampIdentityPresence(
       this.identityStorage,
       this.bridgeId,
       buildPresentIdentityKeys(fullEntities),
@@ -1158,6 +1158,7 @@ export class BridgeEndpointManager extends Service {
       stableIdentity,
       this.log,
       new Map(endpoints.map((e) => [e.entityId, e.id])),
+      returned,
     );
     const endpointIdToEntity = new Map<string, string>();
     // Carry the in-memory fingerprint to the new entity id so the create loop
@@ -1259,27 +1260,20 @@ export class BridgeEndpointManager extends Service {
         this.mappingFingerprints.delete(endpoint.entityId);
         continue;
       }
-      // The device follows its identity key, not the entity_id: a new entity
-      // on the old entity_id of one outside the bridge gets its own endpoint,
-      // close() keeps the number for the owner.
-      // Only for an id another stored identity holds, a customName edit that
+      // The device follows its identity key, not the entity_id: another entity
+      // had the entity_id before, close() keeps the number for it. Without a
+      // unique_id only for an id a stored identity holds, a customName edit that
       // moves the id stays on the mapping change path below.
-      const ownId = resolvedByEntity.get(endpoint.entityId)?.endpointId;
+      const own = resolvedByEntity.get(endpoint.entityId);
       if (
         stableIdentity &&
-        ownId != null &&
-        ownId !== endpoint.id &&
-        this.identityStorage.heldByOtherIdentity(
-          this.bridgeId,
-          endpoint.id,
-          identityKey({
-            entity_id: endpoint.entityId,
-            registry: this.registry.entity(endpoint.entityId),
-          }),
-        )
+        own &&
+        own.endpointId !== endpoint.id &&
+        (own.protected ||
+          this.identityStorage.heldByOtherIdentity(this.bridgeId, endpoint.id))
       ) {
         this.log.info(
-          `Endpoint ${endpoint.id} belongs to another identity, moving ${endpoint.entityId} to ${ownId}`,
+          `Endpoint ${endpoint.id} belongs to another identity, moving ${endpoint.entityId} to ${own.endpointId}`,
         );
         this.pendingRemovals.delete(endpoint.entityId);
         try {
@@ -1666,6 +1660,7 @@ export class BridgeEndpointManager extends Service {
         return fp === undefined ? [] : [[p.entityId, fp] as [string, string]];
       }),
     );
+    this.mappingSync.warnMissing();
 
     // One line when the mounted set moves, so a log or export shows whether
     // the bridge changed what controllers see (#500, #505).

@@ -43,7 +43,7 @@ import {
 import { type BridgeRegistry, NO_STATE_YET } from "./bridge-registry.js";
 import { explainEntity } from "./entity-check.js";
 import { EntityMappingSync, fingerprintChange } from "./entity-mapping-sync.js";
-import { IdentityResolver, identityKey } from "./identity-resolver.js";
+import { IdentityResolver } from "./identity-resolver.js";
 import {
   bumpConfigurationVersion,
   TopologyTracker,
@@ -470,7 +470,7 @@ export class ServerModeEndpointManager extends Service {
       // early return below, so a node whose only entity was removed still
       // tombstones its stored identity record. Keyed by the rename-stable
       // identity key, so a rename or a filter change never reads as a removal.
-      stampIdentityPresence(
+      const returned = stampIdentityPresence(
         this.identityStorage,
         this.dataProvider.id,
         buildPresentIdentityKeys(fullEntities),
@@ -483,22 +483,6 @@ export class ServerModeEndpointManager extends Service {
         this.dataProvider.id,
         buildPresentEntityIds(fullEntities),
       );
-
-      if (this.entityIds.length === 0) {
-        this.log.warn("Server mode bridge has no entities configured");
-        const absent = await this.closeFilteredOut([...this.endpoints.keys()]);
-        await this.removeAfterGrace(this.removableAfterGrace(absent));
-        // surface the empty node in the UI instead of running silently
-        this._failedEntities.push({
-          entityId:
-            this.dataProvider.filter?.include?.[0]?.value ??
-            "(no entity configured)",
-          reason:
-            "No Home Assistant entity matched this bridge's filter. Check for typos or renamed/removed entities.",
-        });
-        reconciled = true;
-        return;
-      }
 
       const orderedIds = this.orderEntityIds(this.entityIds);
       const surplus = orderedIds.splice(MAX_SERVER_MODE_DEVICES);
@@ -530,7 +514,25 @@ export class ServerModeEndpointManager extends Service {
         new Map(
           [...this.endpoints].map(([entityId, e]) => [entityId, e.endpoint.id]),
         ),
+        returned,
       );
+
+      if (this.entityIds.length === 0) {
+        this.log.warn("Server mode bridge has no entities configured");
+        const absent = await this.closeFilteredOut([...this.endpoints.keys()]);
+        await this.removeAfterGrace(this.removableAfterGrace(absent));
+        // surface the empty node in the UI instead of running silently
+        this._failedEntities.push({
+          entityId:
+            this.dataProvider.filter?.include?.[0]?.value ??
+            "(no entity configured)",
+          reason:
+            "No Home Assistant entity matched this bridge's filter. Check for typos or renamed/removed entities.",
+        });
+        reconciled = true;
+        return;
+      }
+
       const endpointIdToEntity = new Map<string, string>();
       for (const [entityId, resolved] of resolvedByEntity) {
         endpointIdToEntity.set(resolved.endpointId, entityId);
@@ -634,21 +636,18 @@ export class ServerModeEndpointManager extends Service {
         }
 
         const resolved = resolvedByEntity.get(entityId);
-        // Like bridge mode: a new entity on the old entity_id of one outside
-        // the node gets its own endpoint, close() keeps the number for the owner.
+        // Like bridge mode: another entity had the entity_id before, close()
+        // keeps the number for it.
         if (
           existing &&
           stableIdentity &&
           resolved &&
           resolved.endpointId !== existing.endpoint.id &&
-          this.identityStorage.heldByOtherIdentity(
-            this.dataProvider.id,
-            existing.endpoint.id,
-            identityKey({
-              entity_id: entityId,
-              registry: this.registry.entity(entityId),
-            }),
-          )
+          (resolved.protected ||
+            this.identityStorage.heldByOtherIdentity(
+              this.dataProvider.id,
+              existing.endpoint.id,
+            ))
         ) {
           this.log.info(
             `Endpoint ${existing.endpoint.id} belongs to another identity, moving ${entityId} to ${resolved.endpointId}`,
@@ -705,6 +704,12 @@ export class ServerModeEndpointManager extends Service {
         );
         const parkedBy = this.parkedEndpointIds.get(endpointId);
         if (collision || (parkedBy != null && parkedBy !== entityId)) {
+          // one with another id by now leaves this id in its own turn, the
+          // retry finds it free
+          const own = collision && resolvedByEntity.get(collision[0]);
+          if (own && own.endpointId !== endpointId) {
+            this._refreshIncomplete = true;
+          }
           this._failedEntities.push({
             entityId,
             reason: `Endpoint id collides with ${collision?.[0] ?? parkedBy}. Set distinct custom names.`,
@@ -921,6 +926,7 @@ export class ServerModeEndpointManager extends Service {
             [entityId, entry.fingerprint] as [string, string],
         ),
       );
+      if (reconciled) this.mappingSync.warnMissing();
       // re-subscribe on every path so mapped-entity subscriptions stay fresh
       if (this.observingRequested) {
         this.startObserving().catch((e) =>

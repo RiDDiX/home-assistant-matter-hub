@@ -57,6 +57,10 @@ export class EntityIdentityStorage extends Service {
   // Raw entries load skipped, written back as they were.
   private unreadableBridges = new Map<string, unknown>();
   private unreadableRecords = new Map<string, Map<string, unknown>>();
+  // Records of a restored backup, for the file only. Until the restart the
+  // node in memory keeps the live ones, with these a refresh would write its
+  // own endpoint numbers into the restored Matter storage.
+  private restoredBridges = new Map<string, Record<string, unknown>>();
 
   constructor(private readonly appStorage: AppStorage) {
     super("EntityIdentityStorage");
@@ -145,6 +149,9 @@ export class EntityIdentityStorage extends Service {
       }
       data.identities[bridgeId] = records;
     }
+    for (const [bridgeId, records] of this.restoredBridges) {
+      data.identities[bridgeId] = records as Record<string, IdentityRecord>;
+    }
 
     this.dirty = false;
     try {
@@ -199,16 +206,11 @@ export class EntityIdentityStorage extends Service {
     return this.identities.get(bridgeId) ?? new Map();
   }
 
-  // Whether a record other than key's holds endpointId. Tombstones do not,
-  // the resolver reserves only live records.
-  heldByOtherIdentity(
-    bridgeId: string,
-    endpointId: string,
-    key: string | null,
-  ): boolean {
-    for (const [k, r] of this.getBridgeIdentities(bridgeId)) {
-      if (r.endpointId === endpointId && k !== key && r.missingSince == null)
-        return true;
+  // Asked for an entity without a record. Tombstones do not hold an id, the
+  // resolver reserves only live records.
+  heldByOtherIdentity(bridgeId: string, endpointId: string): boolean {
+    for (const r of this.getBridgeIdentities(bridgeId).values()) {
+      if (r.endpointId === endpointId && r.missingSince == null) return true;
     }
     return false;
   }
@@ -225,10 +227,25 @@ export class EntityIdentityStorage extends Service {
     this.schedulePersist();
   }
 
+  // Takes effect with the restart after the restore, load() checks the records.
+  restoreBridgeIdentities(bridgeId: string, records: unknown): void {
+    if (!isPlainObject(records)) {
+      logger.warn(
+        `Identity records of bridge ${bridgeId} in the backup are unreadable, keeping the current ones`,
+      );
+      return;
+    }
+    this.restoredBridges.set(bridgeId, records);
+    // the pairing files are replaced already, a newer build's file follows
+    this.newerFile = false;
+    this.schedulePersist();
+  }
+
   async deleteBridgeIdentities(bridgeId: string): Promise<void> {
     this.unreadableRecords.delete(bridgeId);
     const hadRaw = this.unreadableBridges.delete(bridgeId);
-    if (this.identities.delete(bridgeId) || hadRaw) {
+    const restored = this.restoredBridges.delete(bridgeId);
+    if (this.identities.delete(bridgeId) || hadRaw || restored) {
       this.dirty = true;
       await this.flush();
     }

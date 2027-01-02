@@ -159,6 +159,10 @@ export function backupApi(
       : backupData.bridges;
     const restoreIdentity =
       options.restoreIdentity !== false && !!backupData.includesIdentity;
+    // once for all bridges, every read counts against the archive cap
+    const identityRecords = restoreIdentity
+      ? await readIdentityRecords(zipDirectory)
+      : {};
     const bridgeVersion =
       backupData.bridgeVersion ?? FIRST_BACKUP_BRIDGE_VERSION;
 
@@ -298,8 +302,22 @@ export function backupApi(
           existingIds.add(bridge.id);
           bridgesRestored++;
           mappingsRestored += requests.length;
-          if (identity) identitiesRestored++;
-          else if (restoreIdentity) skipIdentity(bridge, "missing");
+          if (identity) {
+            identitiesRestored++;
+            if (Object.hasOwn(identityRecords, bridge.id)) {
+              identityStorage.restoreBridgeIdentities(
+                bridge.id,
+                identityRecords[bridge.id],
+              );
+              // they belong to the pairing files, no wait for the exit
+              await identityStorage.flush().catch((e) => {
+                errors.push({
+                  bridgeId: bridge.id,
+                  error: `Could not store the device identities of bridge ${bridge.name}, restore this backup again: ${e instanceof Error ? e.message : e}`,
+                });
+              });
+            }
+          } else if (restoreIdentity) skipIdentity(bridge, "missing");
           if (icon) iconsRestored++;
         } catch (error) {
           if (wasActive && !(error instanceof AggregateError))
@@ -330,7 +348,6 @@ export function backupApi(
           zipDirectory,
           storageLocation,
           bridgeService,
-          identityStorage,
         );
       } catch (e) {
         errors.push({
@@ -982,6 +999,33 @@ async function restoreIdentityFiles(
   return true;
 }
 
+const IDENTITY_RECORDS_ENTRY = "app/entity-identities.data";
+
+// The entity identity records by bridge id. Without them the pairing files
+// still work, so a broken file only costs a warning.
+async function readIdentityRecords(
+  zipDirectory: unzipper.CentralDirectory,
+): Promise<Record<string, unknown>> {
+  const entry = zipDirectory.files.find(
+    (f: { path: string; type: string }) =>
+      f.path === IDENTITY_RECORDS_ENTRY && f.type === "File",
+  );
+  if (!entry) {
+    return {};
+  }
+  try {
+    const { identities } = JSON.parse((await readEntry(entry)).toString());
+    if (!identities) throw new Error("No identities in the file");
+    return identities;
+  } catch (e) {
+    log.warn(
+      "Could not read the entity identities of the backup, keeping the current ones:",
+      e,
+    );
+    return {};
+  }
+}
+
 // Plugin configs of a bridge, plugin-<bridgeId>-<plugin>.json at the storage
 // root. They hold credentials, so only full backups carry them.
 async function restorePluginConfigs(
@@ -1018,23 +1062,24 @@ async function restorePluginConfigs(
   }
 }
 
+// Without the identity records, they come back with the pairing of their bridge.
+// The whole file would take the ones of every other bridge away.
 function appEntries(zipDirectory: unzipper.CentralDirectory): unzipper.File[] {
   return zipDirectory.files.filter(
     (file) =>
       file.type === "File" &&
+      file.path !== IDENTITY_RECORDS_ENTRY &&
       (file.path === PLUGIN_CONFIGS_ENTRY ||
         APP_BACKUP_FILES.some((name) => file.path === `app/${name}`)),
   );
 }
 
-// Lock PINs, login and entity identities live in the app namespace that the
-// running storages rewrite from memory, so every bridge stops first, the
-// pending identity write lands before the files and the restart follows.
+// Lock PINs and login live in the app namespace that the running storages
+// rewrite from memory, so every bridge stops first and the restart follows.
 async function restoreAppFiles(
   zipDirectory: unzipper.CentralDirectory,
   storageLocation: string,
   bridgeService: BridgeService,
-  identityStorage: EntityIdentityStorage,
 ): Promise<boolean> {
   const entries = appEntries(zipDirectory);
   if (entries.length === 0) {
@@ -1094,10 +1139,9 @@ async function restoreAppFiles(
           results.some((result) => result.status === "rejected")
         ) {
           throw new Error(
-            "Lock PINs, login and entity identities were not restored because a bridge did not stop. Stop all bridges and restore again.",
+            "Lock PINs and login were not restored because a bridge did not stop. Stop all bridges and restore again.",
           );
         }
-        await identityStorage.flush();
         install();
       },
     );

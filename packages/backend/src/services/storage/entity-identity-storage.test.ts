@@ -477,21 +477,84 @@ describe("EntityIdentityStorage", () => {
     });
   });
 
-  it("only counts live records of other keys as holding an id", async () => {
+  it("stores the records of a restored bridge, the live ones stay until the restart", async () => {
+    const ctx = appStorage.createContext("entity-identities");
+    const unreadable = { anchorEntityId: "light.other" };
+    await ctx.set("data", {
+      version: 1,
+      identities: {
+        b1: { k1: record, k2: unreadable },
+        b2: null,
+        b3: { k1: record },
+      },
+      // biome-ignore lint/suspicious/noExplicitAny: raw stored shape
+    } as any);
+
+    const storage = new EntityIdentityStorage(appStorage);
+    await storage.construction;
+    const restored = { ...record, endpointId: "light_old" };
+    const backup = { k1: restored, k9: unreadable };
+    storage.restoreBridgeIdentities("b1", backup);
+    storage.restoreBridgeIdentities("b2", backup);
+    // a refresh of the stopped node before the exit
+    expect(storage.getIdentity("b1", "k1")).toEqual(record);
+    storage.setIdentity("b1", "k1", { ...record, lastEntityId: "light.new" });
+    await storage.dispose();
+
+    expect(await ctx.get("data")).toEqual({
+      version: 1,
+      identities: { b1: backup, b2: backup, b3: { k1: record } },
+    });
+    const restarted = new EntityIdentityStorage(appStorage);
+    await restarted.construction;
+    expect([...restarted.getBridgeIdentities("b1")]).toEqual([
+      ["k1", restored],
+    ]);
+  });
+
+  it("stores restored records in the file of a newer build too", async () => {
+    const ctx = appStorage.createContext("entity-identities");
+    const newer = {
+      version: 2,
+      identities: { b1: { k1: record }, b2: { k1: record } },
+    };
+    // biome-ignore lint/suspicious/noExplicitAny: raw stored shape
+    await ctx.set("data", newer as any);
+
+    const storage = new EntityIdentityStorage(appStorage);
+    await storage.construction;
+    const backup = { k1: { ...record, endpointId: "light_old" } };
+    storage.restoreBridgeIdentities("b1", backup);
+    await storage.dispose();
+
+    expect(await ctx.get("data")).toEqual({
+      version: 1,
+      identities: { b1: backup, b2: { k1: record } },
+    });
+  });
+
+  it("deletes restored records with the bridge", async () => {
+    const storage = new EntityIdentityStorage(appStorage);
+    await storage.construction;
+    storage.restoreBridgeIdentities("b1", { k1: record });
+    await storage.deleteBridgeIdentities("b1");
+    expect(
+      await appStorage.createContext("entity-identities").get("data"),
+    ).toEqual({ version: 1, identities: {} });
+  });
+
+  it("only counts live records as holding an id", async () => {
     const storage = new EntityIdentityStorage(appStorage);
     await storage.construction;
     const id = record.endpointId;
-    storage.setIdentity("b1", "own", record);
-    expect(storage.heldByOtherIdentity("b1", id, "own")).toBe(false);
-    expect(storage.heldByOtherIdentity("b1", id, null)).toBe(true);
-
     storage.setIdentity("b1", "gone", {
       ...record,
       missingSince: "2026-01-02T00:00:00.000Z",
     });
-    expect(storage.heldByOtherIdentity("b1", id, "own")).toBe(false);
+    expect(storage.heldByOtherIdentity("b1", id)).toBe(false);
 
-    storage.setIdentity("b1", "other", record);
-    expect(storage.heldByOtherIdentity("b1", id, "own")).toBe(true);
+    storage.setIdentity("b1", "live", record);
+    expect(storage.heldByOtherIdentity("b1", id)).toBe(true);
+    expect(storage.heldByOtherIdentity("b1", "light_other")).toBe(false);
   });
 });
