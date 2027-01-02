@@ -153,10 +153,10 @@ See [Discussion #388](https://github.com/RiDDiX/home-assistant-matter-hub/discus
 
 ### A controller reconnects but never confirms the answer
 
-The voice assistant says that the devices do not respond, the Health Dashboard shows the bridge without a session, and every attempt of the controller ends like this in the log. The two lines in the middle need the log level `debug`:
+The voice assistant says that the devices do not respond, the Health Dashboard shows the bridge without a session, and every attempt of the controller ends like this in the log. The two lines in the middle only show with **Protocol Log Level** set to `debug` (`HAMH_PROTOCOL_LOG_LEVEL` in Docker):
 
 ```text
-CaseServer      Pairing request « udp://[192.168.1.50]:5541
+CaseServer      Pairing request « udp://192.168.1.50:5541
 MessageChannel  Message » for: SC/Sigma2Resume ... retrans#: 1
 MessageExchange Message « for: SC/Sigma1 ... dup
 CaseServer      Error establishing CASE session: [peer-ack-missing] Peer did not acknowledge our message (timed out after 46.6s)
